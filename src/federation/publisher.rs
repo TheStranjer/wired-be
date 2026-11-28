@@ -33,7 +33,12 @@
 //!   recipient (a mention, a boosted author, a reply target) is reached at
 //!   their shared inbox when they publish one, so a host that also holds
 //!   followers is delivered to once; when it names actors alone (a direct
-//!   message), each is reached at their *personal* inbox. Unknown addresses
+//!   message), two or more recipients that use the same shared inbox are
+//!   reached there once, and every other recipient — one alone on their
+//!   shared inbox included — at their *personal* inbox. A recipient named
+//!   only in `bto` or `bcc` always gets their personal inbox, because the
+//!   wire copy has those fields stripped and a shared inbox could not route
+//!   to them. Unknown addresses
 //!   are skipped, deactivated or suspended mirrors and local rows are not
 //!   delivery targets, and neither the actor nor this instance's own actor
 //!   ever receives a copy;
@@ -98,6 +103,10 @@ use crate::{
     state::AppState,
 };
 
+/// The tests of the inboxes a direct activity picks: shared inboxes for
+/// recipients that share one, personal ones for the rest.
+#[cfg(test)]
+mod direct;
 /// The tests of [`publish`]'s fan-out through the database.
 #[cfg(test)]
 mod fan_out;
@@ -117,7 +126,7 @@ mod test_support;
 
 use inboxes::{deliverable_inboxes, unreachable_grace};
 pub use job::handle;
-use recipients::{addressed_to, expand_recipients, primary_public, relay_type};
+use recipients::{addressed_to, expand_recipients, hidden_addresses, primary_public, relay_type};
 
 /// The job kind of a backgrounded fan-out, on
 /// [`QUEUE_FEDERATOR_OUTGOING`], handled by [`handle`].
@@ -172,8 +181,9 @@ type OutgoingFilter = fn(AppState, Value) -> BoxFuture<'static, MrfDecision>;
 /// [`PublishOpts::only_to`], when set), with the actor's followers
 /// collection expanded to their remote followers' shared-or-personal
 /// inboxes, every other resolved remote recipient at their shared inbox for a
-/// public or followers-addressed activity and at their personal inbox for a
-/// direct one,
+/// public or followers-addressed activity and, for a direct one, at the
+/// shared inbox they share with another named recipient or else at their
+/// personal inbox (always the personal one for `bto` and `bcc` recipients),
 /// relay inboxes for post-lifecycle activities (`Create`, `Announce`,
 /// `Update`, `Delete`, `Undo`, `Move`) whose `to` names the public address
 /// — unlisted posts, likes and the rest never reach relays — and never when
@@ -234,8 +244,13 @@ async fn publish_filtered(
         .only_to
         .as_ref()
         .map_or_else(|| addressed_to(&activity), Clone::clone);
+    let hidden = if opts.only_to.is_some() {
+        Vec::new()
+    } else {
+        hidden_addresses(&activity)
+    };
     let policy = mrf::load_config(state).await;
-    let mut candidates = expand_recipients(&state.db, actor, &addresses).await?;
+    let mut candidates = expand_recipients(&state.db, actor, &addresses, &hidden).await?;
     if opts.only_to.is_none() && primary_public(&activity) && relay_type(&activity) {
         candidates.extend(instance::relay_inboxes(&state.db).await?);
     }
