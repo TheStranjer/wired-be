@@ -4,6 +4,7 @@
 
 mod blocks;
 mod refusals;
+mod streaming;
 
 use serde_json::{Value, json};
 use sqlx::PgPool;

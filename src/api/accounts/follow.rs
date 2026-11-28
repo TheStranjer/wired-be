@@ -79,7 +79,10 @@ use crate::{
         user::User,
     },
     oauth::scopes::{FOLLOW, WRITE_FOLLOWS},
-    services::{federation_out, notify},
+    services::{
+        federation_out, notify,
+        streaming::{FollowUpdate, follow_relationship_updated},
+    },
     state::AppState,
 };
 
@@ -377,7 +380,11 @@ pub(super) async fn unfollow_account(
 /// `…/follow` created or reopened, `false` for the `Undo` of the `Follow` a
 /// `…/unfollow` withdrew.
 ///
-/// The hook never fails the request: both halves are fire-and-forget, and a
+/// A created or reopened follow also tells the LOCAL follower's own socket
+/// (`pleroma:follow_relationships_update`, [`follow_relationship_updated`]):
+/// `follow_pending` or `follow_accept` as the row stands.
+///
+/// The hook never fails the request: every half is fire-and-forget, and a
 /// pair whose followed account is local federates nothing at all.
 pub(crate) async fn after_follow_changed(
     state: &AppState,
@@ -386,6 +393,9 @@ pub(crate) async fn after_follow_changed(
     follow: Option<&Follow>,
     following: bool,
 ) {
+    if let Some(row) = follow.filter(|_| following) {
+        follow_relationship_updated(state, row, FollowUpdate::of(row.state)).await;
+    }
     notify::on_follow(state, follower, target, follow, following).await;
     federation_out::after_follow_changed(state, follower, target, follow, following).await;
 }
