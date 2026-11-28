@@ -143,6 +143,7 @@ below.
 | `HTTP_ALLOW_PRIVATE_HOSTS` | no | `false` | Disable the outbound SSRF guard so the instance may fetch private/loopback addresses, and finger `nick@host:port` handles over plain `http://` that authority, and let `POST /api/v1/pleroma/remote_interaction` finger handles naming a port other than 80/443 (otherwise refused as `Couldn't find user`), and accept Web Push subscriptions whose endpoint is a private/loopback address (with the guard on those are refused at registration) (`true`/`false`, or `1`/`0`); development and test only |
 | `UPLOADS_DIR` | no | `./uploads` | Directory uploaded files are stored in (relative paths resolve against the working directory) |
 | `FFMPEG_PATH` | no | `ffmpeg` | The `ffmpeg` program a video upload's preview frame is rendered with (looked up on `PATH` unless it is a path); `off` never runs it. Without a working `ffmpeg` a video has no generated preview and `preview_url` is `null`, unless the client sends a `thumbnail` part |
+| `FAVICON_PATH` | no | unset | Path of the image file `GET /favicon.ico` serves as the instance icon (ICO, PNG, GIF, JPEG, WebP or SVG, up to 1 MiB; the type comes from its first bytes). Read once at startup; an unreadable or unrecognised file stops startup. Unset serves a generated placeholder PNG |
 | `EMOJI_DIR` | no | `./emoji` | Directory emoji packs are stored in (one subdirectory per pack, with a `pack.json` and its images; served by `GET /emoji/{pack}/{file}`) |
 | `MEDIA_BASE_URL` | no | `{BASE_URL}/media` | Public prefix of uploaded files' URLs, served by `GET /media/{key}` (no trailing slash) |
 | `JOB_CONCURRENCY` | no | `10` | Job handlers a single worker runs at the same time |
@@ -340,6 +341,14 @@ only, the client address taken from `CF-Connecting-IP`, and Let's Encrypt by
 DNS-01. The settings of the first run are saved, so `wired-be-setup` with no
 arguments upgrades later. `--help` lists every setting. Pin `WIRED_REF` to a
 commit or tag for a repeatable install.
+
+nginx serves `/` from a small static page the installer rewrites on every
+run, not a redirect: Pleroma and Akkoma read a peer's icon from that page's
+`<link rel="icon">`, which names `${WIRED_BASE_URL}/favicon.ico` as an absolute
+URL. `WIRED_ROOT_REDIRECT` (or else `WIRED_FRONTEND_BASE_URL`) makes the page
+send browsers on to that URL. `WIRED_FAVICON=<path of an icon file>` is copied
+to `/etc/wired-be/favicon.<ext>` and set as `FAVICON_PATH`; without it the
+backend serves its generated default icon.
 
 To spare a small server the compile, build the binary elsewhere in
 [`scripts/installers/ubuntu-2604.Dockerfile`](scripts/installers/ubuntu-2604.Dockerfile),

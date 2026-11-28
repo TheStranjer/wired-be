@@ -155,6 +155,10 @@ pub struct Config {
     /// when the setting is `off`. A missing or failing program only costs
     /// the video its preview.
     pub ffmpeg_path: Option<String>,
+    /// The image file `GET /favicon.ico` serves, from `FAVICON_PATH`;
+    /// `None` serves the built-in default icon. The file is read once at
+    /// startup (see [`crate::favicon::Favicon::load`]).
+    pub favicon_path: Option<PathBuf>,
     /// Directory emoji packs are stored in, from `EMOJI_DIR`: one
     /// subdirectory per pack holding a `pack.json` and its image files
     /// (see [`crate::services::emoji_packs`]).

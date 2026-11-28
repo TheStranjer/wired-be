@@ -30,7 +30,11 @@
 #     /etc/wired-be/local.env (yours, never touched; it overrides the managed
 #     file), and a hardened systemd unit;
 #   * nginx as a TLS reverse proxy. wired-be is API-only: nothing but the
-#     backend is served, except an optional redirect of `/` (WIRED_ROOT_REDIRECT);
+#     backend is served, except a static root page that nginx serves at `/`
+#     (/var/www/wired-be-root/index.html, rewritten on every run). Peers read
+#     an instance's icon from it, so it names ${WIRED_BASE_URL}/favicon.ico (an
+#     absolute URL) as the page icon and, when WIRED_ROOT_REDIRECT (or else
+#     WIRED_FRONTEND_BASE_URL) is set, sends browsers on to that URL;
 #   * behind Cloudflare (the default): nginx takes the client address from
 #     CF-Connecting-IP, ufw admits 80/443 from Cloudflare's ranges only, and the
 #     certificate comes from Let's Encrypt by DNS-01, which works while the
@@ -40,9 +44,16 @@
 # Settings (environment variables; saved for later runs):
 #   WIRED_BASE_URL          required  public origin, e.g. https://fedi.example.com
 #   WIRED_LOCAL_DOMAIN      optional  handle domain (LOCAL_DOMAIN), see README
-#   WIRED_FRONTEND_BASE_URL optional  FRONTEND_BASE_URL
-#   WIRED_ROOT_REDIRECT     optional  URL that `GET /` redirects to
-#   WIRED_INSTANCE_NAME     optional  INSTANCE_NAME
+#   WIRED_FRONTEND_BASE_URL optional  FRONTEND_BASE_URL; also where the root
+#                           page sends browsers when WIRED_ROOT_REDIRECT is unset
+#   WIRED_ROOT_REDIRECT     optional  URL the root page sends browsers to (an
+#                           http(s):// URL or a /path; no quotes, <, >, ;, {, }
+#                           or whitespace)
+#   WIRED_FAVICON           optional  path of an icon file (ICO, PNG, SVG, ...)
+#                           on this host; copied to /etc/wired-be/favicon.<ext>
+#                           and served at /favicon.ico (FAVICON_PATH). Unset
+#                           serves the backend's default icon
+#   WIRED_INSTANCE_NAME     optional  INSTANCE_NAME; also the root page's name
 #   WIRED_CONTACT_EMAIL     optional  CONTACT_EMAIL
 #   WIRED_CERTBOT_EMAIL     optional  Let's Encrypt account email
 #   WIRED_CLOUDFLARE        yes|no    default yes
@@ -76,6 +87,8 @@ BIN=/usr/local/bin/wired-be
 SELF=/usr/local/sbin/wired-be-setup
 CF_CREDS=/root/.secrets/certbot/cloudflare.ini
 ACME_ROOT=/var/www/wired-be-acme
+ROOT_DIR=/var/www/wired-be-root
+ROOT_PAGE=$ROOT_DIR/index.html
 NGINX_SITE=/etc/nginx/sites-available/wired-be
 NGINX_REALIP=/etc/nginx/conf.d/wired-be-cloudflare.conf
 NGINX_DEFAULT=/etc/nginx/conf.d/wired-be-default.conf
@@ -86,7 +99,7 @@ LISTEN=127.0.0.1:4000
 SCRIPT_PATH=$(realpath -e "${BASH_SOURCE[0]:-/nonexistent}" 2>/dev/null || true)
 SETTINGS=(WIRED_BASE_URL WIRED_LOCAL_DOMAIN WIRED_FRONTEND_BASE_URL WIRED_ROOT_REDIRECT
   WIRED_INSTANCE_NAME WIRED_CONTACT_EMAIL WIRED_CERTBOT_EMAIL WIRED_CLOUDFLARE
-  WIRED_FFMPEG WIRED_REPO WIRED_REF WIRED_SWAP_SIZE)
+  WIRED_FFMPEG WIRED_REPO WIRED_REF WIRED_SWAP_SIZE WIRED_FAVICON)
 
 log() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 info() { printf '    %s\n' "$*"; }
@@ -96,6 +109,30 @@ die() {
   exit 1
 }
 trap 'die "Failed at line ${LINENO}: ${BASH_COMMAND}"' ERR
+
+# Dies unless the value $2 of setting $1 is an http(s):// URL or a /path that
+# cannot break out of an HTML attribute or an nginx directive: no quotes, <, >,
+# ;, {, }, backslash or whitespace. An empty value is fine.
+check_url() {
+  local pattern=$'^(https?://|/)[^"\'<>;{}\\\\[:space:]]+$'
+  if [[ -n $2 && ! $2 =~ $pattern ]]; then
+    die "$1 must be an http(s):// URL or a /path without quotes, <, >, ;, {, }, backslashes or whitespace."
+  fi
+}
+
+# Validates what the root page and the icon are made of, before anything is
+# saved or written.
+validate_root_settings() {
+  check_url WIRED_ROOT_REDIRECT "${WIRED_ROOT_REDIRECT:-}"
+  check_url WIRED_FRONTEND_BASE_URL "${WIRED_FRONTEND_BASE_URL:-}"
+  if [[ -n ${WIRED_INSTANCE_NAME:-} && $WIRED_INSTANCE_NAME == *[[:cntrl:]]* ]]; then
+    die "WIRED_INSTANCE_NAME must not contain control characters or newlines."
+  fi
+  if [[ -n ${WIRED_FAVICON:-} && ! ( $WIRED_FAVICON == /* && -f $WIRED_FAVICON &&
+    -r $WIRED_FAVICON ) ]]; then
+    die "WIRED_FAVICON must be the absolute path of a readable file."
+  fi
+}
 
 # Loads install.conf, lets the environment override it, applies defaults and
 # writes the result back, so the next run repeats this one.
@@ -117,6 +154,7 @@ load_settings() {
     die "WIRED_BASE_URL must be https://<lowercase host> with no port or path."
   HOST=${BASH_REMATCH[1]}
   WIRED_BASE_URL=https://$HOST
+  validate_root_settings
   install -d -m 0755 "$CONF_DIR"
   {
     echo "# Saved by wired-be-setup; edit and re-run wired-be-setup to apply."
@@ -247,6 +285,81 @@ env_line() {
   printf '%s="%s"\n' "$1" "${value//\"/\\\"}"
 }
 
+# Copies WIRED_FAVICON to $CONF_DIR/favicon.<ext>, readable by the hardened
+# unit, and sets FAVICON_FILE to it (empty without WIRED_FAVICON). The backend
+# reads the type from the file's first bytes, so the extension is cosmetic.
+# Copies left by an earlier setting are removed.
+install_favicon() {
+  FAVICON_FILE=
+  local target ext old
+  if [[ -n ${WIRED_FAVICON:-} ]]; then
+    ext=${WIRED_FAVICON##*.}
+    ext=${ext,,}
+    if [[ $WIRED_FAVICON != *.* || ! $ext =~ ^[a-z0-9]{1,10}$ ]]; then ext=ico; fi
+    target=$CONF_DIR/favicon.$ext
+    if ! cmp -s "$WIRED_FAVICON" "$target"; then
+      log "Installing the favicon ${WIRED_FAVICON}"
+      install -o root -g root -m 0644 "$WIRED_FAVICON" "$target.new"
+      mv -f "$target.new" "$target"
+      CHANGED=yes
+    fi
+    FAVICON_FILE=$target
+  fi
+  for old in "$CONF_DIR"/favicon.*; do
+    if [[ -e $old && $old != "$FAVICON_FILE" && ! $old -ef ${WIRED_FAVICON:-/nonexistent} ]]; then
+      rm -f "$old"
+      CHANGED=yes
+    fi
+  done
+}
+
+# Prints $1 with the characters HTML gives meaning to replaced by entities.
+html_escape() {
+  local text=$1 amp='&amp;' lt='&lt;' gt='&gt;' quot='&quot;' apos='&#39;'
+  text=${text//&/"$amp"}
+  text=${text//</"$lt"}
+  text=${text//>/"$gt"}
+  text=${text//\"/"$quot"}
+  text=${text//"'"/"$apos"}
+  printf '%s' "$text"
+}
+
+# Writes the page nginx serves at `/`. Pleroma and Akkoma read a peer's icon
+# from the first link[rel=icon] of this page and resolve a relative href
+# against the host they asked, so the icon URL is absolute and the page is
+# served in place, never redirected. The URLs were validated by
+# validate_root_settings; the escaping here is the second line of defence.
+write_root_page() {
+  local name icon target='' title link='' refresh=''
+  name=$(html_escape "${WIRED_INSTANCE_NAME:-$HOST}")
+  icon=$(html_escape "$WIRED_BASE_URL/favicon.ico")
+  target=${WIRED_ROOT_REDIRECT:-${WIRED_FRONTEND_BASE_URL:-}}
+  title=$name
+  if [[ -n $target ]]; then
+    target=$(html_escape "$target")
+    refresh="<meta http-equiv=\"refresh\" content=\"0;url=${target}\">"
+    link="<p><a href=\"${target}\">${target}</a></p>"
+  fi
+  install -d -o root -g root -m 0755 "$ROOT_DIR"
+  {
+    echo '<!DOCTYPE html>'
+    echo '<html lang="en">'
+    echo '<head>'
+    echo '<meta charset="utf-8">'
+    echo "<title>${title}</title>"
+    echo "<link rel=\"icon\" href=\"${icon}\">"
+    [[ -z $refresh ]] || echo "$refresh"
+    echo '</head>'
+    echo '<body>'
+    echo "<p>${name}</p>"
+    [[ -z $link ]] || echo "$link"
+    echo '</body>'
+    echo '</html>'
+  } >"$ROOT_PAGE.new"
+  chmod 0644 "$ROOT_PAGE.new"
+  mv -f "$ROOT_PAGE.new" "$ROOT_PAGE"
+}
+
 write_config() {
   log "Writing ${MANAGED_ENV}"
   local ffmpeg=off
@@ -265,6 +378,7 @@ write_config() {
     env_line EMOJI_DIR "$DATA/emoji"
     env_line INSTANCE_DOCS_DIR "$DATA/instance"
     env_line FFMPEG_PATH "$ffmpeg"
+    env_line FAVICON_PATH "${FAVICON_FILE:-}"
     env_line TRUST_PROXY_HEADERS true
     env_line TRUSTED_PROXY_HOPS 1
     env_line JOB_CONCURRENCY 2
@@ -449,9 +563,16 @@ server {
     proxy_set_header Upgrade \$http_upgrade;
     proxy_set_header Connection \$wired_be_connection;
 EOF
-      if [[ -n ${WIRED_ROOT_REDIRECT:-} ]]; then
-        echo "    location = / { return 301 ${WIRED_ROOT_REDIRECT}; }"
-      fi
+      cat <<EOF
+    # The root page (see write_root_page): served in place, never redirected,
+    # so peers that scrape it for an icon find its absolute icon URL. try_files
+    # keeps the request in this location instead of re-matching /index.html.
+    location = / {
+        root $ROOT_DIR;
+        try_files /index.html =404;
+        add_header Cache-Control "public, max-age=300";
+    }
+EOF
       cat <<'EOF'
     location /api/v1/streaming {
         proxy_pass http://wired_be;
@@ -604,9 +725,11 @@ main() {
   ensure_users
   build
   setup_database
+  install_favicon
   write_config
   write_unit
   setup_firewall
+  write_root_page
   write_nginx
   obtain_certificate
   write_nginx

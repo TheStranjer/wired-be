@@ -15,6 +15,7 @@ pub mod entities;
 pub mod error;
 pub mod extract;
 pub mod fallback;
+pub mod favicon;
 pub mod federation;
 pub mod http_client;
 pub mod jobs;
@@ -65,7 +66,7 @@ use crate::{
 /// ([`api::emoji_packs`]), `/.well-known`
 /// ([`discovery`], which serves core's documents and the paths
 /// each enabled protocol owns), `/nodeinfo/{version}` ([`api::nodeinfo`]),
-/// `/oauth` ([`api::oauth`]), the `/oauth` provider-login paths
+/// `/favicon.ico` ([`favicon`]), `/oauth` ([`api::oauth`]), the `/oauth` provider-login paths
 /// ([`api::oauth_external`]), `POST /auth/password` ([`api::password_reset`],
 /// Pleroma routes the reset request outside `/api`) — are merged at the
 /// top level.
@@ -104,6 +105,7 @@ pub fn app(state: AppState) -> Router {
         .merge(api::password_reset::auth_router(&state))
         .merge(discovery::router(&state))
         .merge(api::nodeinfo::router())
+        .merge(favicon::router())
         .merge(media_files::router())
         .merge(media_proxy::router())
         .merge(api::emoji_packs::files_router())

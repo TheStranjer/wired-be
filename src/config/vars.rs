@@ -98,6 +98,9 @@ pub const UPLOADS_DIR_VAR: &str = "UPLOADS_DIR";
 /// Environment variable holding the `ffmpeg` program a video upload's
 /// preview frame is rendered with (`off` disables it).
 pub const FFMPEG_PATH_VAR: &str = "FFMPEG_PATH";
+/// Environment variable holding the path of the image file `GET
+/// /favicon.ico` serves (the built-in default icon when unset).
+pub const FAVICON_PATH_VAR: &str = "FAVICON_PATH";
 /// Environment variable holding the directory emoji packs are stored in.
 pub const EMOJI_DIR_VAR: &str = "EMOJI_DIR";
 /// Environment variable holding the directory the instance documents

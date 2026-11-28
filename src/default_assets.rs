@@ -81,6 +81,26 @@ const SPECS: [Spec; 4] = [
 static RENDERED: LazyLock<Vec<Option<Bytes>>> =
     LazyLock::new(|| SPECS.iter().map(render).collect());
 
+/// The icon `GET /favicon.ico` serves while `FAVICON_PATH` is unset: a
+/// flat-colour square, not part of [`SPECS`] because it is not under `/media`.
+const FAVICON: Spec = Spec {
+    path: "/favicon.ico",
+    width: 64,
+    height: 64,
+    format: ImageFormat::Png,
+    color: [0x5b, 0x6c, 0x8f],
+};
+
+/// The encoded default favicon; `None` when it failed to encode (logged).
+static RENDERED_FAVICON: LazyLock<Option<Bytes>> = LazyLock::new(|| render(&FAVICON));
+
+/// The default favicon as PNG bytes, rendered once; `None` when encoding it
+/// failed.
+#[must_use]
+pub fn favicon() -> Option<Bytes> {
+    RENDERED_FAVICON.clone()
+}
+
 /// `spec` as encoded bytes.
 fn render(spec: &Spec) -> Option<Bytes> {
     let image = RgbImage::from_pixel(spec.width, spec.height, Rgb(spec.color));
@@ -142,6 +162,18 @@ mod tests {
                 "{key} is encoded as its extension says"
             );
         }
+    }
+
+    #[test]
+    fn the_default_favicon_is_a_png_of_its_size() {
+        let bytes = favicon().expect("the favicon encodes");
+        let decoded = image::load_from_memory_with_format(&bytes, ImageFormat::Png)
+            .expect("the favicon decodes as a PNG");
+        assert_eq!(
+            (decoded.width(), decoded.height()),
+            (FAVICON.width, FAVICON.height),
+            "the favicon has the size of its spec"
+        );
     }
 
     #[test]

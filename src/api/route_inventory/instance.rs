@@ -94,4 +94,9 @@ pub(super) const ROWS: &[RouteSpec] = &[
         path: "/health",
         auth: AuthClass::Public,
     },
+    RouteSpec {
+        method: "GET",
+        path: "/favicon.ico",
+        auth: AuthClass::Public,
+    },
 ];
