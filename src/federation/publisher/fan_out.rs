@@ -236,10 +236,10 @@ async fn two_mentions_and_a_follower_on_one_host_share_one_delivery() {
     );
 }
 
-/// A direct message to two users on one host is delivered to each at
-/// their personal inbox.
+/// A direct message to two users who share one host's shared inbox is
+/// delivered to that inbox once.
 #[tokio::test]
-async fn a_direct_message_to_two_users_on_one_host_goes_to_both_personal_inboxes() {
+async fn a_direct_message_to_two_users_on_one_host_goes_to_the_shared_inbox_once() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let pool = db.pool().clone();
     let alice = alice(&pool).await;
@@ -271,14 +271,11 @@ async fn a_direct_message_to_two_users_on_one_host_goes_to_both_personal_inboxes
 
     let count = publish_ok(&state, &alice, &activity, PublishOpts::default()).await;
 
-    assert_eq!(count, 2, "each addressed actor is its own target");
+    assert_eq!(count, 1, "both addressed actors share one target");
     assert_eq!(
         delivered_inboxes(&pool).await,
-        vec![
-            "https://peer.example/users/bob/inbox",
-            "https://peer.example/users/carol/inbox",
-        ],
-        "a direct activity keeps the personal inboxes"
+        vec!["https://peer.example/inbox"],
+        "two recipients on one shared inbox are delivered to once"
     );
 }
 

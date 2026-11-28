@@ -3,6 +3,8 @@
 //! directly named recipient into candidate inboxes, and the question that
 //! decides whether relays see it too — does it address the public.
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -10,23 +12,56 @@ use uuid::Uuid;
 use super::ADDRESSING_FIELDS;
 use crate::{
     error::AppResult,
-    federation::{delivery::best_inboxes, json, vocab::is_public_address},
+    federation::{
+        delivery::{best_inbox, best_inboxes},
+        json,
+        vocab::is_public_address,
+    },
     models::{
-        activitypub_actor, follow,
+        activitypub_actor::{self, ActivityPubActor},
+        follow,
         user::{INSTANCE_ACTOR_NICKNAME, User, get_by_ap_id},
     },
 };
+
+/// The addressing properties that `delivery` strips from the wire copy, so
+/// a shared inbox could not route on them.
+const HIDDEN_FIELDS: [&str; 2] = ["bto", "bcc"];
+
+/// Every address the given addressing `fields` of the activity name, each in
+/// the shapes [`json::references`] normalizes; absent and unreadable
+/// properties contribute nothing.
+fn references_in(activity: &Value, fields: &[&str]) -> Vec<String> {
+    let mut addresses = Vec::new();
+    for field in fields {
+        let listed = activity.get(*field).map_or_else(Vec::new, json::references);
+        addresses.extend(listed);
+    }
+    addresses
+}
 
 /// Every address the activity's addressing properties name, each in the
 /// shapes [`json::references`] normalizes; absent and unreadable
 /// properties contribute nothing.
 pub(super) fn addressed_to(activity: &Value) -> Vec<String> {
-    let mut addresses = Vec::new();
-    for field in ADDRESSING_FIELDS {
-        let listed = activity.get(field).map_or_else(Vec::new, json::references);
-        addresses.extend(listed);
-    }
-    addresses
+    references_in(activity, &ADDRESSING_FIELDS)
+}
+
+/// The addresses the activity names only through `bto` or `bcc`: never in
+/// `to`, `cc` or `audience`.
+///
+/// `delivery` strips `bto` and `bcc` from the wire copy, so these
+/// recipients are always reached at their personal inbox.
+pub(super) fn hidden_addresses(activity: &Value) -> Vec<String> {
+    let open_fields: Vec<&str> = ADDRESSING_FIELDS
+        .into_iter()
+        .filter(|field| !HIDDEN_FIELDS.contains(field))
+        .collect();
+    let open = references_in(activity, &open_fields);
+    references_in(activity, &HIDDEN_FIELDS)
+        .into_iter()
+        .filter(|address| !open.contains(address))
+        .collect()
 }
 
 /// Whether `addresses` reach beyond named actors: they carry the public
@@ -34,8 +69,9 @@ pub(super) fn addressed_to(activity: &Value) -> Vec<String> {
 /// `followers_url`.
 ///
 /// Such an activity is broadcast, so every recipient on a host collapses
-/// onto that host's shared inbox; one that names only actors is direct and
-/// each is reached at their personal inbox.
+/// onto that host's shared inbox; one that names only actors is direct, and
+/// its recipients share a shared inbox only when two or more of them use
+/// the same one (see [`recipient_inboxes`]).
 fn is_broadcast(followers_url: Option<&str>, addresses: &[String]) -> bool {
     addresses
         .iter()
@@ -49,8 +85,11 @@ fn is_broadcast(followers_url: Option<&str>, addresses: &[String]) -> bool {
 ///
 /// A broadcast activity (see [`is_broadcast`]) reaches a named recipient at
 /// their shared inbox when they publish one, so the host that also holds
-/// followers is delivered to once; a direct activity reaches them at their
-/// personal inbox.
+/// followers is delivered to once. A direct activity reaches two or more
+/// recipients that use the same shared inbox there, once; every other
+/// recipient is reached at their personal inbox. Recipients in `hidden`
+/// (named only through `bto` or `bcc`, see [`hidden_addresses`]) always get
+/// their personal inbox.
 ///
 /// The actor's followers collection and every recipient's inbox come from
 /// the `activitypub_actors` table. The named recipients are collected first
@@ -59,13 +98,14 @@ pub(super) async fn expand_recipients(
     pool: &PgPool,
     actor: &User,
     addresses: &[String],
+    hidden: &[String],
 ) -> AppResult<Vec<String>> {
     let followers_url = activitypub_actor::get(pool, actor.id)
         .await?
         .and_then(|row| row.followers_url);
     let broadcast = is_broadcast(followers_url.as_deref(), addresses);
     let mut inboxes = Vec::new();
-    let mut recipients = Vec::new();
+    let mut recipients = Recipients::default();
     for address in addresses {
         if is_public_address(address) {
             continue;
@@ -73,11 +113,39 @@ pub(super) async fn expand_recipients(
         if followers_url.as_deref() == Some(address.as_str()) {
             inboxes.extend(follower_inboxes(pool, actor.id).await?);
         } else if let Some(recipient) = receiving_account(pool, address, actor).await? {
-            recipients.push(recipient);
+            recipients.add(recipient, hidden.contains(address));
         }
     }
     inboxes.extend(recipient_inboxes(pool, &recipients, broadcast).await?);
     Ok(inboxes)
+}
+
+/// The directly addressed accounts that may receive a delivery, each once.
+#[derive(Debug, Default)]
+struct Recipients {
+    /// Accounts named in `to`, `cc` or `audience`.
+    open: Vec<User>,
+    /// Accounts named only in `bto` or `bcc`.
+    hidden: Vec<User>,
+}
+
+impl Recipients {
+    /// Records `recipient`, unless an address already named them.
+    fn add(&mut self, recipient: User, hidden: bool) {
+        let known = self
+            .open
+            .iter()
+            .chain(&self.hidden)
+            .any(|named| named.id == recipient.id);
+        if known {
+            return;
+        }
+        if hidden {
+            self.hidden.push(recipient);
+        } else {
+            self.open.push(recipient);
+        }
+    }
 }
 
 /// The sender-side expansion of the followers collection: the shared (or,
@@ -99,22 +167,65 @@ async fn receiving_account(pool: &PgPool, address: &str, actor: &User) -> AppRes
 }
 
 /// The inboxes of the directly addressed `recipients`, read from their
-/// `activitypub_actors` rows in one statement: each one's
-/// [`best_inbox`](crate::federation::delivery::best_inbox) when `broadcast`, their personal inbox otherwise.
+/// `activitypub_actors` rows in one statement.
 ///
-/// A recipient whose row publishes no usable inbox (or has no row)
-/// contributes nothing.
+/// The open recipients get their [`best_inbox`] when `broadcast`; otherwise
+/// [`direct_inboxes`] decides. The hidden ones get their personal inbox
+/// either way. A recipient whose row publishes no usable inbox (or has no
+/// row) contributes nothing.
 async fn recipient_inboxes(
     pool: &PgPool,
-    recipients: &[User],
+    recipients: &Recipients,
     broadcast: bool,
 ) -> AppResult<Vec<String>> {
-    if broadcast {
-        return best_inboxes(pool, recipients).await;
+    let ids: Vec<Uuid> = recipients
+        .open
+        .iter()
+        .chain(&recipients.hidden)
+        .map(|recipient| recipient.id)
+        .collect();
+    let rows: HashMap<Uuid, ActivityPubActor> = activitypub_actor::get_many(pool, &ids)
+        .await?
+        .into_iter()
+        .map(|row| (row.user_id, row))
+        .collect();
+    let open: Vec<&ActivityPubActor> = recipients
+        .open
+        .iter()
+        .filter_map(|recipient| rows.get(&recipient.id))
+        .collect();
+    let mut inboxes: Vec<String> = if broadcast {
+        open.iter().copied().filter_map(best_inbox).collect()
+    } else {
+        direct_inboxes(&open)
+    };
+    let personal = recipients
+        .hidden
+        .iter()
+        .filter_map(|recipient| rows.get(&recipient.id))
+        .filter_map(|row| row.inbox.clone());
+    inboxes.extend(personal);
+    Ok(inboxes)
+}
+
+/// The inboxes of the open recipients of a direct activity: a shared inbox
+/// that two or more of them use, and the personal inbox of everyone else.
+///
+/// A lone recipient on a shared inbox keeps their personal inbox, so a
+/// one-person direct message is delivered as it always was.
+fn direct_inboxes(rows: &[&ActivityPubActor]) -> Vec<String> {
+    let mut users_of: HashMap<&str, usize> = HashMap::new();
+    for shared in rows.iter().filter_map(|row| row.shared_inbox.as_deref()) {
+        *users_of.entry(shared).or_default() += 1;
     }
-    let ids: Vec<Uuid> = recipients.iter().map(|recipient| recipient.id).collect();
-    let rows = activitypub_actor::get_many(pool, &ids).await?;
-    Ok(rows.into_iter().filter_map(|row| row.inbox).collect())
+    rows.iter()
+        .filter_map(|row| match row.shared_inbox.as_deref() {
+            Some(shared) if users_of.get(shared).is_some_and(|users| *users >= 2) => {
+                Some(shared.to_owned())
+            }
+            _ => row.inbox.clone(),
+        })
+        .collect()
 }
 
 /// Whether a resolved recipient row may receive a delivery: a remote,
