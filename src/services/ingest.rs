@@ -147,10 +147,16 @@ use self::{
     write::{Written, build_new_status, write_ingested},
 };
 
-/// The time one unknown-mention actor fetch may take before the mention is
-/// dropped: three seconds, the same order as the outbound client's request
-/// budgets — a slow peer may delay an ingestion slightly, never stall it.
-const MENTION_LOOKUP_TIMEOUT: Duration = Duration::from_secs(3);
+/// The time one unknown-mention actor fetch is waited on before the mention
+/// is dropped from the status being ingested: ten seconds.
+///
+/// A peer that has never seen our instance actor verifies its signed GET
+/// before it answers, which routinely takes more than three seconds.
+/// Ingestion runs in a `federator.incoming` job, not a user request, so the
+/// wait costs no user-visible latency. The fetch itself is not cancelled
+/// when the wait ends: it finishes in the background and stores the actor
+/// (see [`crate::util::budget::run_detached`]).
+const MENTION_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How many unknown mention actors one status may look up over the
 /// network; further mentions of the same document drop out unresolved, the
