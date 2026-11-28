@@ -2,6 +2,10 @@ name: CI
 
 on:
   push:
+    # Branches only. A release tag (vX.Y.Z) points at a release commit whose
+    # push to master already ran this workflow, so a tag push would only repeat
+    # the same 10-20 minute run.
+    branches: ["**"]
   pull_request:
 
 # The job only reads the repository; nothing here needs to write with GITHUB_TOKEN.

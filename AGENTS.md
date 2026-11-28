@@ -162,6 +162,14 @@ tests/
     <area>.rs    # one module per API area (accounts.rs, ...)
 ```
 
+### Releases and versioning
+
+Releases are cut by tooling that lives outside this repository. Each release is one **release commit** on `master`, tagged `vX.Y.Z` and published as a GitHub release with signed binaries.
+
+- The `version` in `Cargo.toml` (and the `wired-be` entry in `Cargo.lock`) changes only in release commits. Never change it in a ticket. Code reads it through `env!("CARGO_PKG_VERSION")`, never as a literal.
+- `releases/` belongs to the release tooling: `vX.Y.Z.md` are the notes of each release, and `allowed_signers` holds the key that signs release tags and checksums. Never create, edit or delete files there.
+- Commit trailers: a release commit carries `Release: vX.Y.Z` and `Release-Kind: <kind>`. A `Release: skip` trailer marks a commit that does not warrant a release by itself. Don't add either unless asked.
+
 ### Axum specifics (v0.8)
 
 Older Axum examples, and much model training data, use v0.6/0.7 syntax. Check `Cargo.toml` for the version actually in use.

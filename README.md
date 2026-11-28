@@ -353,6 +353,34 @@ WIRED_BASE_URL=https://fedi.example.com WIRED_LOCAL_DOMAIN=example.com \
   CLOUDFLARE_API_TOKEN=... bash scripts/installers/ubuntu-2604.sh
 ```
 
+### Releases
+
+Releases follow [Semantic Versioning](https://semver.org/) and are tagged
+`vX.Y.Z` on `master`. Each one is a single release commit that sets the
+version in `Cargo.toml` and adds its notes as `releases/vX.Y.Z.md`; the same
+notes appear on the [GitHub release](https://github.com/TheStranjer/wired-be/releases).
+The running version is reported by `GET /api/v1/instance` (as `+wired.X.Y.Z`
+build metadata on the Pleroma-compatible version string) and by NodeInfo.
+
+A release carries one binary per supported OS release, built in that
+installer's Dockerfile, as `wired-be-X.Y.Z-<arch>-<os-release>.tar.gz`, plus
+`SHA256SUMS` and its signature `SHA256SUMS.sig`. Release tags are signed with
+the same key, which is published in
+[`releases/allowed_signers`](releases/allowed_signers). To verify a download
+and install it:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/TheStranjer/wired-be/master/releases/allowed_signers
+ssh-keygen -Y verify -f allowed_signers -I releases@wired-be -n wired-be-release \
+  -s SHA256SUMS.sig < SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf wired-be-X.Y.Z-x86_64-ubuntu-2604.tar.gz
+WIRED_REF=vX.Y.Z WIRED_PREBUILT=$PWD/wired-be wired-be-setup
+```
+
+`git tag -v vX.Y.Z` checks a tag once `gpg.ssh.allowedSignersFile` points at
+the same file.
+
 ## Creating the first admin
 
 ```sh
