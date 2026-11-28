@@ -1,10 +1,16 @@
 //! The test database, the config variants and the router builders.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use axum::Router;
 use sqlx::PgPool;
-use wired_be::{config::Config, state::AppState, test_db::TestDb, uploads::UploaderBackend};
+use wired_be::{
+    config::Config,
+    rate_limit::{ManualClock, RateLimiter},
+    state::AppState,
+    test_db::TestDb,
+    uploads::UploaderBackend,
+};
 
 /// A private, fully migrated, empty test database: the slot pool fixture from
 /// [`wired_be::test_db`], handed over as [`TestDb`] with its [`PgPool`].
@@ -180,6 +186,19 @@ pub fn test_app_state(pool: PgPool, config: Config) -> AppState {
 /// (the media proxy, for instance) build a [`Config`] and pass it here.
 pub fn test_app_with_config(pool: PgPool, config: Config) -> Router {
     wired_be::app(test_app_state(pool, config))
+}
+
+/// [`test_app_with_config`] with its rate limiter on a [`ManualClock`] that
+/// never moves.
+///
+/// A test that reads `x-ratelimit-reset` across many requests mounts this, so
+/// every request sees the full window however slowly the runner serves them.
+#[must_use]
+pub fn test_app_with_frozen_limiter(pool: PgPool, config: Config) -> Router {
+    let frozen = RateLimiter::with_clock(&config.rate_limit.limits, Arc::new(ManualClock::new()));
+    let mut state = test_app_state(pool, config);
+    state.rate_limiter = Arc::new(frozen);
+    wired_be::app(state)
 }
 
 /// The media proxy signing secret the tests use: 40 characters, safely

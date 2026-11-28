@@ -41,9 +41,10 @@ pub use self::{
     },
     config::{
         MEDIA_PROXY_TEST_SECRET, TRANSLATION_TEST_KEY, test_app, test_app_state,
-        test_app_with_config, test_app_with_emoji_dir, test_app_with_instance_docs_dir,
-        test_app_with_restricted_areas, test_app_with_upload_limits, test_app_with_uploads_dir,
-        test_config, test_config_with_emoji_dir, test_config_with_instance_docs_dir,
+        test_app_with_config, test_app_with_emoji_dir, test_app_with_frozen_limiter,
+        test_app_with_instance_docs_dir, test_app_with_restricted_areas,
+        test_app_with_upload_limits, test_app_with_uploads_dir, test_config,
+        test_config_with_emoji_dir, test_config_with_instance_docs_dir,
         test_config_with_rate_limits, test_config_with_restricted_areas,
         test_config_with_uploads_dir, test_db, test_media_proxy_app, test_media_proxy_config,
         test_translation_app, test_translation_config, test_uploader,

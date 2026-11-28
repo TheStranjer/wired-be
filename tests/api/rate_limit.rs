@@ -137,7 +137,7 @@ async fn app_registration_throttles_without_spending_the_sign_up_bucket() {
     let pool = db.pool().clone();
     let config = common::test_config_with_rate_limits("");
     let token = common::create_app_only_token(&pool, "read write follow push").await;
-    let app = common::test_app_with_config(pool, config);
+    let app = common::test_app_with_frozen_limiter(pool, config);
     for n in 1..=5_u8 {
         let registered = app_request("Throttle Client")
             .peer(peer(3))
@@ -184,7 +184,7 @@ async fn account_creation_throttles_on_the_twenty_sixth() {
     let pool = db.pool().clone();
     let config = common::test_config_with_rate_limits("");
     let token = common::create_app_only_token(&pool, "read write follow push").await;
-    let app = common::test_app_with_config(pool, config);
+    let app = common::test_app_with_frozen_limiter(pool, config);
     for n in 1..=25_u8 {
         let attempt = account_request(&token, "refused", false)
             .peer(peer(10))
@@ -416,7 +416,7 @@ async fn a_bearer_token_keys_the_window_on_its_user() {
 async fn authentication_defaults_to_fifteen_per_minute() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
-    let app = common::test_app_with_config(pool, common::test_config_with_rate_limits(""));
+    let app = common::test_app_with_frozen_limiter(pool, common::test_config_with_rate_limits(""));
     for n in 1..=15_u32 {
         let response = token_request().peer(peer(12)).send(&app).await;
         assert_ne!(

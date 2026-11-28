@@ -139,12 +139,18 @@ async fn the_write_route_does_not_leak_onto_the_read_route() {
 
 /// The default `statuses_actions` budget is Pleroma's 15 per 10 s: the 15th
 /// post is accepted and the 16th is throttled.
+///
+/// The limiter's clock is frozen, so the reset reads a full ten seconds on
+/// every post however long the posts take.
 #[tokio::test]
 async fn the_default_budget_is_fifteen_posts_per_window() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let (_alice, token) = user_with_token(&pool, "alice", WRITE).await;
-    let app = common::test_app_with_config(pool.clone(), common::test_config_with_rate_limits(""));
+    let app = common::test_app_with_frozen_limiter(
+        pool.clone(),
+        common::test_config_with_rate_limits(""),
+    );
 
     for n in 1..=15_u32 {
         let response = publish(&app, Some(token.as_str()), json!({"status": "counted"})).await;
