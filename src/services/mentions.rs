@@ -29,7 +29,7 @@
 use std::{collections::HashMap, time::Duration};
 
 use futures::future::join_all;
-use tracing::debug;
+use tracing::{debug, info};
 
 use crate::{
     error::AppResult,
@@ -39,15 +39,23 @@ use crate::{
     },
     models::user::{self, User},
     state::AppState,
-    util::entities::{MentionRef, extract_mentions},
+    util::{
+        budget::run_detached,
+        entities::{MentionRef, extract_mentions},
+    },
 };
 
 /// The time all remote mention lookups of one status may take together.
 ///
-/// It is one budget for the whole concurrent batch, not a per-lookup
-/// allowance: when it elapses, every mention the batch has not settled is
-/// abandoned to plain text.
-pub const REMOTE_LOOKUP_BUDGET: Duration = Duration::from_secs(5);
+/// It is one budget for the whole concurrent batch (every lookup starts at
+/// once), not a per-lookup allowance: when it elapses, every mention the
+/// batch has not settled stays plain text for this post, while its lookup
+/// keeps running in the background and stores the account. Pleroma's
+/// formatter (`User.get_or_fetch`) has no overall budget, only HTTP
+/// timeouts, and our HTTP client already bounds each request (connect 5 s,
+/// total 20 s); 15 s covers a first contact with a server that verifies our
+/// signing key inline before answering.
+pub const REMOTE_LOOKUP_BUDGET: Duration = Duration::from_secs(15);
 
 /// Resolves every mention [`extract_mentions`] finds in `text`.
 ///
@@ -132,9 +140,11 @@ pub(crate) async fn resolve_mentions_on_budget(
 
 /// Runs the queued remote lookups of [`resolve_mentions_on_budget`]
 /// concurrently under the single shared `budget` and records whoever was
-/// found, keyed as the stored arm keys it. An elapsed budget abandons
-/// the whole batch: its mentions resolve to nothing and stay the plain
-/// text they were written as.
+/// found, keyed as the stored arm keys it. A lookup the budget cuts off is
+/// not cancelled (see [`run_detached`]): it keeps running in its own task
+/// and mirrors the account when it lands, so the mention resolves from the
+/// database next time. For this post it resolves to nothing and stays the
+/// plain text it was written as.
 async fn resolve_queued_remotes(
     state: &AppState,
     queued: &[&MentionRef],
@@ -145,24 +155,29 @@ async fn resolve_queued_remotes(
     if queued.is_empty() {
         return;
     }
-    let lookups = queued
+    let accts: Vec<String> = queued.iter().map(|mention| mention.acct()).collect();
+    let lookups = accts
         .iter()
-        .map(|mention| resolve_remote_mention(state, mention, webfinger_base));
-    match tokio::time::timeout(budget, join_all(lookups)).await {
-        Ok(outcomes) => {
-            for (mention, user) in queued.iter().zip(outcomes) {
-                if let Some(user) = user {
-                    drop(found.insert(mention.key(), user));
-                }
+        .map(|acct| resolve_remote_mention(state, acct, webfinger_base, budget));
+    let outcomes = join_all(lookups).await;
+    let mut abandoned: Vec<&str> = Vec::new();
+    for ((mention, acct), outcome) in queued.iter().zip(&accts).zip(outcomes) {
+        match outcome {
+            Some(Ok(user)) => drop(found.insert(mention.key(), user)),
+            Some(Err(err)) => {
+                debug!(%err, %acct, "remote mention lookup failed; leaving the mention as plain text");
             }
+            None => abandoned.push(acct),
         }
-        Err(_elapsed) => {
-            debug!(
-                budget_secs = budget.as_secs(),
-                lookups = queued.len(),
-                "remote mention lookups ran past their shared budget; leaving them as plain text"
-            );
-        }
+    }
+    if !abandoned.is_empty() {
+        info!(
+            budget_ms = budget.as_millis(),
+            abandoned = abandoned.len(),
+            accts = ?abandoned,
+            "remote mention lookups ran past their shared budget; leaving them as plain text \
+             for this post while they finish in the background"
+        );
     }
 }
 
@@ -173,26 +188,27 @@ async fn resolve_queued_remotes(
 ///
 /// The lookup is [`get_or_fetch_by_acct`]: `WebFinger` turns the handle
 /// into an actor id, the actor is fetched, mirrored into `users`, and it
-/// must vouch for the requested handle. Any failure answers `None` — an
-/// unreachable peer makes a mention unlinked, not a post refused — and is
-/// logged at `debug` with the handle.
+/// must vouch for the requested handle. It runs through [`run_detached`]
+/// under `budget`, so it owns its inputs and, when the budget elapses
+/// first, answers `None` while the task carries on and stores the account.
 ///
 /// `webfinger_base` is that lookup's mock-peer override, [`None`] in
 /// production; see [`resolve_mentions_with_base`] and
 /// [`fetch_remote_acct`].
 async fn resolve_remote_mention(
     state: &AppState,
-    mention: &MentionRef,
+    acct: &str,
     webfinger_base: Option<&str>,
-) -> Option<User> {
-    let acct = mention.acct();
-    match fetch_remote_acct(state, &acct, webfinger_base).await {
-        Ok(user) => Some(user),
-        Err(err) => {
-            debug!(%err, %acct, "remote mention lookup failed; leaving the mention as plain text");
-            None
-        }
-    }
+    budget: Duration,
+) -> Option<Result<User, FetchError>> {
+    let owned_state = state.clone();
+    let owned_acct = acct.to_owned();
+    let base = webfinger_base.map(str::to_owned);
+    let lookup =
+        Box::pin(
+            async move { fetch_remote_acct(&owned_state, &owned_acct, base.as_deref()).await },
+        );
+    run_detached(&format!("mention lookup of {acct}"), budget, lookup).await
 }
 
 /// The one-handle fetch behind [`resolve_remote_mention`]. The override arm
@@ -239,7 +255,7 @@ mod tests {
     };
     use serde_json::json;
     use sqlx::PgPool;
-    use tokio::{net::TcpListener, task::JoinHandle};
+    use tokio::{net::TcpListener, sync::Semaphore, task::JoinHandle};
     use uuid::Uuid;
 
     use super::*;
@@ -331,6 +347,9 @@ mod tests {
         actor_hits: Arc<AtomicUsize>,
         /// Whether `WebFinger` answers stall instead of replying.
         stalling: bool,
+        /// When set, an actor answer waits for one permit from it: the test
+        /// releases the actor by adding a permit, never by sleeping.
+        actor_gate: Option<Arc<Semaphore>>,
     }
 
     /// The origin of a port nothing listens on any more: every request to
@@ -346,12 +365,26 @@ mod tests {
     /// Serves the mock peer on a loopback port; the returned task is
     /// aborted by the test once its assertions are in.
     async fn mock_peer(stalling: bool) -> (Mock, JoinHandle<()>) {
+        serve_mock(stalling, None).await
+    }
+
+    /// [`mock_peer`] whose actor answers wait on `actor_gate`.
+    async fn gated_mock_peer(actor_gate: Arc<Semaphore>) -> (Mock, JoinHandle<()>) {
+        serve_mock(false, Some(actor_gate)).await
+    }
+
+    /// Serves the mock peer with the given stall and gate settings.
+    async fn serve_mock(
+        stalling: bool,
+        actor_gate: Option<Arc<Semaphore>>,
+    ) -> (Mock, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mock = Mock {
             base: format!("http://{}", listener.local_addr().unwrap()),
             webfinger_hits: Arc::new(AtomicUsize::new(0)),
             actor_hits: Arc::new(AtomicUsize::new(0)),
             stalling,
+            actor_gate,
         };
         let app = Router::new()
             .route("/.well-known/webfinger", get(mock_webfinger))
@@ -397,6 +430,9 @@ mod tests {
     /// document for `{base}/users/{nick}`.
     async fn mock_actor(State(mock): State<Mock>, Path(nick): Path<String>) -> Response {
         let _hits = mock.actor_hits.fetch_add(1, Ordering::SeqCst);
+        if let Some(gate) = &mock.actor_gate {
+            let _permit = gate.acquire().await.expect("the gate stays open");
+        }
         let id = format!("{}/users/{nick}", mock.base);
         let document = json!({
             "@context": "https://www.w3.org/ns/activitystreams",
@@ -811,9 +847,73 @@ mod tests {
             "the lookup did start before the budget ran out"
         );
         assert!(
-            steps > 250,
+            steps > 700,
             "the whole shared budget was spent, not one short per-lookup \
              wait: {steps} steps of 20 ms"
         );
+    }
+
+    /// Polls the database until the row stored under `acct` appears.
+    ///
+    /// Callers bound it with a timeout; each round is a real query.
+    async fn wait_for_stored(pool: &PgPool, config: &Config, acct: &str) -> User {
+        loop {
+            let row = user::get_by_acct(pool, config, acct)
+                .await
+                .expect("the poll reads");
+            if let Some(user) = row {
+                return user;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lookup_past_the_budget_finishes_in_the_background_and_is_stored() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let gate = Arc::new(Semaphore::new(0));
+        let (mock, server) = gated_mock_peer(Arc::clone(&gate)).await;
+        let state = test_state(&pool);
+        let host = mock.base.trim_start_matches("http://").to_owned();
+        let text = format!("hi @ghost@{host}");
+        let acct = format!("ghost@{host}");
+
+        // The actor answer is gated, so it cannot land inside the budget.
+        let first =
+            resolved_against_budget(&state, &text, Some(&mock.base), Duration::from_millis(300))
+                .await;
+        assert!(first.is_empty(), "the mention stays plain text this time");
+        assert!(
+            user::get_by_acct(&pool, &state.config, &acct)
+                .await
+                .unwrap()
+                .is_none(),
+            "nothing is stored while the actor is still held back"
+        );
+
+        // Release the actor: the detached lookup finishes and stores it.
+        gate.add_permits(1);
+        let stored = tokio::time::timeout(
+            Duration::from_secs(30),
+            wait_for_stored(&pool, &state.config, &acct),
+        )
+        .await
+        .expect("the detached lookup stored the account");
+
+        let webfinger_before = hits(&mock.webfinger_hits);
+        let second = resolved_against_budget(&state, &text, Some(&mock.base), ROOMY_BUDGET).await;
+        server.abort();
+        assert_eq!(
+            second,
+            vec![("ghost".to_owned(), Some(host), stored.id)],
+            "the next resolve finds the mirror in the database"
+        );
+        assert_eq!(
+            hits(&mock.webfinger_hits),
+            webfinger_before,
+            "and did not finger the peer again"
+        );
+        assert_eq!(webfinger_before, 1, "the one lookup fingered it once");
     }
 }
