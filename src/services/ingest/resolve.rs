@@ -9,7 +9,7 @@
 //! the author's domain. These are steps 4 to 6 of the
 //! [parent module](crate::services::ingest).
 
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Duration};
 
 use futures::future::join_all;
 use tracing::debug;
@@ -26,6 +26,7 @@ use crate::{
         user::{self, User},
     },
     state::AppState,
+    util::budget::run_detached,
 };
 
 use super::{MAX_MENTION_LOOKUPS, MENTION_LOOKUP_TIMEOUT, ReplyLink};
@@ -105,6 +106,18 @@ pub(crate) async fn resolve_mentions(
     state: &AppState,
     hrefs: &[String],
 ) -> Result<Vec<User>, FederationError> {
+    resolve_mentions_within(state, hrefs, MENTION_LOOKUP_TIMEOUT).await
+}
+
+/// [`resolve_mentions`] with the per-lookup wait given as `timeout`.
+///
+/// The seam tests shrink, the way
+/// [`crate::services::mentions::resolve_mentions_on_budget`] takes its budget.
+pub(super) async fn resolve_mentions_within(
+    state: &AppState,
+    hrefs: &[String],
+    timeout: Duration,
+) -> Result<Vec<User>, FederationError> {
     let mut seen: HashSet<&str> = HashSet::new();
     let unique: Vec<&str> = hrefs
         .iter()
@@ -126,7 +139,7 @@ pub(crate) async fn resolve_mentions(
     let fetched = join_all(
         unknown
             .iter()
-            .map(|href| fetch_mention(state, (*href).to_owned())),
+            .map(|href| fetch_mention(state, (*href).to_owned(), timeout)),
     )
     .await;
     found.extend(fetched.into_iter().flatten());
@@ -171,24 +184,24 @@ pub(crate) async fn resolve_local_audience(
 }
 
 /// One unknown mention's capped fetch: the [`User`] when the actor answers
-/// inside [`MENTION_LOOKUP_TIMEOUT`] and parses into a mirror, [`None`] —
-/// logged at debug — when it fails, refuses, or takes too long. A mention
-/// lookup's failure is never an ingestion failure.
-async fn fetch_mention(state: &AppState, href: String) -> Option<User> {
-    match tokio::time::timeout(MENTION_LOOKUP_TIMEOUT, get_or_fetch_by_ap_id(state, &href)).await {
-        Ok(Ok(account)) => Some(account),
-        Ok(Err(err)) => {
+/// inside `timeout` and parses into a mirror, [`None`] when it fails,
+/// refuses, or takes too long. A mention lookup's failure is never an
+/// ingestion failure.
+///
+/// A fetch that outlives `timeout` is not cancelled: it runs on in the
+/// background and stores the actor ([`run_detached`], which logs the elapse
+/// at `INFO`). A failure is logged at debug.
+async fn fetch_mention(state: &AppState, href: String, timeout: Duration) -> Option<User> {
+    let owned_state = state.clone();
+    let owned_href = href.clone();
+    let lookup = Box::pin(async move { get_or_fetch_by_ap_id(&owned_state, &owned_href).await });
+    match run_detached(&format!("mention lookup of {href}"), timeout, lookup).await {
+        Some(Ok(account)) => Some(account),
+        Some(Err(err)) => {
             debug!(%err, mention = %href, "a mention actor could not be resolved; dropping the mention");
             None
         }
-        Err(_elapsed) => {
-            debug!(
-                mention = %href,
-                timeout_secs = MENTION_LOOKUP_TIMEOUT.as_secs(),
-                "a mention actor ran past its lookup timeout; dropping the mention"
-            );
-            None
-        }
+        None => None,
     }
 }
 
