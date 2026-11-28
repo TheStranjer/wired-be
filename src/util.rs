@@ -11,6 +11,7 @@
 //! as one reaction emoji in [`emoji`], the HMAC-SHA256 helpers in [`mod@hmac`],
 //! the `LIKE` pattern escaper in [`like`] and the one boolean-parameter
 //! reading in [`params`].
+//! A lookup that may outlive its caller's wait runs through [`budget`].
 //! Time-expiring in-memory values go through [`cache`], the batched
 //! group-by-key fold lives in [`collections`], and the `http(s)` URL
 //! checks every origin, signing and delivery guard shares live in [`mod@url`],
@@ -18,6 +19,7 @@
 //! U+0000 strippers (the database cannot store NUL) in [`nul`], and the
 //! saturating narrowing of counts to `i32` in [`numbers`].
 
+pub mod budget;
 pub mod cache;
 pub mod collections;
 pub mod emoji;

@@ -1,11 +1,18 @@
 //! The remote reads one resolving search spends its lookup on: the
 //! handle's round trip through [`lookup_handle`] behind [`fetch_handle`],
 //! the URL arm's actor and status reads ([`fetch_actor_url`],
-//! [`fetch_status_url`]), their readers ([`web_url`],
-//! [`local_permalink_id`]) and the [`RESOLVE_BUDGET`] gate
-//! ([`within_budget`]) that runs each [`Lookup`] inside it.
+//! [`fetch_status_url`]) and their readers ([`web_url`],
+//! [`local_permalink_id`]).
+//!
+//! Each remote read runs through [`run_detached`] under the request's
+//! budget (the [`RESOLVE_BUDGET`] in production). A lookup that outlives the
+//! budget is not cancelled: the request answers as if nothing had resolved,
+//! and the lookup keeps running in its own task, so the mirror it stores is
+//! there for the user's next search. The lookup therefore owns its inputs.
+//!
+//! [`RESOLVE_BUDGET`]: super::RESOLVE_BUDGET
 
-use std::{future::Future, pin::Pin};
+use std::time::Duration;
 
 use tracing::debug;
 use url::Url;
@@ -26,37 +33,39 @@ use crate::{
         user::User,
     },
     state::AppState,
-    util::{id::parse_id, url::parse_http_url},
+    util::{budget::run_detached, id::parse_id, url::parse_http_url},
 };
 
-use super::{RESOLVE_BUDGET, STATUSES_SEGMENT, USERS_SEGMENT};
-/// One resolution's remote lookup, pinned to a pointer: [`within_budget`]
-/// waits on it, and a boxed future keeps the waiting search's own state
-/// machine small however much state the federation dereference inside it
-/// carries (the shape [`crate::jobs`] hands its job handlers, for the same
-/// reason).
-type Lookup<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+use super::{STATUSES_SEGMENT, USERS_SEGMENT};
 
 /// The handle lookup of a resolving search: [`get_or_fetch_by_acct`] —
-/// `WebFinger`, then the actor dereference, then the vouch check — under
-/// [`RESOLVE_BUDGET`], every failure (and every clock that runs out) answering
-/// `None` with a `debug` line, because the ticket's unresolved arm is an
-/// empty list, not an error.
+/// `WebFinger`, then the actor dereference, then the vouch check — within
+/// `budget`, every failure (and every clock that runs out) answering `None`
+/// with a `debug` line, because the ticket's unresolved arm is an empty list,
+/// not an error. A lookup the budget cuts off keeps running and stores the
+/// account it finds.
+///
+/// The lookup is boxed for the same reason [`crate::jobs`] boxes its handler
+/// futures: a federation dereference is kilobytes of state machine.
 pub(super) async fn fetch_handle(
     state: &AppState,
     webfinger_base: Option<&str>,
     acct: &str,
+    budget: Duration,
 ) -> Option<User> {
-    within_budget(Box::pin(async move {
-        match lookup_handle(state, webfinger_base, acct).await {
-            Ok(found) => Some(found),
-            Err(err) => {
-                debug!(%err, %acct, "a search could not resolve the handle");
-                None
-            }
+    let owned_state = state.clone();
+    let base = webfinger_base.map(str::to_owned);
+    let owned_acct = acct.to_owned();
+    let lookup =
+        Box::pin(async move { lookup_handle(&owned_state, base.as_deref(), &owned_acct).await });
+    match run_detached(&format!("search lookup of {acct}"), budget, lookup).await {
+        Some(Ok(found)) => Some(found),
+        Some(Err(err)) => {
+            debug!(%err, %acct, "a search could not resolve the handle");
+            None
         }
-    }))
-    .await
+        None => None,
+    }
 }
 
 /// The one handle lookup behind [`fetch_handle`]. The production arm is
@@ -83,29 +92,38 @@ async fn lookup_handle(
     }
 }
 
-/// The actor reading of a URL query: [`get_or_fetch_by_ap_id`] under
-/// [`RESOLVE_BUDGET`]. It answers a stored actor or a local one from the
-/// database — an unknown id on this instance's own origin is refused without
-/// any network at all — and mirrors a remote one it has never seen.
-pub(super) async fn fetch_actor_url(state: &AppState, url: &Url) -> Option<User> {
-    within_budget(Box::pin(async move {
-        match get_or_fetch_by_ap_id(state, url.as_str()).await {
-            Ok(found) => Some(found),
-            Err(err) => {
-                debug!(%err, "a search read a URL as an actor id and found no account");
-                None
-            }
+/// The actor reading of a URL query: [`get_or_fetch_by_ap_id`] within
+/// `budget`. It answers a stored actor or a local one from the database — an
+/// unknown id on this instance's own origin is refused without any network at
+/// all — and mirrors a remote one it has never seen, even when `budget` runs
+/// out first and the answer is `None`.
+pub(super) async fn fetch_actor_url(state: &AppState, url: &Url, budget: Duration) -> Option<User> {
+    let owned_state = state.clone();
+    let owned_url = url.clone();
+    let lookup =
+        Box::pin(async move { get_or_fetch_by_ap_id(&owned_state, owned_url.as_str()).await });
+    match run_detached(&format!("search actor lookup of {url}"), budget, lookup).await {
+        Some(Ok(found)) => Some(found),
+        Some(Err(err)) => {
+            debug!(%err, "a search read a URL as an actor id and found no account");
+            None
         }
-    }))
-    .await
+        None => None,
+    }
 }
 
 /// The status reading of a URL query: this instance's own perma-link is a
 /// database read, and [`resolve_status`] does the rest — it answers a stored
 /// row (its `/objects/{uuid}` shape and its `/notice/{uuid}` alias alike)
 /// and nothing at all for an unknown local id, so the only local form left
-/// out is the perma-link the resolver stores no uri under.
-pub(super) async fn fetch_status_url(state: &AppState, url: &Url) -> Option<StatusRow> {
+/// out is the perma-link the resolver stores no uri under. The remote
+/// reading runs within `budget` and, like [`fetch_actor_url`], carries on in
+/// the background when the budget runs out.
+pub(super) async fn fetch_status_url(
+    state: &AppState,
+    url: &Url,
+    budget: Duration,
+) -> Option<StatusRow> {
     if let Some(id) = local_permalink_id(&state.config, url) {
         let found = status::get_by_id(&state.db, id).await.ok().flatten();
         debug!(
@@ -115,16 +133,17 @@ pub(super) async fn fetch_status_url(state: &AppState, url: &Url) -> Option<Stat
         );
         return found;
     }
-    within_budget(Box::pin(async move {
-        match resolve_status(state, url.as_str()).await {
-            Ok(found) => found,
-            Err(err) => {
-                debug!(%err, "a search read a URL as a status and found no post");
-                None
-            }
+    let owned_state = state.clone();
+    let owned_url = url.clone();
+    let lookup = Box::pin(async move { resolve_status(&owned_state, owned_url.as_str()).await });
+    match run_detached(&format!("search status lookup of {url}"), budget, lookup).await {
+        Some(Ok(found)) => found,
+        Some(Err(err)) => {
+            debug!(%err, "a search read a URL as a status and found no post");
+            None
         }
-    }))
-    .await
+        None => None,
+    }
 }
 
 /// The query as a URL federation can act on: `http` or `https` only —
@@ -158,21 +177,6 @@ fn local_permalink_id(config: &Config, url: &Url) -> Option<Uuid> {
         return None;
     }
     parse_id(id)
-}
-
-/// Runs one resolution `future` under [`RESOLVE_BUDGET`], answering whatever
-/// it answers or [`None`] when the budget runs out first. A lookup cut off
-/// mid-flight is simply dropped: the ticket's silent failure, and the same
-/// posture a remote mention lookup takes (see [`crate::services::ingest`]).
-///
-/// The future arrives boxed for the same reason [`crate::jobs`] boxes its
-/// handler futures: a federation dereference is kilobytes of state machine,
-/// and the search's own future holds a pointer to it instead.
-async fn within_budget<T>(future: Lookup<'_, Option<T>>) -> Option<T> {
-    tokio::time::timeout(RESOLVE_BUDGET, future)
-        .await
-        .ok()
-        .flatten()
 }
 
 #[cfg(test)]

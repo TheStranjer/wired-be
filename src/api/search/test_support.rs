@@ -9,6 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use axum::{
@@ -80,12 +81,21 @@ pub(super) struct Mock {
     pub(super) webfinger_hits: Arc<AtomicUsize>,
     /// Actor dereferences it received.
     pub(super) actor_hits: Arc<AtomicUsize>,
+    /// How long the actor arm holds each request before it answers: a peer
+    /// that is verifying our signing key on first contact.
+    actor_delay: Duration,
 }
 
 /// Serves `WebFinger` and one actor document per nickname on a loopback
 /// port; the returned task is aborted by the test once its assertions are
 /// in.
 pub(super) async fn mock_peer() -> (Mock, JoinHandle<()>) {
+    slow_mock_peer(Duration::ZERO).await
+}
+
+/// [`mock_peer`] whose actor arm answers only after `actor_delay`, the way a
+/// peer does that checks an unknown signing key before it replies.
+pub(super) async fn slow_mock_peer(actor_delay: Duration) -> (Mock, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("the mock peer binds a port");
@@ -93,6 +103,7 @@ pub(super) async fn mock_peer() -> (Mock, JoinHandle<()>) {
         base: format!("http://{}", listener.local_addr().expect("a bound address")),
         webfinger_hits: Arc::new(AtomicUsize::new(0)),
         actor_hits: Arc::new(AtomicUsize::new(0)),
+        actor_delay,
     };
     let app = Router::new()
         .route("/.well-known/webfinger", get(mock_webfinger))
@@ -136,6 +147,9 @@ async fn mock_webfinger(
 /// [`parse_actor`]: crate::federation::remote_actor::parse_actor
 async fn mock_actor(State(mock): State<Mock>, Path(nick): Path<String>) -> Response {
     let _hits = mock.actor_hits.fetch_add(1, Ordering::SeqCst);
+    if !mock.actor_delay.is_zero() {
+        tokio::time::sleep(mock.actor_delay).await;
+    }
     let id = format!("{}/users/{nick}", mock.base);
     let document = json!({
         "@context": "https://www.w3.org/ns/activitystreams",

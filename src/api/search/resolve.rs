@@ -3,6 +3,8 @@
 //! lookup produced ([`Resolution`]), and the query-shape routing that
 //! spends the request's single remote lookup on it.
 
+use std::time::Duration;
+
 use url::Url;
 
 use crate::{
@@ -12,9 +14,11 @@ use crate::{
 };
 
 use super::{
+    RESOLVE_BUDGET,
     fetch::{fetch_actor_url, fetch_handle, fetch_status_url, web_url},
     params::{Resource, SearchParams},
 };
+
 /// Which lists the answering route renders, and so which arm the request's
 /// single resolution is allowed to spend itself on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +70,13 @@ pub(super) struct Resolver<'a> {
     /// [`crate::services::mentions::resolve_mentions_with_base`], the same
     /// seam).
     webfinger_base: Option<&'a str>,
+    /// How long the request waits on its lookup before answering as if
+    /// nothing had resolved: [`RESOLVE_BUDGET`] everywhere but the tests,
+    /// which shrink it (the seam [`resolve_mentions_on_budget`] keeps). The
+    /// lookup itself outlives the wait.
+    ///
+    /// [`resolve_mentions_on_budget`]: crate::services::mentions::resolve_mentions_on_budget
+    budget: Duration,
 }
 
 impl<'a> Resolver<'a> {
@@ -82,6 +93,7 @@ impl<'a> Resolver<'a> {
             viewer,
             rows,
             webfinger_base: None,
+            budget: RESOLVE_BUDGET,
         }
     }
 
@@ -154,12 +166,12 @@ pub(super) async fn resolve_query(state: &AppState, request: &Resolver<'_>) -> R
 /// being attempted at all.
 async fn resolve_url(state: &AppState, request: &Resolver<'_>, url: &Url) -> Resolution {
     if request.attempts(Resource::Accounts)
-        && let Some(found) = fetch_actor_url(state, url).await
+        && let Some(found) = fetch_actor_url(state, url, request.budget).await
     {
         return Resolution::Account(Box::new(found));
     }
     if request.attempts(Resource::Statuses)
-        && let Some(found) = fetch_status_url(state, url).await
+        && let Some(found) = fetch_status_url(state, url, request.budget).await
     {
         return Resolution::Status(Box::new(found));
     }
@@ -181,7 +193,7 @@ async fn resolve_handle(state: &AppState, request: &Resolver<'_>, query: &str) -
     {
         return Resolution::Nothing;
     }
-    fetch_handle(state, request.webfinger_base, query)
+    fetch_handle(state, request.webfinger_base, query, request.budget)
         .await
         .map_or(Resolution::Nothing, |found| {
             Resolution::Account(Box::new(found))
@@ -200,12 +212,15 @@ fn matched_exact(rows: &[User], query: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use sqlx::PgPool;
+
     use super::*;
     use crate::{
         api::search::{
             find::account_entities,
             test_support::{
-                dead_base, hits, local_user, mirror_user, mock_peer, parse, test_state,
+                dead_base, hits, local_user, mirror_user, mock_peer, parse, slow_mock_peer,
+                test_state,
             },
         },
         models::user::get_by_ap_id,
@@ -297,6 +312,66 @@ mod tests {
             (hits(&mock.webfinger_hits), hits(&mock.actor_hits)),
             (2, 1),
             "one actor dereference for the two searches: the second read the mirror"
+        );
+        server.abort();
+    }
+
+    /// Reads the mirror of `ap_id` until the detached lookup has stored it;
+    /// the caller bounds the wait with a timeout.
+    async fn mirror_appears(pool: &PgPool, ap_id: &str) -> User {
+        loop {
+            if let Some(user) = get_by_ap_id(pool, ap_id).await.expect("the mirror read") {
+                return user;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// A peer slower than the budget: the search answers without the
+    /// account, but the lookup is detached, not cancelled, so the mirror
+    /// still lands in `users` and the next search is served from it.
+    #[tokio::test]
+    async fn a_lookup_past_the_budget_answers_nothing_yet_stores_the_account() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let state = test_state(&pool);
+        let (mock, server) = slow_mock_peer(Duration::from_millis(1500)).await;
+        let viewer = local_user(&pool, "viewer").await;
+        let params = parse("q=alice@mock.example&resolve=true");
+        let request = Resolver {
+            webfinger_base: Some(&mock.base),
+            budget: Duration::from_millis(50),
+            ..Resolver::new(&params, Arms::Combined, Some(&viewer), &[])
+        };
+
+        let found = resolve_query(&state, &request).await;
+        assert!(
+            matches!(found, Resolution::Nothing),
+            "the budget elapsed before the peer answered: {found:?}"
+        );
+
+        let ap_id = format!("{}/users/alice", mock.base);
+        let stored = tokio::time::timeout(Duration::from_secs(20), mirror_appears(&pool, &ap_id))
+            .await
+            .expect("the detached lookup stored the mirror");
+        assert!(!stored.local.get(), "a remote mirror, not a local row");
+
+        let again = resolution(
+            &state,
+            Some(&viewer),
+            "q=alice@mock.example&resolve=true",
+            &[],
+            Some(&mock.base),
+        )
+        .await;
+        assert!(
+            matches!(&again, Resolution::Account(account) if account.id == stored.id),
+            "the next search is served by the stored mirror: {again:?}"
+        );
+        assert_eq!(
+            hits(&mock.actor_hits),
+            1,
+            "the actor was dereferenced once, by the detached lookup"
         );
         server.abort();
     }

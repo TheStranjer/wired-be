@@ -98,7 +98,10 @@ const RELEASE_KEY_ID_SQL: &str = "UPDATE activitypub_actors SET public_key_id = 
 ///
 /// The first fetch inserts a row with a fresh `UUIDv7` (decision 4); later
 /// fetches apply to the row with the same `ap_id`, updating the profile
-/// fields in place. The actor's keys and endpoints are written to its
+/// fields in place. Two fetches of one actor racing each other (a search
+/// retried while its detached lookup still runs) converge on that one row:
+/// the insert is keyed on `ap_id`, so the loser updates what the winner
+/// inserted. The actor's keys and endpoints are written to its
 /// `activitypub_actors` row in the same transaction, stamped
 /// `last_fetched_at` with the time of the fetch.
 ///
@@ -204,6 +207,9 @@ pub async fn upsert_remote_user(pool: &PgPool, new: NewRemoteUser) -> Result<Use
     }
     Ok(user)
 }
+
+#[cfg(test)]
+mod concurrent_tests;
 
 #[cfg(test)]
 mod moderation_tests;

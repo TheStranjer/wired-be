@@ -75,9 +75,14 @@
 //! from the database, and the one local form it does not name,
 //! `/users/{nickname}/statuses/{id}`, is read by id through
 //! [`status::get_by_id`]: a URL on this instance's own origin is never
-//! dereferenced over HTTP. Every lookup runs under the five-second
-//! `RESOLVE_BUDGET`, the
-//! request spends at most one of them (an attempt that fails falls through
+//! dereferenced over HTTP. The request waits at most the ten-second
+//! `RESOLVE_BUDGET` on a lookup, and a lookup that is still running then is
+//! detached, not cancelled: the request answers without it, and the lookup
+//! finishes in the background (under a hard cap) and stores the account it
+//! mirrors, so a first contact with a slow server is found by the next
+//! search. Two searches for one handle may therefore race two lookups, which
+//! the mirror upsert tolerates (it is keyed on the actor id). The
+//! request spends at most one lookup (an attempt that fails falls through
 //! to the next reading, only a success counts), every failure is silent,
 //! and `type` narrows the readings to the resource it names: `type=accounts`
 //! fetches no post, `type=statuses` fetches no account.
@@ -171,12 +176,15 @@ const STATUSES_TYPE: &str = "statuses";
 /// `type` spelling that searches hashtags.
 const HASHTAGS_TYPE: &str = "hashtags";
 
-/// The whole budget of one resolving search's remote lookup: five seconds
+/// How long one resolving search waits on its remote lookup: ten seconds
 /// for the round the lookup runs — `WebFinger` and the actor dereference, or
 /// the object dereference and its author's — past which the arm answers as
-/// if nothing had resolved. The same five seconds a remote mention lookup
-/// gives itself (see [`crate::services::mentions::REMOTE_LOOKUP_BUDGET`]).
-const RESOLVE_BUDGET: Duration = Duration::from_secs(5);
+/// if nothing had resolved. The lookup is not cancelled then: it finishes in
+/// the background (see [`crate::util::budget::run_detached`]) and stores what
+/// it finds. A first contact is slow because the peer verifies our signing
+/// key before it answers; Pleroma's search controller allows 15 seconds, and
+/// Mastodon has only per-request deadlines.
+const RESOLVE_BUDGET: Duration = Duration::from_secs(10);
 
 /// The path segment a local actor URL opens with, and the one a local
 /// perma-link opens with too (see [`local_permalink_id`]).
