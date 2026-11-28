@@ -26,7 +26,14 @@
 //! - `polls.publish_update` ([`services::federation_out::KIND_PUBLISH_UPDATE`])
 //! - `federator.backfill` ([`federation::fetch_object::KIND_BACKFILL`])
 //! - `federator.quote_backfill` ([`federation::fetch_object::KIND_QUOTE_BACKFILL`])
+//! - `federator.outbox_backfill` ([`federation::fetch_object::KIND_OUTBOX_BACKFILL`])
 //! - `federator.featured_pins` ([`federation::featured_pins::KIND_SYNC`])
+//!
+//! # Remote history
+//!
+//! [`on_remote_history_requested`](ProtocolAdapter::on_remote_history_requested)
+//! queues `federator.outbox_backfill` for the remote account whose profile
+//! was opened ([`federation::fetch_object::queue_outbox_backfill`]).
 //!
 //! # Account events
 //!
@@ -116,6 +123,10 @@ const ACTIVITYPUB_JOB_HANDLERS: &[(&str, HandlerFn)] = &[
     (
         federation::fetch_object::KIND_QUOTE_BACKFILL,
         federation::fetch_object::handle_quote,
+    ),
+    (
+        federation::fetch_object::KIND_OUTBOX_BACKFILL,
+        federation::fetch_object::handle_outbox,
     ),
     (
         federation::featured_pins::KIND_SYNC,
@@ -217,6 +228,18 @@ impl ProtocolAdapter for ActivityPub {
                 },
             }))
         })
+    }
+
+    /// Queues the outbox backfill of a remote account whose history was read.
+    ///
+    /// See [`federation::fetch_object::queue_outbox_backfill`]: it applies
+    /// `REMOTE_OUTBOX_BACKFILL` and the per-account cooldown itself.
+    fn on_remote_history_requested<'a>(
+        &'a self,
+        state: &'a AppState,
+        user: &'a User,
+    ) -> BoxFuture<'a, AppResult<()>> {
+        Box::pin(federation::fetch_object::queue_outbox_backfill(state, user))
     }
 
     /// Federates a profile `Update` or an account `Delete`; see the module docs for every event.

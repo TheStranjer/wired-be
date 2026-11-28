@@ -311,6 +311,7 @@ async fn an_object_ingested_for_a_quote_queues_no_quote_fetch() {
     let depth = IngestDepth {
         backfill: 0,
         follow_quotes: false,
+        history: false,
     };
     let IngestOutcome::Created(row) = ingest_note_with(
         &state,

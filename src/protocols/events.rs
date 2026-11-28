@@ -114,6 +114,24 @@ async fn dispatch_to(
     first_failure
 }
 
+/// Tells every enabled protocol, in registry order, that the first page of the
+/// remote account `user`'s posting history was read.
+///
+/// An adapter that fails is logged with `tracing::warn!` and does not stop the
+/// others or fail the caller: the read it belongs to is answered as usual.
+pub async fn remote_history_requested(state: &AppState, user: &User) {
+    for adapter in registry::enabled(&state.config) {
+        if let Err(error) = adapter.on_remote_history_requested(state, user).await {
+            warn!(
+                adapter = adapter.id().as_str(),
+                user_id = %user.id,
+                %error,
+                "protocol failed to handle a remote history request",
+            );
+        }
+    }
+}
+
 /// Gives every enabled protocol, in registry order, the new plaintext password.
 ///
 /// Call it inside the password-change transaction, through `conn`. The first
@@ -272,6 +290,42 @@ mod tests {
             vec![Recorded::Event(AccountEvent::Suspended)],
             "the fixture saw the event"
         );
+    }
+
+    /// The history hook reaches the fixture when it is enabled, and a failing
+    /// adapter neither panics nor stops the call.
+    #[tokio::test]
+    async fn remote_history_requested_reaches_enabled_adapters() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let state = state_enabling(db.pool(), "activitypub,fixture");
+        let user = local_user(db.pool(), "history_hook").await;
+        let failing = local_user(db.pool(), "fail-hook-history").await;
+
+        remote_history_requested(&state, &user).await;
+        remote_history_requested(&state, &failing).await;
+
+        assert_eq!(
+            events_seen(&user),
+            vec![Recorded::RemoteHistoryRequested],
+            "the fixture was told the history was read"
+        );
+        assert_eq!(
+            events_seen(&failing),
+            vec![Recorded::RemoteHistoryRequested],
+            "a failing hook was still called, and the dispatch returned"
+        );
+    }
+
+    /// A disabled adapter's history hook is not called.
+    #[tokio::test]
+    async fn remote_history_requested_skips_a_disabled_adapter() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let state = state_enabling(db.pool(), "activitypub");
+        let user = local_user(db.pool(), "history_hook_off").await;
+
+        remote_history_requested(&state, &user).await;
+
+        assert_eq!(events_seen(&user), Vec::new(), "the fixture was not told");
     }
 
     /// The password hook runs on every enabled adapter and records no password.

@@ -13,7 +13,7 @@ use crate::{
     util::{
         entities::written_hashtags,
         format::text_to_html,
-        id::{context_ap_id, new_id},
+        id::{context_ap_id, new_id, new_id_at},
     },
 };
 
@@ -139,6 +139,10 @@ pub struct NewStatus {
     /// Creation time — the remote `published` timestamp when mirroring;
     /// `None` lets the database stamp `now()`.
     pub inserted_at: Option<DateTime<Utc>>,
+    /// The time to mint the row's `UUIDv7` from, for a backfilled remote post
+    /// that must sort by its `published` time and not by when it was stored;
+    /// `None` mints the id from the clock, as every live post does.
+    pub id_at: Option<DateTime<Utc>>,
 }
 
 /// The column defaults of `statuses`: an empty remote post with nothing it
@@ -178,6 +182,7 @@ impl Default for NewStatus {
             edited_at: None,
             expires_at: None,
             inserted_at: None,
+            id_at: None,
         }
     }
 }
@@ -380,7 +385,7 @@ async fn write_status(
     new_status: &NewStatus,
     parent: Option<Uuid>,
 ) -> AppResult<Status> {
-    let id = new_id();
+    let id = new_status.id_at.map_or_else(new_id, new_id_at);
     let conversation = new_status.conversation_id.or(parent).unwrap_or(id);
     let context = stamped_context(conn, base_url, new_status, conversation).await?;
     let status = sqlx::query_as::<_, Status>(INSERT_SQL)

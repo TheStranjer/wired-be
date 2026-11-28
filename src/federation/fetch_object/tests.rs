@@ -3,6 +3,7 @@
 
 mod backfill;
 mod fetch;
+mod outbox_backfill;
 mod quote_backfill;
 mod resolve;
 

@@ -5,6 +5,12 @@
 //!
 //! [`pinned_statuses`]: super::pinned_statuses
 //!
+//! The first page of a *remote* account's history (no `max_id`, `min_id` or
+//! `since_id`, and not `pinned`) also tells the enabled protocols the history
+//! was read ([`events::remote_history_requested`]), so one that can fetch the
+//! account's earlier posts queues that in the background; the page itself is
+//! answered as usual and a failing hook only logs.
+//!
 //! `statuses` is the account's posting history, Pleroma's `.statuses` over
 //! `ActivityPub.fetch_user_activities/3`: the same [`MaybeAuthUser`] gate
 //! with `read:statuses` instead, the same [`PageParams`] page, and the rows
@@ -47,6 +53,7 @@ use crate::{
     },
     oauth::scopes::READ_STATUSES,
     pagination::PageParams,
+    protocols::events,
     services::timeline::{TimelineFilters, TimelineQuery, TimelineSource},
     state::AppState,
 };
@@ -115,12 +122,15 @@ pub(super) async fn list_statuses(
     let target = visible_account_or_404(&state, &id, auth.0.as_ref()).await?;
     let viewer = auth.0;
     require_profile_read(&state.config, viewer.as_ref(), &target)?;
+    let first_page = page.max_id.is_none() && page.min_id.is_none() && page.since_id.is_none();
     let query = StatusesParams::parse(uri.query()).into_timeline(target.id, viewer, page);
     if query.filters.pinned_only.get() {
-        pinned_response(&state, &query, target.id).await
-    } else {
-        timeline_response(&state, &query, &uri).await
+        return pinned_response(&state, &query, target.id).await;
     }
+    if first_page && !target.local.get() {
+        events::remote_history_requested(&state, &target).await;
+    }
+    timeline_response(&state, &query, &uri).await
 }
 
 /// The non-cursor query parameters of `GET /api/v1/accounts/{id}/statuses`:

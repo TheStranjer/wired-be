@@ -127,6 +127,8 @@ pub enum Recorded {
     Event(AccountEvent),
     /// [`ProtocolAdapter::on_password_change_in_tx`]; the password is not kept.
     PasswordChangedInTx,
+    /// [`ProtocolAdapter::on_remote_history_requested`].
+    RemoteHistoryRequested,
 }
 
 /// Every hook call the fixture received, with the user it was for.
@@ -317,6 +319,16 @@ impl ProtocolAdapter for Fixture {
         event: AccountEvent,
     ) -> BoxFuture<'a, AppResult<()>> {
         let result = record_hook_call(user, Recorded::Event(event));
+        Box::pin(async move { result })
+    }
+
+    /// Records the request; fails like [`Self::on_account_event`].
+    fn on_remote_history_requested<'a>(
+        &'a self,
+        _state: &'a AppState,
+        user: &'a User,
+    ) -> BoxFuture<'a, AppResult<()>> {
+        let result = record_hook_call(user, Recorded::RemoteHistoryRequested);
         Box::pin(async move { result })
     }
 

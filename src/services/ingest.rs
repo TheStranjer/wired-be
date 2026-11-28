@@ -84,6 +84,14 @@
 //!     fetched *for* a quote queues neither a quote nor a reply backfill of
 //!     its own, so a quote chain costs one fetch.
 //!
+//! An [`IngestDepth::history()`] object (a post read out of an actor's outbox)
+//! takes steps 1 to 8 and then only the link-card job of step 9
+//! (`after_status_backfilled`): the step 10 gate, steps 11 and 12 and the
+//! rest of the hook are skipped, so a backfilled old post notifies no one,
+//! reaches no stream and queues no further fetch. Its id is a `UUIDv7` of
+//! its `published` time, so it sorts among the posts of its own day and not
+//! above them.
+//!
 //! [`federator.backfill`]: crate::federation::fetch_object::KIND_BACKFILL
 //! [`federator.quote_backfill`]: crate::federation::fetch_object::KIND_QUOTE_BACKFILL
 //! Database failures are [`FederationError::Transient`]: the dispatcher
@@ -125,7 +133,10 @@ use crate::{
         status::{self, Status, Visibility},
         user::User,
     },
-    services::{create_status::after_status_created, notify},
+    services::{
+        create_status::{after_status_backfilled, after_status_created},
+        notify,
+    },
     state::AppState,
 };
 
@@ -188,6 +199,12 @@ pub struct IngestDepth {
     /// `federator.quote_backfill` job. Off for an object fetched *for* a
     /// quote, so a quote chain costs one fetch.
     pub follow_quotes: bool,
+    /// Whether the object is history, not a delivery: stored under an id
+    /// minted from its `published` time and past the unsolicited-post gate,
+    /// but with no notification, streaming event, DM thread, federation
+    /// fan-out or follow-up backfill, only its link card queued. Set for the
+    /// posts an outbox backfill folds in.
+    pub history: bool,
 }
 
 impl IngestDepth {
@@ -197,6 +214,22 @@ impl IngestDepth {
         Self {
             backfill,
             follow_quotes: true,
+            history: false,
+        }
+    }
+
+    /// The depth of an object read out of an actor's outbox: a leaf, ingested
+    /// as history (see the `history` field).
+    ///
+    /// `thread_fetch_depth` is
+    /// [`FetchLimits::thread_fetch_depth`](crate::config::FetchLimits::thread_fetch_depth):
+    /// the row sits at the limit, so it queues no thread backfill.
+    #[must_use]
+    pub fn history(thread_fetch_depth: usize) -> Self {
+        Self {
+            backfill: i64::try_from(thread_fetch_depth).unwrap_or(i64::MAX),
+            follow_quotes: false,
+            history: true,
         }
     }
 }
@@ -343,16 +376,24 @@ async fn ingest_note_inner(
     {
         silent.push(owner.clone());
     }
-    if drops_unsolicited(state, &parsed, author, &reply, &mentioned).await? {
+    if !depth.history && drops_unsolicited(state, &parsed, author, &reply, &mentioned).await? {
         debug!(account = %author.ap_id, "an unsolicited public post from an unfollowed author is dropped");
         return Ok(IngestOutcome::Ignored("unsolicited public"));
     }
     upsert_emojis(state, &parsed.emojis).await?;
-    let new = build_new_status(&parsed, &reply, quote_of_id, &mentioned, &silent);
+    let mut new = build_new_status(&parsed, &reply, quote_of_id, &mentioned, &silent);
+    if depth.history {
+        new.id_at = new.inserted_at;
+    }
     let (row, late_quotes) = match write_ingested(state, &new, &parsed).await? {
         Written::Created(row, late_quotes) => (*row, late_quotes),
         Written::Raced => return raced_outcome(state, uri).await,
     };
+    if depth.history {
+        after_status_backfilled(state, &row).await;
+        debug!(status = %row.id, "a remote note was ingested as history");
+        return Ok(IngestOutcome::Created(row));
+    }
     after_status_created(state, &row).await;
     for quoting_id in late_quotes {
         notify::on_quote_linked(state, quoting_id).await;

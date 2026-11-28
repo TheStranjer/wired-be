@@ -61,6 +61,17 @@ pub(crate) async fn after_status_created(state: &AppState, status: &status::Stat
     federation_out::after_status_created(state, status).await;
 }
 
+/// The post-write hook of a status backfilled from a remote actor's outbox:
+/// only the link-card job.
+///
+/// A backfilled post is history, not a delivery, so the mention, quote and
+/// subscription notifications, the streaming `update`, the conversation
+/// participation and the federation fan-out of [`after_status_created`] all
+/// stay out. The card is the one thing that keeps the post complete.
+pub(crate) async fn after_status_backfilled(state: &AppState, status: &status::Status) {
+    crate::jobs::rich_media::schedule_fetch(state, status).await;
+}
+
 /// The conversation arm of [`after_status_created`]: a `direct` status is
 /// recorded in its DM thread — the thread row found-or-created, the
 /// status linked to it, every local participant's side bumped and every

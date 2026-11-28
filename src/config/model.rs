@@ -336,6 +336,13 @@ pub struct Config {
     /// (`private`, `direct` and the author's followers-addressed posts are
     /// never gated — they were aimed at somebody here).
     pub accept_unsolicited_public: Toggle,
+    /// Whether viewing a remote account's posting history queues a fetch of
+    /// the first page of its outbox, from `REMOTE_OUTBOX_BACKFILL`.
+    ///
+    /// While off, the `ActivityPub` adapter's
+    /// [`on_remote_history_requested`](crate::protocols::adapter::ProtocolAdapter::on_remote_history_requested)
+    /// queues nothing (see [`crate::federation::fetch_object`]).
+    pub remote_outbox_backfill: Toggle,
     /// How long after a host was marked unreachable it still counts as
     /// reachable for outbound federation, in seconds, from
     /// `UNREACHABLE_GRACE_SECS`; `0` (the default) makes any marked host
