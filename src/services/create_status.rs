@@ -156,7 +156,7 @@ pub mod validate_media;
 pub mod validate_poll;
 pub mod validate_text;
 
-pub(crate) use after_create::after_status_created;
+pub(crate) use after_create::{after_status_backfilled, after_status_created};
 pub(crate) use build::{Prepared, prepared_new_status};
 pub use build::{render_status_fields, render_status_fields_with_mentions};
 pub use create::{RenderedFields, create_status};

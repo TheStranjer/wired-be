@@ -215,6 +215,28 @@ pub trait ProtocolAdapter: Sync {
         Box::pin(async { Ok(()) })
     }
 
+    /// Reacts to a first-page read of the remote account `user`'s posting history.
+    ///
+    /// Core calls it through [`crate::protocols::events::remote_history_requested`]
+    /// when a client opens a remote profile, so a protocol that can read an
+    /// account's earlier posts from its origin may queue that fetch and the
+    /// profile fills in on the next load. The read does not wait for it, and
+    /// an error is logged and changes nothing, so the hook must only decide
+    /// and enqueue: the fetching belongs in a job. It runs for every read of a
+    /// first page, so it must also be cheap and decide for itself how often to
+    /// queue. The default does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Any failure of the protocol's decision or enqueue.
+    fn on_remote_history_requested<'a>(
+        &'a self,
+        _state: &'a AppState,
+        _user: &'a User,
+    ) -> BoxFuture<'a, AppResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Sees the new plaintext password inside the password-change transaction.
     ///
     /// It runs through `conn`, the caller's open transaction, because this is

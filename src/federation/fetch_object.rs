@@ -48,6 +48,13 @@
 //! The quoted object is ingested without a backfill of its own, so quotes
 //! cost one fetch and never chain.
 //!
+//! `federator.outbox_backfill` fills a remote profile: viewing the first page
+//! of a remote account's posting history queues it (through the `ActivityPub`
+//! adapter's `on_remote_history_requested` hook, at most once per account per
+//! 24 hours), and it reads the first page of the actor's outbox and ingests
+//! its `Create`s as history — stored, but notifying no one and streaming
+//! nothing. See the module `outbox_backfill`.
+//!
 //! Every dereference runs against a per-run budget of
 //! [`FetchLimits::max_fetches_per_activity`](crate::config::FetchLimits::max_fetches_per_activity)
 //! fetches: one incoming activity (or one backfill job) fans out at most
@@ -58,6 +65,7 @@
 
 mod backfill;
 mod fetch;
+mod outbox_backfill;
 mod quote_backfill;
 mod resolve;
 #[cfg(test)]
@@ -74,6 +82,10 @@ use crate::{federation::fetch_actor::FetchError as ActorError, http_client::Http
 pub use self::{
     backfill::{BACKFILL_MAX_ATTEMPTS, backfill_key, handle, handle_backfill},
     fetch::fetch_object_json,
+    outbox_backfill::{
+        OUTBOX_BACKFILL_MAX_ATTEMPTS, handle_outbox, handle_outbox_backfill, outbox_backfill_key,
+        queue_outbox_backfill,
+    },
     quote_backfill::{
         QUOTE_BACKFILL_MAX_ATTEMPTS, handle_quote, handle_quote_backfill, quote_backfill_key,
     },
@@ -91,6 +103,11 @@ pub const KIND_BACKFILL: &str = "federator.backfill";
 /// job: fetches the object an unlinked remote quote names and links the
 /// quote to it, args `{"status_id": "<uuid>"}`.
 pub const KIND_QUOTE_BACKFILL: &str = "federator.quote_backfill";
+
+/// The [`JobRegistry`](crate::jobs::JobRegistry) key of the outbox-backfill
+/// job: reads the first page of a remote account's outbox and stores its
+/// recent posts as history, args `{"user_id": "<uuid>"}`.
+pub const KIND_OUTBOX_BACKFILL: &str = "federator.outbox_backfill";
 
 /// How fetching a remote object can fail.
 #[derive(Debug)]
@@ -176,6 +193,11 @@ impl FetchBudget {
         Self {
             remaining: AtomicUsize::new(limit),
         }
+    }
+
+    /// Whether no dereference is left.
+    fn is_spent(&self) -> bool {
+        self.remaining.load(Ordering::Acquire) == 0
     }
 
     /// Takes one dereference: `false` when the budget is spent.

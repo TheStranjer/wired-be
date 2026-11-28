@@ -119,6 +119,11 @@ In `src/protocols/<id>.rs`:
   logged and change nothing. Network work becomes a job (step 8). The
   `Deleted` hook is retried by the `users.delete` job, so make it safe to run
   twice.
+- `on_remote_history_requested`: optional. Core calls it
+  (`events::remote_history_requested`) when a client reads the first page of a
+  remote account's posting history. A protocol that can read the account's
+  earlier posts from its origin decides whether one is due and queues a job
+  (step 8); it never fetches inline. Errors are logged and change nothing.
 - `on_password_change_in_tx`: only for a protocol that must derive its own
   credentials from the plaintext (XMPP SCRAM). It runs inside the transaction;
   an error rolls the password change back. Never store or log the plaintext.

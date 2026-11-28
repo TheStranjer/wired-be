@@ -5,7 +5,8 @@
 //! creation order, which is what makes `max_id`/`min_id`/`since_id` pagination a
 //! plain comparison on the id column.
 
-use uuid::Uuid;
+use chrono::{DateTime, Utc};
+use uuid::{NoContext, Timestamp, Uuid};
 
 /// Length of UUID text in hyphenated form: `8-4-4-4-12`.
 const HYPHENATED_LEN: usize = 36;
@@ -16,6 +17,23 @@ const SIMPLE_LEN: usize = 32;
 #[must_use]
 pub fn new_id() -> Uuid {
     Uuid::now_v7()
+}
+
+/// A `UUIDv7` stamped with `at` instead of the clock, for a row that records
+/// something that happened earlier (a backfilled remote post).
+///
+/// Keyset pagination orders on the id, so a post minted at its own
+/// `published` time sorts where it belongs and not at the top. An `at` in the
+/// future reads as now, and one before 1970 as the epoch.
+#[must_use]
+pub fn new_id_at(at: DateTime<Utc>) -> Uuid {
+    let at = at.min(Utc::now());
+    let seconds = u64::try_from(at.timestamp()).unwrap_or_default();
+    Uuid::new_v7(Timestamp::from_unix(
+        NoContext,
+        seconds,
+        at.timestamp_subsec_nanos(),
+    ))
 }
 
 /// The activity id for `id` on the instance at `base_url` (decision 6).
@@ -110,6 +128,27 @@ mod tests {
 
     /// How many ids the batch tests generate.
     const BATCH: usize = 100;
+
+    #[test]
+    fn an_id_minted_at_a_past_time_sorts_below_a_fresh_one() {
+        let old = new_id_at(Utc::now() - chrono::Duration::days(700));
+        let fresh = new_id();
+        assert!(old < fresh, "{old} sorts below {fresh}");
+        assert_eq!(old.get_version(), Some(Version::SortRand), "still a v7");
+    }
+
+    #[test]
+    fn an_id_minted_at_a_future_or_ancient_time_is_clamped() {
+        let future = new_id_at(Utc::now() + chrono::Duration::days(30));
+        let (future_secs, _) = future.get_timestamp().expect("a v7 id").to_unix();
+        assert!(
+            future_secs <= Utc::now().timestamp().unsigned_abs(),
+            "a future time reads as now"
+        );
+        let ancient = new_id_at(DateTime::<Utc>::MIN_UTC);
+        let (ancient_secs, _) = ancient.get_timestamp().expect("a v7 id").to_unix();
+        assert_eq!(ancient_secs, 0, "a pre-epoch time reads as the epoch");
+    }
 
     #[test]
     fn context_ap_id_joins_base_contexts_path_and_conversation() {

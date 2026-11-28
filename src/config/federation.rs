@@ -10,8 +10,8 @@ use super::Config;
 use super::{
     defaults::{
         DEFAULT_ACCEPT_UNSOLICITED_PUBLIC, DEFAULT_FEDERATION_ENABLED, DEFAULT_MRF_TRANSPARENCY,
-        DEFAULT_RATE_LIMITS_ENABLED, DEFAULT_TRUST_PROXY_HEADERS, DEFAULT_TRUSTED_PROXY_HOPS,
-        DEFAULT_UNREACHABLE_GRACE_SECS,
+        DEFAULT_RATE_LIMITS_ENABLED, DEFAULT_REMOTE_OUTBOX_BACKFILL, DEFAULT_TRUST_PROXY_HEADERS,
+        DEFAULT_TRUSTED_PROXY_HOPS, DEFAULT_UNREACHABLE_GRACE_SECS,
     },
     error::ConfigError,
     federation_types::{MrfSettings, RateLimitConfig, Toggle},
@@ -19,8 +19,8 @@ use super::{
     vars::{
         ACCEPT_UNSOLICITED_PUBLIC_VAR, FEDERATION_ENABLED_VAR, MRF_POLICIES_VAR,
         MRF_TRANSPARENCY_EXCLUSIONS_VAR, MRF_TRANSPARENCY_VAR, RATE_LIMITS_ENABLED_VAR,
-        RATE_LIMITS_VAR, TRUST_PROXY_HEADERS_VAR, TRUSTED_PROXY_HOPS_VAR,
-        UNREACHABLE_GRACE_SECS_VAR,
+        RATE_LIMITS_VAR, REMOTE_OUTBOX_BACKFILL_VAR, TRUST_PROXY_HEADERS_VAR,
+        TRUSTED_PROXY_HOPS_VAR, UNREACHABLE_GRACE_SECS_VAR,
     },
 };
 
@@ -52,6 +52,21 @@ where
         lookup,
         ACCEPT_UNSOLICITED_PUBLIC_VAR,
         DEFAULT_ACCEPT_UNSOLICITED_PUBLIC,
+    )?
+    .into())
+}
+
+/// Reads `REMOTE_OUTBOX_BACKFILL`, [`DEFAULT_REMOTE_OUTBOX_BACKFILL`] when
+/// unset: whether viewing a remote profile queues a fetch of its outbox (see
+/// [`crate::federation::fetch_object`]).
+pub(crate) fn remote_outbox_backfill<F>(lookup: &F) -> Result<Toggle, ConfigError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    Ok(boolean(
+        lookup,
+        REMOTE_OUTBOX_BACKFILL_VAR,
+        DEFAULT_REMOTE_OUTBOX_BACKFILL,
     )?
     .into())
 }
@@ -349,6 +364,49 @@ mod tests {
         assert!(
             debug.contains("accept_unsolicited_public: Toggle(false)"),
             "the ingest gate toggle is visible in Debug output: {debug}"
+        );
+    }
+
+    #[test]
+    fn remote_outbox_backfill_parses_booleans() {
+        for (value, want) in [
+            ("true", true),
+            (" 1 ", true),
+            ("false", false),
+            ("FaLsE", false),
+            ("0", false),
+            ("", true),
+        ] {
+            let config = config_with(&[(REMOTE_OUTBOX_BACKFILL_VAR, value)]);
+            assert_eq!(
+                config.remote_outbox_backfill.get(),
+                want,
+                "REMOTE_OUTBOX_BACKFILL={value:?} means {want}"
+            );
+        }
+        assert!(
+            config_with(&[]).remote_outbox_backfill.get(),
+            "unset backfills"
+        );
+    }
+
+    #[test]
+    fn invalid_remote_outbox_backfill_is_an_error() {
+        let err = try_config_with(&[(REMOTE_OUTBOX_BACKFILL_VAR, "maybe")]).unwrap_err();
+        assert_eq!(
+            err,
+            ConfigError::InvalidBoolean(REMOTE_OUTBOX_BACKFILL_VAR),
+            "error variant"
+        );
+    }
+
+    #[test]
+    fn debug_shows_remote_outbox_backfill() {
+        let config = config_with(&[(REMOTE_OUTBOX_BACKFILL_VAR, "false")]);
+        let debug = format!("{config:?}");
+        assert!(
+            debug.contains("remote_outbox_backfill: Toggle(false)"),
+            "the outbox backfill toggle is visible in Debug output: {debug}"
         );
     }
 

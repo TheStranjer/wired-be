@@ -393,6 +393,10 @@ pub const DEFAULT_SIGN_FETCHES: bool = true;
 /// instance serves `ActivityPub` `GET`s to unsigned requests too; Pleroma's
 /// `[:federator, :authorized_fetch]`-style gate is an explicit opt-in.
 pub const DEFAULT_AUTHORIZED_FETCH: bool = false;
+/// Outbox-backfill state used when `REMOTE_OUTBOX_BACKFILL` is unset: on, so
+/// viewing a remote profile fetches the first page of its outbox in the
+/// background.
+pub const DEFAULT_REMOTE_OUTBOX_BACKFILL: bool = true;
 /// Thread-backfill depth used when `THREAD_FETCH_DEPTH` is unset: the
 /// job walks up to 20 ancestors of a fetched reply, Pleroma's
 /// `fix_in_reply_to` recursion limit spelled as one number.

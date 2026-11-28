@@ -846,3 +846,100 @@ async fn the_auth_gates_answer_scope_invalidity_and_app_tokens() {
         "so it reads the anonymous page"
     );
 }
+
+/// The unique keys of the `federator.outbox_backfill` jobs queued.
+async fn outbox_jobs(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT unique_key FROM jobs WHERE kind = 'federator.outbox_backfill' ORDER BY unique_key",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("the job read")
+}
+
+/// A first-page read of a remote account queues exactly one outbox backfill,
+/// the answer is the same page, and a repeat read queues no second one.
+#[tokio::test]
+async fn a_first_page_read_of_a_remote_account_queues_one_outbox_backfill() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let bob = common::create_remote_user(&pool, "bob", "remote.example").await;
+    let public = common::create_status(&pool, &bob, "remote public", Visibility::Public).await;
+    let app = common::test_app(pool.clone());
+    let id = bob.id.to_string();
+
+    let first = statuses(&app, None, &id, "").await;
+    let repeat = statuses(&app, None, &id, "").await;
+
+    assert_eq!(first.status, StatusCode::OK, "the read is answered");
+    assert_eq!(
+        ids(&first.json_value()),
+        newest_first(&[&public]),
+        "the page is unchanged by the side effect"
+    );
+    assert_eq!(
+        ids(&repeat.json_value()),
+        newest_first(&[&public]),
+        "and so is the repeat"
+    );
+    assert_eq!(
+        outbox_jobs(&pool).await,
+        vec![format!("outbox_backfill:{}", bob.id)],
+        "one job for the account, however often it is read"
+    );
+}
+
+/// Nothing is queued for a local account, for `pinned=true`, for a paged
+/// read, for a read that is refused, or with `REMOTE_OUTBOX_BACKFILL=false`.
+#[tokio::test]
+async fn no_outbox_backfill_is_queued_for_the_other_reads() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let local = common::create_local_user(&pool, "local").await;
+    let bob = common::create_remote_user(&pool, "bob", "remote.example").await;
+    let app = common::test_app(pool.clone());
+    let remote = bob.id.to_string();
+
+    let _local_read = statuses(&app, None, &local.id.to_string(), "").await;
+    let _pinned = statuses(&app, None, &remote, "?pinned=true").await;
+    for key in ["max_id", "min_id", "since_id"] {
+        let paged = statuses(&app, None, &remote, &format!("?{key}={CURSOR}")).await;
+        assert_eq!(paged.status, StatusCode::OK, "a paged read is answered");
+    }
+    let missing = statuses(&app, None, CURSOR, "").await;
+    assert_eq!(
+        missing.status,
+        StatusCode::NOT_FOUND,
+        "an unknown id is 404"
+    );
+    let restricted = restricted_app(pool.clone(), "profiles_remote");
+    let refused = statuses(&restricted, None, &remote, "").await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "a closed profile");
+    assert_eq!(outbox_jobs(&pool).await, Vec::<String>::new(), "no job yet");
+
+    let config = Config::from_lookup(|key| match key {
+        config::DATABASE_URL_VAR => Some(config::TEST_DATABASE_URL.to_owned()),
+        config::BASE_URL_VAR => Some(config::TEST_BASE_URL.to_owned()),
+        config::RATE_LIMITS_ENABLED_VAR | config::REMOTE_OUTBOX_BACKFILL_VAR => {
+            Some("false".to_owned())
+        }
+        _ => None,
+    })
+    .expect("the fixed backfill config is valid");
+    let disabled = common::test_app_with_config(pool.clone(), config);
+    let off = statuses(&disabled, None, &remote, "").await;
+    assert_eq!(off.status, StatusCode::OK, "the read is answered");
+    assert_eq!(
+        outbox_jobs(&pool).await,
+        Vec::<String>::new(),
+        "setting off"
+    );
+
+    let on = statuses(&app, None, &remote, "").await;
+    assert_eq!(on.status, StatusCode::OK, "the plain read is answered");
+    assert_eq!(
+        outbox_jobs(&pool).await.len(),
+        1,
+        "only the plain first-page read queued the job"
+    );
+}

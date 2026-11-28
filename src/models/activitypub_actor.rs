@@ -28,7 +28,7 @@
 
 use std::fmt;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use sqlx::{Executor, Postgres};
 use uuid::Uuid;
 
@@ -85,6 +85,17 @@ const INSERT_NEW_SQL: &str = "INSERT INTO activitypub_actors (
          last_fetched_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 ON CONFLICT DO NOTHING";
+
+/// [`claim_outbox_backfill`]: stamps the claim and hands back the outbox url,
+/// in one statement, so concurrent claims of one account cannot both win.
+const CLAIM_OUTBOX_SQL: &str = "UPDATE activitypub_actors SET outbox_fetched_at = $2
+  WHERE user_id = $1 AND outbox IS NOT NULL
+    AND (outbox_fetched_at IS NULL OR outbox_fetched_at < $3)
+  RETURNING outbox";
+
+/// How long after one claim of an account's outbox backfill the next claim
+/// is refused: 24 hours.
+pub const OUTBOX_BACKFILL_COOLDOWN: Duration = Duration::hours(24);
 
 /// Whether an account's `ActivityPub` identity is claimed (the
 /// `activitypub_actors.status` column).
@@ -378,6 +389,41 @@ where
         .await?
         .rows_affected();
     Ok(inserted == 1)
+}
+
+/// Claims the outbox backfill of `user_id` at `now` and returns the outbox url
+/// to read, or `None` when there is nothing to queue.
+///
+/// `None` means the account has no row or no outbox, or its last claim is
+/// younger than `cooldown`. The claim is one `UPDATE ... RETURNING`, so of
+/// any number of concurrent callers exactly one gets the url and queues the
+/// job; the stamp it leaves is the cooldown's start. The column is not part
+/// of [`ActivityPubActor`]: nothing else reads it.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn claim_outbox_backfill<'e, E>(
+    executor: E,
+    user_id: Uuid,
+    now: DateTime<Utc>,
+    cooldown: Duration,
+) -> AppResult<Option<String>>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    // An unrepresentable threshold refuses the claim: no stamp is older.
+    let threshold = now
+        .checked_sub_signed(cooldown)
+        .unwrap_or(DateTime::<Utc>::MIN_UTC);
+    let claimed = sqlx::query_scalar::<_, Option<String>>(CLAIM_OUTBOX_SQL)
+        .bind(user_id)
+        .bind(now)
+        .bind(threshold)
+        .fetch_optional(executor)
+        .await?;
+    Ok(claimed.flatten())
 }
 
 /// The address naming the followers collection of actor `ap_id`.
@@ -762,3 +808,6 @@ mod tests {
 
 #[cfg(test)]
 mod readers_tests;
+
+#[cfg(test)]
+mod claim_tests;

@@ -140,6 +140,7 @@ fn debug_delivery_and_federation<'a, 'b, 'd>(
             "accept_unsolicited_public",
             &config.accept_unsolicited_public,
         )
+        .field("remote_outbox_backfill", &config.remote_outbox_backfill)
         .field("unreachable_grace_secs", &config.unreachable_grace_secs)
         .field("mrf", &config.mrf)
         .field("rate_limit", &config.rate_limit)

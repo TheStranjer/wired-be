@@ -104,6 +104,7 @@ pub async fn resolve_quoted_status(
     let leaf = IngestDepth {
         backfill: limit,
         follow_quotes: false,
+        history: false,
     };
     resolve_uri(state, uri, None, &budget, leaf).await
 }
@@ -126,6 +127,26 @@ pub async fn resolve_status_as_actor(
 ) -> Result<Option<Status>, FederationError> {
     let budget = FetchBudget::new(state.config.fetch.limits.max_fetches_per_activity);
     resolve_uri(state, uri, Some(actor), &budget, IngestDepth::walk(0)).await
+}
+
+/// [`resolve_status_as_actor`] for an object an actor's outbox names by id,
+/// ingested as history under the caller's `budget`.
+///
+/// The object is ingested as a leaf (see [`IngestDepth::history()`]): it
+/// notifies no one, reaches no stream and queues no further fetch. An object
+/// already stored answers as stored.
+///
+/// # Errors
+///
+/// The same [`FederationError`] arms as [`resolve_status`].
+pub(super) async fn resolve_history_uri(
+    state: &AppState,
+    uri: &str,
+    actor: &User,
+    budget: &FetchBudget,
+) -> Result<Option<Status>, FederationError> {
+    let depth = IngestDepth::history(state.config.fetch.limits.thread_fetch_depth);
+    resolve_uri(state, uri, Some(actor), budget, depth).await
 }
 
 /// The whole resolver: local mirror, containment-checked fetch, `Note`
@@ -285,7 +306,7 @@ async fn get_or_fetch_actor(state: &AppState, ap_id: &str) -> Result<User, Feder
 /// transport is a *not now* the queue can ride out; a refusal of the
 /// document — malformed, unconstrained by containment, or past the run's
 /// fetch budget — stands on its own, and no retry changes it.
-fn federation_error(err: FetchError) -> FederationError {
+pub(super) fn federation_error(err: FetchError) -> FederationError {
     match err {
         FetchError::Http(http) => {
             FederationError::Transient(format!("object fetch failed: {http}"))

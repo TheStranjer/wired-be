@@ -275,6 +275,9 @@ pub const SIGN_FETCHES_VAR: &str = "SIGN_FETCHES";
 /// Environment variable holding whether incoming `GET`s to the
 /// `ActivityPub` actor routes must carry a valid HTTP signature.
 pub const AUTHORIZED_FETCH_VAR: &str = "AUTHORIZED_FETCH";
+/// Environment variable holding whether viewing a remote account's posting
+/// history queues a fetch of the first page of its outbox.
+pub const REMOTE_OUTBOX_BACKFILL_VAR: &str = "REMOTE_OUTBOX_BACKFILL";
 /// Environment variable holding how far up a fetched thread
 /// `federator.backfill` walks to link a remote reply to its ancestors
 /// (see [`crate::federation::fetch_object`]).
