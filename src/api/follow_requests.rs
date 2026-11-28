@@ -62,7 +62,11 @@ use crate::{
     pagination::{
         ACCOUNT_LIST_MAX_LIMIT, NO_EXTRA_QUERY, PageParams, keyset_link, set_link_header,
     },
-    services::{account_emojis::AccountEmojis, federation_out, notify},
+    services::{
+        account_emojis::AccountEmojis,
+        federation_out, notify,
+        streaming::{FollowUpdate, follow_relationship_updated},
+    },
     state::AppState,
     util::id::parse_id,
 };
@@ -216,7 +220,9 @@ async fn pending_request_of(state: &AppState, resolver: &User, id_str: &str) -> 
 /// one, a rejection says nothing new — and so does the federation of the
 /// answer itself: [`crate::services::federation_out`] sends the `Accept` of
 /// an authorization and the `Reject` of a refusal through the delivery
-/// queue (decision 11). The `Follow` activity answered is
+/// queue (decision 11), and a LOCAL requester's socket hears it as
+/// `pleroma:follow_relationships_update` (`follow_accept` or `follow_reject`).
+/// The `Follow` activity answered is
 /// [`Follow::ap_id`], its sender [`Follow::follower_id`]'s account, and a
 /// LOCAL requester's answer stays in the database: only a REMOTE follower
 /// is ever delivered to. The hook never fails the request.
@@ -226,6 +232,12 @@ async fn after_follow_request_resolved(
     request: &Follow,
     granted: bool,
 ) {
+    let update = if granted {
+        FollowUpdate::Accept
+    } else {
+        FollowUpdate::Reject
+    };
+    follow_relationship_updated(state, request, update).await;
     notify::on_follow_request_resolved(state, resolver, request, granted).await;
     federation_out::after_follow_request_resolved(state, resolver, request, granted).await;
 }

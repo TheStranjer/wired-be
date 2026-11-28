@@ -20,7 +20,10 @@ use crate::{
         follow::{self, Follow},
         status::{self, Visibility},
     },
-    services::notify,
+    services::{
+        notify,
+        streaming::{FollowUpdate, follow_relationship_updated},
+    },
     state::AppState,
 };
 
@@ -47,6 +50,7 @@ pub(super) async fn post_follow(
     let reference = activity_reference(activity)?;
     let target = stored_actor(state, &reference).await?;
     let created = follow::follow(&state.db, &state.config.base_url, &auth.0, &target).await?;
+    follow_relationship_updated(state, &created, FollowUpdate::of(created.state)).await;
     notify::on_follow(state, &auth.0, &target, Some(&created), true).await;
     Ok(row_activity_id(&state.config, created.ap_id.as_deref()))
 }

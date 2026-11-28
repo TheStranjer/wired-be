@@ -33,7 +33,10 @@
 //! a direct thread, riding only their `direct:{id}` stream with a
 //! [`RenderSpec::Conversation`] hint, fired from the create hook's
 //! [`crate::services::create_status`] conversation arm once a `direct` status
-//! lands.
+//! lands. [`follow_relationship_updated`] is the fifth: Pleroma's
+//! `pleroma:follow_relationships_update`, riding only the local follower's
+//! `user:{id}` stream with the state and both accounts' counts as its
+//! payload, fired wherever a follow is created, granted or refused.
 //!
 //! The rules, stated once here and split into one helper per component:
 //!
@@ -132,6 +135,7 @@ use self::{
 
 mod audience;
 mod facts;
+mod follow_events;
 mod lists;
 mod other_events;
 mod status_events;
@@ -140,6 +144,7 @@ mod status_events;
 mod test_support;
 
 pub use self::{
+    follow_events::{FollowUpdate, follow_relationship_updated},
     other_events::{
         announcement_published, chat_updated, conversation_updated, filters_changed,
         notification_created,

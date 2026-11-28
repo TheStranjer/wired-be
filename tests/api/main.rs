@@ -365,6 +365,10 @@ mod follow_federation_out;
 /// The follower and following lists of an account.
 mod follow_lists;
 
+/// `pleroma:follow_relationships_update` pushed to the follower's `user`
+/// stream when a follow is created, granted or refused over HTTP.
+mod follow_stream_events;
+
 /// Follow requests (`/api/v1/follow_requests` and the answer routes).
 mod follow_requests;
 

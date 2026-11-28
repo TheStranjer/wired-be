@@ -39,6 +39,9 @@
 //!   grant runs [`follow::accept`] (`pending` to `accepted`, counters with
 //!   it); the refusal runs [`follow::reject`], which removes the row and —
 //!   for an accepted relationship the remote revokes — its counters too.
+//!   Each then tells a local follower's own socket
+//!   (`pleroma:follow_relationships_update`, `follow_accept` or
+//!   `follow_reject`) through [`follow_relationship_updated`].
 //! * [`handle_undo_follow`] is the `undo_by_type["Follow"]` route: the
 //!   inner `Follow`'s actor must be the `Undo`'s own (the dispatcher gates
 //!   embedded deliveries; the handler restates the check as its belt), the
@@ -78,6 +81,7 @@ use crate::{
     services::{
         federation_out::{self, FollowAnswer},
         notify,
+        streaming::{FollowUpdate, follow_relationship_updated},
     },
     state::AppState,
 };
@@ -365,12 +369,13 @@ async fn apply_accept(
             "an Accept from an account that is not the followed one",
         ));
     }
-    let _granted = follow::accept(&state.db, row.id).await.map_err(|err| {
+    let granted = follow::accept(&state.db, row.id).await.map_err(|err| {
         FederationError::transient(
             "could not fold the remote follow activity's follow acceptance",
             &err,
         )
     })?;
+    follow_relationship_updated(&state, &granted, FollowUpdate::Accept).await;
     // The relay arm (see `crate::services::relay`): when the granted follow
     // is the instance actor's own follow of a relay, the subscription turns
     // accepted, opening the relay's inbox to the publisher's fan-out. A
@@ -441,12 +446,13 @@ async fn apply_reject(
             "a Reject from an account that is not the followed one",
         ));
     }
-    let _removed = follow::reject(&state.db, row.id).await.map_err(|err| {
+    let removed = follow::reject(&state.db, row.id).await.map_err(|err| {
         FederationError::transient(
             "could not fold the remote follow activity's follow rejection",
             &err,
         )
     })?;
+    follow_relationship_updated(&state, &removed, FollowUpdate::Reject).await;
     // The relay arm: a relay revokes (or refuses) a subscription with a
     // `Reject` of the instance actor's follow. The `follows` row is gone, so
     // the subscription goes back to pending and the relay's inbox leaves
