@@ -58,6 +58,10 @@
 #                           create the first admin once; the generated password
 #                           is printed one time
 #   WIRED_FORCE_BUILD=yes   rebuild even when the commit has not changed
+#   WIRED_PREBUILT=PATH     install this binary instead of building WIRED_REF;
+#                           it must be a release build of that commit made on
+#                           Ubuntu 26.04 (same glibc), e.g. in a container of
+#                           ubuntu-2604.Dockerfile. Skips the Rust toolchain.
 #
 set -Eeuo pipefail
 
@@ -188,6 +192,10 @@ build() {
     info "Already built; skipping the build."
     return
   fi
+  if [[ -n ${WIRED_PREBUILT:-} ]]; then
+    install_prebuilt "$commit"
+    return
+  fi
   log "Installing the Rust toolchain"
   if [[ -x $BUILD_HOME/.cargo/bin/rustup ]]; then
     as_build rustup update --no-self-update stable >/dev/null
@@ -198,6 +206,23 @@ build() {
   log "Building wired-be (a first build on one small CPU takes a long while)"
   as_build env -C "$SRC" nice -n 10 cargo build --release --locked
   install -o root -g root -m 0755 "$SRC/target/release/wired-be" "$BIN.new"
+  mv -f "$BIN.new" "$BIN"
+  echo "$commit" >"$BUILD_HOME/built-commit"
+  BUILT=yes
+}
+
+# Installs WIRED_PREBUILT as the binary of commit $1. Whoever built it vouches
+# for the commit; `--help` (which needs no configuration or database) proves
+# it at least loads here, e.g. that it does not want a newer glibc.
+install_prebuilt() {
+  local commit=$1
+  [[ -f $WIRED_PREBUILT ]] || die "WIRED_PREBUILT: no file at ${WIRED_PREBUILT}"
+  log "Installing the prebuilt binary ${WIRED_PREBUILT}"
+  install -o root -g root -m 0755 "$WIRED_PREBUILT" "$BIN.new"
+  if ! "$BIN.new" --help >/dev/null; then
+    rm -f "$BIN.new"
+    die "The prebuilt binary does not run on this machine (see the error above)."
+  fi
   mv -f "$BIN.new" "$BIN"
   echo "$commit" >"$BUILD_HOME/built-commit"
   BUILT=yes

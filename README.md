@@ -341,6 +341,13 @@ DNS-01. The settings of the first run are saved, so `wired-be-setup` with no
 arguments upgrades later. `--help` lists every setting. Pin `WIRED_REF` to a
 commit or tag for a repeatable install.
 
+To spare a small server the compile, build the binary elsewhere in
+[`scripts/installers/ubuntu-2604.Dockerfile`](scripts/installers/ubuntu-2604.Dockerfile),
+which matches the release's libraries, copy it over and run
+`WIRED_REF=<commit> WIRED_PREBUILT=<path> wired-be-setup`. Each installer
+`<id>-<version>.sh` (from `/etc/os-release`) can have such a
+`<id>-<version>.Dockerfile` beside it.
+
 ```sh
 WIRED_BASE_URL=https://fedi.example.com WIRED_LOCAL_DOMAIN=example.com \
   CLOUDFLARE_API_TOKEN=... bash scripts/installers/ubuntu-2604.sh
