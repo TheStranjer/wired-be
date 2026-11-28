@@ -193,7 +193,6 @@ pub fn test_app_with_config(pool: PgPool, config: Config) -> Router {
 ///
 /// A test that reads `x-ratelimit-reset` across many requests mounts this, so
 /// every request sees the full window however slowly the runner serves them.
-#[must_use]
 pub fn test_app_with_frozen_limiter(pool: PgPool, config: Config) -> Router {
     let frozen = RateLimiter::with_clock(&config.rate_limit.limits, Arc::new(ManualClock::new()));
     let mut state = test_app_state(pool, config);
