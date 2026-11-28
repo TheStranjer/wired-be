@@ -18,6 +18,7 @@ use tracing::{error, info};
 use crate::{
     app,
     config::Config,
+    favicon::Favicon,
     jobs::{Worker, scheduler},
     oauth::frontend_trust::trust_frontend_apps,
     services::{emoji_packs, instance_actor, runtime_config, vapid},
@@ -99,9 +100,10 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateE
 ///
 /// # Errors
 ///
-/// Returns the connection, migration, emoji-sync, instance-actor, VAPID
-/// key or bind failure that stopped startup.
+/// Returns the favicon (`FAVICON_PATH`), connection, migration, emoji-sync,
+/// instance-actor, VAPID key or bind failure that stopped startup.
 pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let favicon = Favicon::load(&config).await?;
     let db = PgPoolOptions::new().connect(&config.database_url).await?;
     run_migrations(&db).await?;
     info!("database migrations applied");
@@ -115,7 +117,10 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
     info!(ap_id = %fetch_actor.ap_id, "instance actor ready");
     let vapid_public = vapid::ensure_instance_keypair(&db, &config).await?;
     info!(vapid_public_key = %vapid_public, "VAPID key pair ready");
-    let state = AppState::new(db, Arc::clone(&config));
+    let state = AppState {
+        favicon: Arc::new(favicon),
+        ..AppState::new(db, Arc::clone(&config))
+    };
     let listener = TcpListener::bind(state.config.bind_addr).await?;
     info!(addr = %state.config.bind_addr, "listening");
     let worker = Worker::new(

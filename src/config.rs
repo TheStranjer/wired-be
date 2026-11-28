@@ -30,7 +30,9 @@ use self::{
     },
     jobs::streaming_heartbeat,
     mail::domain_of,
-    media::{ffmpeg_path, media_proxy_settings, rich_media_ignore_hosts, rich_media_remote},
+    media::{
+        favicon_path, ffmpeg_path, media_proxy_settings, rich_media_ignore_hosts, rich_media_remote,
+    },
     protocols::enabled_protocols,
     urls::{directory, frontend_base_url},
 };
@@ -132,6 +134,7 @@ impl Config {
             max_remote_mention_lookups: limits.max_remote_mention_lookups,
             uploads_dir: directory(&lookup, UPLOADS_DIR_VAR, DEFAULT_UPLOADS_DIR),
             ffmpeg_path: ffmpeg_path(&lookup),
+            favicon_path: favicon_path(&lookup),
             emoji_dir: directory(&lookup, EMOJI_DIR_VAR, DEFAULT_EMOJI_DIR),
             media_base_url: ends.media_base_url,
             accounts_email_optional: auth.accounts_email_optional,
@@ -326,6 +329,7 @@ impl Config {
             max_remote_mention_lookups: DEFAULT_MAX_REMOTE_MENTION_LOOKUPS,
             uploads_dir: PathBuf::from(DEFAULT_UPLOADS_DIR),
             ffmpeg_path: Some(DEFAULT_FFMPEG_PATH.to_owned()),
+            favicon_path: None,
             emoji_dir: PathBuf::from(DEFAULT_EMOJI_DIR),
             media_base_url: format!("{TEST_BASE_URL}{DEFAULT_MEDIA_URL_PATH}"),
             accounts_email_optional: DEFAULT_ACCOUNTS_EMAIL_OPTIONAL,

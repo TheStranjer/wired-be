@@ -7,6 +7,7 @@ use sqlx::PgPool;
 use crate::{
     api::instance::InstanceStatsCache,
     config::Config,
+    favicon::Favicon,
     http_client::HttpClient,
     mailer::{MailTransport, transport_from_config},
     rate_limit::RateLimiter,
@@ -66,6 +67,13 @@ pub struct AppState {
     /// recording [`MemoryTransport`](crate::mailer::MemoryTransport) in
     /// tests. The [`mailer`](crate::mailer) job handler sends through it.
     pub mailer: Arc<dyn MailTransport + Send + Sync>,
+    /// The icon `GET /favicon.ico` serves (see [`crate::favicon`]).
+    /// [`new`](Self::new) starts with the built-in placeholder; [`serve`]
+    /// replaces it with the file `FAVICON_PATH` names, read once at startup
+    /// by [`Favicon::load`].
+    ///
+    /// [`serve`]: crate::serve
+    pub favicon: Arc<Favicon>,
 }
 
 impl AppState {
@@ -90,6 +98,7 @@ impl AppState {
             mrf_config_cache: Arc::default(),
             rate_limiter: Arc::new(RateLimiter::from_config(config.as_ref())),
             mailer: transport_from_config(&config),
+            favicon: Arc::new(Favicon::builtin()),
             config,
         }
     }

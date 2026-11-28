@@ -1,6 +1,8 @@
 //! Reads the seven settings that configure the media proxy and the two
 //! rich-media card settings.
 
+use std::path::PathBuf;
+
 #[cfg(doc)]
 use super::Config;
 
@@ -15,7 +17,7 @@ use super::{
     integrations::MediaProxyConfig,
     parse::{boolean, comma_list, number, trimmed, trimmed_url},
     vars::{
-        FFMPEG_PATH_VAR, MEDIA_PROXY_BASE_URL_VAR, MEDIA_PROXY_BLACKLIST_VAR,
+        FAVICON_PATH_VAR, FFMPEG_PATH_VAR, MEDIA_PROXY_BASE_URL_VAR, MEDIA_PROXY_BLACKLIST_VAR,
         MEDIA_PROXY_CACHE_LIMIT_VAR, MEDIA_PROXY_ENABLED_VAR, MEDIA_PROXY_MAX_BYTES_VAR,
         MEDIA_PROXY_PURGE_URL_VAR, MEDIA_PROXY_SECRET_VAR, RICH_MEDIA_IGNORE_HOSTS_VAR,
         RICH_MEDIA_REMOTE_VAR,
@@ -66,6 +68,15 @@ where
     })
 }
 
+/// Reads `FAVICON_PATH`: the image file `GET /favicon.ico` serves, trimmed;
+/// `None` when unset or blank, which serves the built-in default icon.
+pub(crate) fn favicon_path<F>(lookup: &F) -> Option<PathBuf>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    trimmed(lookup, FAVICON_PATH_VAR).map(PathBuf::from)
+}
+
 /// Reads `FFMPEG_PATH`: the program a video's preview frame is rendered
 /// with, trimmed — [`DEFAULT_FFMPEG_PATH`] when unset or blank, `None` when
 /// the value is `off` (any case), which turns frame extraction off.
@@ -112,6 +123,35 @@ mod tests {
     use super::*;
 
     use crate::config::test_support::{config_with, try_config_with};
+
+    #[test]
+    fn favicon_path_is_unset_by_default_and_when_blank() {
+        assert_eq!(
+            config_with(&[]).favicon_path,
+            None,
+            "no FAVICON_PATH serves the built-in icon"
+        );
+        assert_eq!(
+            config_with(&[(FAVICON_PATH_VAR, "   ")]).favicon_path,
+            None,
+            "a blank FAVICON_PATH is unset"
+        );
+    }
+
+    #[test]
+    fn favicon_path_is_read_trimmed() {
+        let config = config_with(&[(FAVICON_PATH_VAR, " /etc/wired-be/favicon.ico ")]);
+        assert_eq!(
+            config.favicon_path,
+            Some(PathBuf::from("/etc/wired-be/favicon.ico")),
+            "custom FAVICON_PATH"
+        );
+        let debug = format!("{config:?}");
+        assert!(
+            debug.contains("favicon_path: Some(\"/etc/wired-be/favicon.ico\")"),
+            "the path is visible in Debug output: {debug}"
+        );
+    }
 
     #[test]
     fn ffmpeg_defaults_to_the_program_on_path() {

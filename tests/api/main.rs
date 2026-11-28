@@ -325,6 +325,9 @@ mod emoji_reactions;
 /// The endorsements endpoints (`/api/v1/endorsements`).
 mod endorsements;
 
+/// The instance icon (`GET /favicon.ico`, `src/favicon.rs`).
+mod favicon;
+
 /// Featured hashtags (`/api/v1/featured_tags`, the account listing, the tag
 /// `feature` routes and the actor's `featuredTags` collection).
 mod featured_tags;
