@@ -161,8 +161,8 @@ pub async fn enqueue_batch(pool: &PgPool, jobs: &[NewJob<'_>]) -> AppResult<u64>
     Ok(inserted)
 }
 
-/// Claims the job in `queues` that is due soonest, or `None` when nothing
-/// is due.
+/// Claims the job in `queues` that is due soonest (ties: lowest id), or
+/// `None` when nothing is due.
 ///
 /// One statement flips the chosen row to `executing`, adds one to
 /// `attempts` and stamps `locked_at`, using `FOR UPDATE SKIP LOCKED` in a
@@ -191,7 +191,7 @@ pub async fn claim_next(pool: &PgPool, queues: &[&str]) -> AppResult<Option<Job>
                  AND run_at <= now()
                  AND attempts < max_attempts
                  AND queue = ANY($1)
-               ORDER BY run_at
+               ORDER BY run_at, id
                   FOR UPDATE SKIP LOCKED
                LIMIT 1
           )
@@ -385,6 +385,8 @@ pub async fn cancel_pending(pool: &PgPool, unique_key: &str) -> AppResult<u64> {
     Ok(cancelled.rows_affected())
 }
 
+#[cfg(test)]
+mod claim_order_tests;
 #[cfg(test)]
 mod fencing_tests;
 #[cfg(test)]

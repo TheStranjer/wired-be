@@ -9,7 +9,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::ADDRESSING_FIELDS;
+use super::{ADDRESSING_FIELDS, order::Candidates};
 use crate::{
     error::AppResult,
     federation::{
@@ -83,6 +83,9 @@ fn is_broadcast(followers_url: Option<&str>, addresses: &[String]) -> bool {
 /// address contributes what a single recipient receives, and the public
 /// address contributes nothing.
 ///
+/// The answer keeps the two apart: [`Candidates::named`] holds the inboxes
+/// of named recipients, [`Candidates::rest`] those of followers.
+///
 /// A broadcast activity (see [`is_broadcast`]) reaches a named recipient at
 /// their shared inbox when they publish one, so the host that also holds
 /// followers is delivered to once. A direct activity reaches two or more
@@ -99,25 +102,32 @@ pub(super) async fn expand_recipients(
     actor: &User,
     addresses: &[String],
     hidden: &[String],
-) -> AppResult<Vec<String>> {
+) -> AppResult<Candidates> {
     let followers_url = activitypub_actor::get(pool, actor.id)
         .await?
         .and_then(|row| row.followers_url);
     let broadcast = is_broadcast(followers_url.as_deref(), addresses);
-    let mut inboxes = Vec::new();
+    let mut candidates = Candidates::default();
     let mut recipients = Recipients::default();
+    let mut followers_expanded = false;
     for address in addresses {
         if is_public_address(address) {
             continue;
         }
         if followers_url.as_deref() == Some(address.as_str()) {
-            inboxes.extend(follower_inboxes(pool, actor.id).await?);
+            // The collection named twice (`to` and `cc`) still weighs once.
+            if !followers_expanded {
+                candidates
+                    .rest
+                    .extend(follower_inboxes(pool, actor.id).await?);
+                followers_expanded = true;
+            }
         } else if let Some(recipient) = receiving_account(pool, address, actor).await? {
             recipients.add(recipient, hidden.contains(address));
         }
     }
-    inboxes.extend(recipient_inboxes(pool, &recipients, broadcast).await?);
-    Ok(inboxes)
+    candidates.named = recipient_inboxes(pool, &recipients, broadcast).await?;
+    Ok(candidates)
 }
 
 /// The directly addressed accounts that may receive a delivery, each once.

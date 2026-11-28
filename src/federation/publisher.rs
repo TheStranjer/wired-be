@@ -61,7 +61,19 @@
 //!   and so is everything that is not an `http(s)` inbox URL on a foreign
 //!   authority;
 //! - the surviving set is deduplicated by inbox URL, so four followers on
-//!   one shared inbox cost one delivery.
+//!   one shared inbox cost one delivery;
+//! - the deliveries of one publish are queued in a fixed order, so the
+//!   workers (which claim by `run_at`, then id) reach the inboxes that
+//!   matter most first: tier 0 is every inbox a *named* recipient (a
+//!   mention, a reply target, a quoted or boosted author, a direct-message
+//!   recipient, anyone in [`PublishOpts::only_to`]) is reached at, tier 1
+//!   everything else (followers, relays, `extra_inboxes`); an inbox in both
+//!   goes in tier 0. Within a tier the inbox standing for the most accounts
+//!   goes first — its weight is how many times it is a candidate before
+//!   deduplication, one per follower or mention behind it — and equal
+//!   weights go by inbox URL, ascending. This only orders one publish;
+//!   different publishes stay first-in first-out, and the set of inboxes
+//!   is untouched.
 //!
 //! [`PublishOpts`] extends the computed set the way callers need:
 //! `extra_inboxes` adds addresses the activity's own addressing does not
@@ -118,6 +130,12 @@ mod hooks;
 mod inboxes;
 /// The background job: the handler that runs a queued publish.
 mod job;
+/// The order one publish queues its deliveries in.
+mod order;
+/// The tests of the order a publish queues its deliveries in, through the
+/// database.
+#[cfg(test)]
+mod order_db;
 /// The recipients an activity addresses and their candidate inboxes.
 mod recipients;
 /// The fixtures the children's tests share.
@@ -126,6 +144,7 @@ mod test_support;
 
 use inboxes::{deliverable_inboxes, unreachable_grace};
 pub use job::handle;
+use order::order_targets;
 use recipients::{addressed_to, expand_recipients, hidden_addresses, primary_public, relay_type};
 
 /// The job kind of a backgrounded fan-out, on
@@ -252,11 +271,15 @@ async fn publish_filtered(
     let policy = mrf::load_config(state).await;
     let mut candidates = expand_recipients(&state.db, actor, &addresses, &hidden).await?;
     if opts.only_to.is_none() && primary_public(&activity) && relay_type(&activity) {
-        candidates.extend(instance::relay_inboxes(&state.db).await?);
+        candidates
+            .rest
+            .extend(instance::relay_inboxes(&state.db).await?);
     }
-    candidates.extend(opts.extra_inboxes);
+    candidates.rest.extend(opts.extra_inboxes);
     let grace = unreachable_grace(state.config.unreachable_grace_secs);
-    let targets = deliverable_inboxes(&state.db, policy.as_ref(), actor, candidates, grace).await?;
+    let deliverable =
+        deliverable_inboxes(&state.db, policy.as_ref(), actor, candidates.all(), grace).await?;
+    let targets = order_targets(&candidates, deliverable);
     for inbox in &targets {
         enqueue_checked(state, inbox, actor, &activity).await?;
     }
