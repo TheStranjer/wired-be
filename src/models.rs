@@ -56,6 +56,8 @@ pub mod job;
 pub mod link_card;
 pub mod list;
 pub mod marker;
+#[cfg(feature = "matrix")]
+pub mod matrix_event;
 pub mod media_attachment;
 pub mod media_proxy_cache;
 pub mod mention;
