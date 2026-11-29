@@ -36,6 +36,8 @@ use wired_be::{
 
 use crate::common;
 
+mod locale;
+
 /// The password every registration test submits (the 8-character minimum,
 /// comfortably).
 const PASSWORD: &str = "correct horse battery staple";

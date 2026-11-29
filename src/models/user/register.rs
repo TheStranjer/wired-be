@@ -67,7 +67,11 @@ use std::{collections::BTreeMap, fmt};
 
 use super::confirmation;
 use crate::{
-    models::{invite_token::InviteToken, user::User},
+    i18n::Locale,
+    models::{
+        invite_token::InviteToken,
+        user::{User, set_locale},
+    },
     protocols::{
         ProtocolId,
         events::{self, AccountEvent},
@@ -209,6 +213,25 @@ pub async fn create_local_user(
     params: RegisterParams,
     invite: Option<&InviteToken>,
 ) -> Result<User, RegisterError> {
+    create_local_user_in(state, params, invite, Locale::En).await
+}
+
+/// [`create_local_user`] for an account whose interface language is `locale`.
+///
+/// The code is stored on the row right after the insert and before the
+/// confirmation letter is queued, so the letter (and everything after it)
+/// reads the locale the registrant chose. English is the column default and
+/// needs no write.
+///
+/// # Errors
+///
+/// As [`create_local_user`].
+pub async fn create_local_user_in(
+    state: &AppState,
+    params: RegisterParams,
+    invite: Option<&InviteToken>,
+    locale: Locale,
+) -> Result<User, RegisterError> {
     let nickname = params.nickname.trim().to_owned();
     let email = normalize_email(params.email.as_deref());
     let mut errors = FieldErrors::new();
@@ -219,7 +242,11 @@ pub async fn create_local_user(
     if !errors.is_empty() {
         return Err(RegisterError::Invalid(errors));
     }
-    let user = build_and_insert(state, &params, &nickname, email, invite).await?;
+    let mut user = build_and_insert(state, &params, &nickname, email, invite).await?;
+    if locale != Locale::En {
+        set_locale(&state.db, user.id, locale).await?;
+        locale.code().clone_into(&mut user.locale);
+    }
     if !user.email_confirmed.get() {
         confirmation::send(state, &user).await?;
     }

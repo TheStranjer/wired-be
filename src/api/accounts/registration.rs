@@ -7,12 +7,14 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{
     api::oauth::issue::TokenResponse,
     auth::{AWAITING_APPROVAL_ID, EMAIL_UNCONFIRMED_ID},
     config::Config,
     extract::flex,
+    i18n::{Locale, from_accept_language},
     models::user::{
         User,
         register::{FieldErrors, RegisterError, RegisterParams},
@@ -30,12 +32,17 @@ use super::{REGISTERED_AWAITING_APPROVAL, REGISTERED_AWAITING_CONFIRMATION};
 /// `agreement` deserializes through [`flex::bool`] so the form spelling
 /// `true` arrives. The invite `token` is read as well — required and
 /// checked while registrations are closed and invites are enabled,
-/// optional and ignored otherwise (see [`load_invite`]). Every other key
-/// the body carries — `locale`, `confirm`, the captcha pair, Pleroma's
+/// optional and ignored otherwise (see [`load_invite`]). `locale` is read
+/// in any JSON shape and never rejects: a non-blank string picks the
+/// account's interface locale (see [`chosen_locale`]), anything else
+/// leaves the choice to the `Accept-Language` header. Every other key
+/// the body carries — `confirm`, the captcha pair, Pleroma's
 /// own `birthday` — is accepted and ignored, as
 /// [`Registration.register_user`] reads none of them on this path;
 /// `reason`, `fullname` and `bio` are the optional registration facts
 /// that do reach the row.
+///
+/// [`chosen_locale`]: Self::chosen_locale
 ///
 /// [`Registration.register_user`]: https://hexdocs.pm/pleroma/Pleroma.Web.Registration.html
 #[derive(Debug, Deserialize)]
@@ -74,6 +81,11 @@ pub(super) struct CreateAccountParams {
     /// without an entry gets the ID derived from the username.
     #[serde(default)]
     wired_identifiers: Option<BTreeMap<String, String>>,
+    /// The registrant's interface language, as a BCP 47 tag. Read in any
+    /// JSON shape so a non-string never rejects the registration; see
+    /// [`chosen_locale`](Self::chosen_locale).
+    #[serde(default)]
+    locale: Option<Value>,
 }
 
 /// The [`FieldErrors`] key under which `wired_identifiers` failures are reported.
@@ -85,6 +97,27 @@ fn enabled_protocol(key: &str, config: &Config) -> Option<ProtocolId> {
 }
 
 impl CreateAccountParams {
+    /// The interface locale this registration stores.
+    ///
+    /// A `locale` that is a non-blank JSON string wins: its language, or
+    /// English when that language is unsupported. Otherwise (absent, blank
+    /// or not a string) the request's `Accept-Language` decides when it
+    /// names a language, and English is the last resort.
+    pub(super) fn chosen_locale(&self, accept_language: Option<&str>) -> Locale {
+        let explicit = self
+            .locale
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|tag| !tag.is_empty());
+        if let Some(tag) = explicit {
+            return Locale::from_tag(tag).unwrap_or_default();
+        }
+        accept_language
+            .and_then(from_accept_language)
+            .unwrap_or_default()
+    }
+
     /// The IDs `wired_identifiers` asks for, keyed by the protocol they are for.
     ///
     /// # Errors
@@ -270,18 +303,75 @@ mod tests {
 
     #[test]
     fn ignored_fields_are_accepted_and_untyped() {
-        // `locale` and `confirm` are on the wire but never read: the
+        // `confirm` and the captcha pair are on the wire but never read: the
         // endpoint takes them as sent, in any shape, and ignores them.
+        // `locale` is read, but untyped too: a non-string never rejects.
         let params = registration_params(json!({
             "username": "lain",
             "password": "PlzDontHackLain",
             "agreement": "on",
-            "locale": "en",
+            "locale": 9001,
             "confirm": "PlzDontHackLain",
             "captcha_response": 9001,
         }))
         .expect("unknown keys do not bind and do not reject");
         assert!(params.agreement, "`\"on\"` is the checkbox spelling");
+    }
+
+    /// A registration body carrying `extra` beside the required fields.
+    fn with_extra(extra: &Value) -> CreateAccountParams {
+        let mut body = json!({
+            "username": "lain",
+            "password": "PlzDontHackLain",
+            "agreement": true,
+        });
+        if let (Some(map), Some(more)) = (body.as_object_mut(), extra.as_object()) {
+            map.extend(more.clone());
+        }
+        registration_params(body).expect("a body with extras")
+    }
+
+    #[test]
+    fn an_explicit_locale_wins_and_unsupported_means_english() {
+        let ja = with_extra(&json!({"locale": " ja "}));
+        assert_eq!(
+            ja.chosen_locale(Some("de")),
+            Locale::Ja,
+            "trimmed, explicit"
+        );
+        let tw = with_extra(&json!({"locale": "zh-TW"}));
+        assert_eq!(tw.chosen_locale(None), Locale::ZhHans, "any Chinese tag");
+        let fr = with_extra(&json!({"locale": "fr"}));
+        assert_eq!(
+            fr.chosen_locale(Some("de")),
+            Locale::En,
+            "an unsupported explicit choice is English, not the header"
+        );
+    }
+
+    #[test]
+    fn a_missing_blank_or_non_string_locale_defers_to_accept_language() {
+        for extra in [
+            json!({}),
+            json!({"locale": ""}),
+            json!({"locale": "  "}),
+            json!({"locale": null}),
+            json!({"locale": 9001}),
+            json!({"locale": ["ja"]}),
+        ] {
+            let params = with_extra(&extra);
+            assert_eq!(
+                params.chosen_locale(Some("de-AT, en;q=0.5")),
+                Locale::De,
+                "the header decides for {extra}"
+            );
+            assert_eq!(
+                params.chosen_locale(Some("*")),
+                Locale::En,
+                "a header naming no language is English for {extra}"
+            );
+            assert_eq!(params.chosen_locale(None), Locale::En, "no header: {extra}");
+        }
     }
 
     #[test]

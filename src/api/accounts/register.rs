@@ -28,9 +28,11 @@
 //! token"), so this endpoint's ticket pins the wording. The body is
 //! `username`, `email`, `password`, `agreement` (which must be `true`,
 //! else 422), `locale`, `reason`, `fullname` (the display name), `bio`
-//! and the invite `token`; `locale` and `confirm` are accepted and
-//! ignored, as Pleroma reads neither on this path. The user lands through
-//! [`create_local_user`]
+//! and the invite `token`; `confirm` is accepted and ignored, as Pleroma
+//! reads it nowhere on this path. `locale` picks the account's stored
+//! interface locale (`users.locale`), falling back to the request's
+//! `Accept-Language` and then English. The user lands through
+//! [`create_local_user_in`]
 //! — every validation failure arrives as its 422 whose `error` value is
 //! the JSON string of the field map — and `reason` is stored in
 //! `users.registration_reason` for the approval flow.
@@ -38,7 +40,7 @@
 //! The optional `wired_identifiers` object (`{"<protocol id>": "<ID>"}`, in
 //! a JSON body or as `wired_identifiers[<protocol id>]=<ID>` in a form) asks
 //! for a chosen ID on a protocol; it fills `RegisterParams::identifiers` and
-//! [`create_local_user`] claims it with the rules of the late claim, so a
+//! [`create_local_user_in`] claims it with the rules of the late claim, so a
 //! taken or invalid ID fails the whole registration and creates no user. A
 //! key that is not the id of an enabled protocol is the 422 field error
 //! under `wired_identifiers`. Without the field the registration is
@@ -69,7 +71,10 @@
 use axum::{
     Json,
     extract::{Path, State},
-    http::{StatusCode, header::LOCATION},
+    http::{
+        HeaderMap, StatusCode,
+        header::{ACCEPT_LANGUAGE, LOCATION},
+    },
     response::{IntoResponse as _, Response},
 };
 use chrono::Utc;
@@ -84,7 +89,7 @@ use crate::{
     extract::ApiBody,
     models::{
         invite_token::{self, InviteToken},
-        user::{confirmation, register::create_local_user},
+        user::{confirmation, register::create_local_user_in},
     },
     oauth::scopes::{Scopes, WRITE_ACCOUNTS},
     state::AppState,
@@ -120,7 +125,7 @@ const AGREEMENT_REQUIRED: &str = "You have to accept the terms to sign up";
 /// `write:accounts` scope check (403), then the registration/invite gate
 /// (403 [`REGISTRATIONS_CLOSED`] or the invite check, [`load_invite`]),
 /// then the agreement (422). The account itself is built by
-/// [`create_local_user`], whose errors this endpoint's ticket maps as
+/// [`create_local_user_in`], whose errors this endpoint's ticket maps as
 /// implemented there: a 422 whose `error` value is the JSON string of the
 /// field map; an invited registration spends its token inside that same
 /// write's transaction.
@@ -142,12 +147,13 @@ const AGREEMENT_REQUIRED: &str = "You have to accept the terms to sign up";
 /// [`AppError::BadRequest`] from [`load_invite`] for a refused invite;
 /// [`AppError::Unprocessable`] when `agreement` is absent (the
 /// extractor's) or not true, the field-map 422 for a `wired_identifiers`
-/// key that names no enabled protocol, and [`create_local_user`]'s field-map
+/// key that names no enabled protocol, and [`create_local_user_in`]'s field-map
 /// 422s for every invalid parameter. Any database or key-generation failure
 /// arrives through `?` as [`AppError::Database`] or [`AppError::Internal`].
 pub(super) async fn create_account(
     State(state): State<AppState>,
     AppAuth(app, token): AppAuth,
+    headers: HeaderMap,
     ApiBody(params): ApiBody<CreateAccountParams>,
 ) -> AppResult<Json<RegistrationAnswer>> {
     require_scope(&token, WRITE_ACCOUNTS)?;
@@ -156,10 +162,15 @@ pub(super) async fn create_account(
         return Err(AppError::Unprocessable(AGREEMENT_REQUIRED.to_owned()));
     }
     let identifiers = params.requested_identifiers(&state.config)?;
-    let user = create_local_user(
+    let accept_language = headers
+        .get(ACCEPT_LANGUAGE)
+        .and_then(|value| value.to_str().ok());
+    let locale = params.chosen_locale(accept_language);
+    let user = create_local_user_in(
         &state,
         params.into_register_params(identifiers),
         invite.as_ref(),
+        locale,
     )
     .await?;
     let answer = if let Some(message) = RegistrationMessage::for_user(&user) {

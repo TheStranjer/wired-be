@@ -84,5 +84,6 @@ pub(super) fn template_user(nickname: &str) -> User {
         suspended_at: None,
         disabled_at: None,
         remote_suspended: user::Flag::new(false),
+        locale: "en".to_owned(),
     }
 }

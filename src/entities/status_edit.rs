@@ -210,6 +210,7 @@ mod tests {
             suspended_at: None,
             disabled_at: None,
             remote_suspended: Flag::new(false),
+            locale: "en".to_owned(),
         }
     }
 
