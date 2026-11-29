@@ -121,6 +121,8 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
         favicon: Arc::new(favicon),
         ..AppState::new(db, Arc::clone(&config))
     };
+    #[cfg(feature = "matrix")]
+    let state = with_matrix(state).await?;
     let listener = TcpListener::bind(state.config.bind_addr).await?;
     info!(addr = %state.config.bind_addr, "listening");
     let worker = Worker::new(
@@ -160,6 +162,33 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
     )
     .0;
     Ok(outcome?)
+}
+
+/// Loads the Matrix state into `state` when `matrix` is in `PROTOCOLS`,
+/// which loads or creates the server signing key; otherwise returns `state`
+/// as it is.
+///
+/// # Errors
+///
+/// The Matrix state's failure, see
+/// [`MatrixState::load`](crate::matrix::state_handle::MatrixState::load).
+#[cfg(feature = "matrix")]
+async fn with_matrix(state: AppState) -> Result<AppState, Box<dyn Error + Send + Sync>> {
+    use crate::{matrix::state_handle::MatrixState, protocols::ProtocolId};
+
+    if !state.config.protocols.contains(ProtocolId::Matrix) {
+        return Ok(state);
+    }
+    let matrix = MatrixState::load(&state.db, &state.config.matrix).await?;
+    info!(
+        key_id = %matrix.signing_key.key_id,
+        server_name = %matrix.signing_key.server_name,
+        "Matrix server signing key ready"
+    );
+    Ok(AppState {
+        matrix: Some(Arc::new(matrix)),
+        ..state
+    })
 }
 
 /// Resolves on the process-wide shutdown signal: the user pressing

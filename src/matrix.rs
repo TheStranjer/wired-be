@@ -21,7 +21,9 @@ pub mod media;
 pub mod push;
 pub mod room_version;
 pub mod signing;
+pub mod signing_key;
 pub mod state;
+pub mod state_handle;
 pub mod sync;
 
 use axum::{Router, middleware::from_fn};

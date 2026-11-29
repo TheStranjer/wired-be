@@ -74,6 +74,15 @@ pub struct AppState {
     ///
     /// [`serve`]: crate::serve
     pub favicon: Arc<Favicon>,
+    /// The Matrix homeserver's shared state (its signing key, and later the
+    /// other Matrix components). `Some` only when `matrix` is in
+    /// `PROTOCOLS`: [`serve`] fills it at startup, [`new`](Self::new) and
+    /// [`for_tests`](Self::for_tests) leave it `None`. Compiled by the
+    /// `matrix` feature.
+    ///
+    /// [`serve`]: crate::serve
+    #[cfg(feature = "matrix")]
+    pub matrix: Option<Arc<crate::matrix::state_handle::MatrixState>>,
 }
 
 impl AppState {
@@ -99,6 +108,8 @@ impl AppState {
             rate_limiter: Arc::new(RateLimiter::from_config(config.as_ref())),
             mailer: transport_from_config(&config),
             favicon: Arc::new(Favicon::builtin()),
+            #[cfg(feature = "matrix")]
+            matrix: None,
             config,
         }
     }
@@ -162,6 +173,14 @@ mod tests {
     async fn lazy_for_tests_carries_a_recording_mailbox() {
         let state = AppState::lazy_for_tests(Config::for_tests());
         assert!(state.mailbox().is_some());
+    }
+
+    /// Neither `new` nor `for_tests` builds the Matrix state.
+    #[cfg(feature = "matrix")]
+    #[tokio::test]
+    async fn matrix_state_is_none_unless_loaded() {
+        let state = AppState::lazy_for_tests(Config::for_tests());
+        assert!(state.matrix.is_none());
     }
 
     #[tokio::test]

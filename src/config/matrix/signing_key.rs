@@ -28,6 +28,29 @@ impl fmt::Debug for MatrixSigningKey {
     }
 }
 
+impl MatrixSigningKey {
+    /// Parses a `signing.key` line, `ed25519 <key_id> <base64 seed>`.
+    ///
+    /// # Errors
+    ///
+    /// A reason fit for a log: it never quotes the seed.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        parse_signing_key(raw)
+    }
+
+    /// The key as one `signing.key` line, the inverse of [`parse`](Self::parse).
+    ///
+    /// The line holds the seed: store it as a secret and never log it.
+    #[must_use]
+    pub fn to_line(&self) -> String {
+        format!(
+            "ed25519 {} {}",
+            self.key_id,
+            STANDARD_NO_PAD.encode(self.seed)
+        )
+    }
+}
+
 /// Parses a `signing.key` line.
 ///
 /// The error is a reason fit for a log: it never quotes the seed.
@@ -114,6 +137,13 @@ mod tests {
         let seed = raw.rsplit(' ').next().unwrap();
         let reason = parse_signing_key(&raw).unwrap_err();
         assert!(!reason.contains(seed), "reason {reason}");
+    }
+
+    #[test]
+    fn to_line_round_trips_through_parse() {
+        let key = parse_signing_key(&line("a_x", 3)).unwrap();
+        assert_eq!(key.to_line(), line("a_x", 3));
+        assert_eq!(MatrixSigningKey::parse(&key.to_line()).unwrap(), key);
     }
 
     #[test]
