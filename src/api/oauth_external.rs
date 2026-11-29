@@ -102,7 +102,7 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{FromRequest as _, Path, Request, State},
     response::{IntoResponse as _, Response},
     routing::{get, post},
 };
@@ -114,11 +114,13 @@ use crate::{
 };
 
 use self::{
+    client_registration::Routed,
     form::RegisterForm,
     frontend::{ConsentBody, ConsentQuery},
     state::{CallbackQuery, PrepareQuery, StateQuery, completed, prepared, redirected},
 };
 
+mod client_registration;
 mod form;
 mod frontend;
 mod provider;
@@ -260,7 +262,18 @@ async fn registration_details(
 /// `POST /oauth/register` — the completed registration: create the
 /// account, link the provider identity, and finish the authorization-code
 /// flow the state was prepared for. The outcome is always JSON.
-async fn register(State(state): State<AppState>, ApiBody(form): ApiBody<RegisterForm>) -> Response {
+///
+/// While Matrix is enabled, a client's RFC 7591 registration also arrives
+/// here; [`client_registration::route`] sends it to its own endpoint.
+async fn register(State(state): State<AppState>, request: Request) -> Response {
+    let request = match client_registration::route(&state, request).await {
+        Routed::Client(response) => return response,
+        Routed::Account(request) => request,
+    };
+    let form = match ApiBody::<RegisterForm>::from_request(request, &state).await {
+        Ok(ApiBody(form)) => form,
+        Err(rejection) => return rejection.into_response(),
+    };
     let response = frontend::json_response(frontend::registered_json(&state, form).await);
     authorize::no_store(response)
 }

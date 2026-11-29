@@ -19,6 +19,7 @@ pub mod federation;
 pub mod json;
 pub mod keys_server;
 pub mod media;
+pub mod oauth_register;
 pub mod push;
 pub mod rate_limit;
 pub mod room_version;

@@ -411,6 +411,12 @@ mod markers;
 #[cfg(feature = "matrix")]
 mod matrix;
 
+/// `POST /oauth/register`, RFC 7591 dynamic client registration for Matrix
+/// clients: the metadata and redirect URI rules, storage, the app info the
+/// authorize flow hands the frontend, the rate limit and the feature gate.
+#[cfg(feature = "matrix")]
+mod matrix_oauth_register;
+
 /// The Mastodon admin account reads over HTTP (`GET /api/v1/admin/accounts`,
 /// its `{id}` twin and `GET /api/v2/admin/accounts`, WBE-210): the sixteen-key
 /// entity with its role object, the v1 boolean and v2 word spellings of the
