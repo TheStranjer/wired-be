@@ -12,6 +12,7 @@ pub mod federation;
 pub mod keys_server;
 pub mod media;
 pub mod push;
+pub mod signing;
 pub mod state;
 pub mod sync;
 

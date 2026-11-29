@@ -108,6 +108,7 @@ src/
     keys_server.rs        # /_matrix/key: this server's signing keys
     media/                # upload, download, thumbnails, remote media
     events/               # graph storage, builder, persist pipeline
+    signing.rs            # canonical JSON, hashing, redaction, signing (ruma)
     state/                # state groups, auth, resolution
     e2ee/                 # device keys, one-time keys, cross-signing, backup
     push/                 # push rules, pushers, push evaluation
