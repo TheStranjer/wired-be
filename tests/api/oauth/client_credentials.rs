@@ -88,7 +88,7 @@ async fn client_credentials_grant_returns_an_app_only_token() {
 
 /// The same grant with the credentials through `Authorization: Basic`
 /// and no `scope` parameter: the app authenticates and the token
-/// defaults to `read`.
+/// carries the app's registered scopes.
 #[tokio::test]
 async fn client_credentials_grant_works_with_basic_auth_and_the_default_scope() {
     let db = common::test_db().await;
@@ -105,7 +105,10 @@ async fn client_credentials_grant_works_with_basic_auth_and_the_default_scope() 
     assert_eq!(response.status, StatusCode::OK, "Basic credentials work");
     assert_no_store(&response);
     let body = response.json_value();
-    assert_eq!(body["scope"], "read", "the absent scope defaults");
+    assert_eq!(
+        body["scope"], "read write",
+        "the absent scope defaults to the registration"
+    );
     assert!(
         body["access_token"].is_string(),
         "an access token came back: {body}"
@@ -163,8 +166,7 @@ async fn client_credentials_bad_client_credentials_are_invalid_credentials() {
     assert_eq!(rows.0, 0, "no rejection minted a token");
 }
 
-/// A scope outside the app's registration — and the `read` default
-/// against a write-only app — is the 400 "Invalid scope".
+/// A scope outside the app's registration is the 400 "Invalid scope".
 #[tokio::test]
 async fn client_credentials_scope_outside_the_registration_is_invalid_scope() {
     let db = common::test_db().await;
@@ -180,22 +182,32 @@ async fn client_credentials_scope_outside_the_registration_is_invalid_scope() {
     assert_eq!(response.error_text(), "Invalid scope", "Pleroma's message");
     assert_no_store(&response);
 
-    let write_only = common::create_app(&pool, "write").await;
-    let mut defaulted = client_credentials_body(&write_only, "read write");
-    defaulted["scope"] = json!(null);
-    let refused = post_json(&http, &defaulted).await;
-    assert_eq!(
-        refused.status,
-        StatusCode::BAD_REQUEST,
-        "a `write`-only app cannot receive the default `read`"
-    );
-    assert_eq!(refused.error_text(), "Invalid scope", "as Invalid scope");
-
     let rows: (i64,) = sqlx::query_as("SELECT count(*) FROM oauth_tokens")
         .fetch_one(&pool)
         .await
         .expect("the count reaches the database");
-    assert_eq!(rows.0, 0, "the refusals stored no token");
+    assert_eq!(rows.0, 0, "the refusal stored no token");
+}
+
+/// A blank or absent `scope` grants the whole registration, however
+/// wide, and the answer states it.
+#[tokio::test]
+async fn client_credentials_without_a_scope_grants_the_registered_scopes() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let app = common::create_app(&pool, "read write follow push").await;
+    let http = common::test_app(pool.clone());
+    for blank in [json!(null), json!(""), json!("  ")] {
+        let mut body = client_credentials_body(&app, "read");
+        body["scope"] = blank.clone();
+        let response = post_json(&http, &body).await;
+        assert_eq!(response.status, StatusCode::OK, "`{blank}` is accepted");
+        assert_eq!(
+            response.json_value()["scope"],
+            "read write follow push",
+            "`{blank}` grants the registration"
+        );
+    }
 }
 
 /// A granted app-only token authenticates `AppAuth` endpoints — `GET

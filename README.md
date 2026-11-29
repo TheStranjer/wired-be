@@ -633,8 +633,12 @@ validates the request (`response_type=code`, a registered `client_id` and
 `302 Location: {FRONTEND_BASE_URL}/oauth/authorize?<the same query>`, or the
 JSON 400 error with no redirect when validation fails. The server renders no
 login or consent HTML, and a form `POST` (`authorization[name]` and friends)
-is a 400. The frontend logs in with the password grant and then uses the JSON
-half of the path:
+is a 400. A request without `scope` (or with a blank one) asks for the app's
+registered scopes, as Pleroma does, on `/oauth/authorize` and on the password
+and `client_credentials` grants of `POST /oauth/token` (PleromaFE logs in
+without one); a `scope` that is present must fit inside the registration. App
+registration without `scopes` still registers `read`. The frontend logs in with
+the password grant and then uses the JSON half of the path:
 
 - `GET /oauth/authorize?response_type=code&client_id=…&redirect_uri=…&scope=…&state=…`
   with `Accept: application/json` answers

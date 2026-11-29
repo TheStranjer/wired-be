@@ -192,7 +192,11 @@ async fn browser_get_keeps_the_whole_query() {
     );
     let response = common::TestRequest::get(&path).send(&http).await;
 
-    assert_eq!(response.status, StatusCode::FOUND, "read fits anywhere");
+    assert_eq!(
+        response.status,
+        StatusCode::FOUND,
+        "the registration fits itself"
+    );
     let location = response.header("location").expect("a Location header");
     assert!(
         location.starts_with(&format!("{FRONTEND}/oauth/authorize?")),
@@ -302,8 +306,9 @@ async fn get_authorize_refuses_unregistered_redirect_uris() {
     }
 }
 
-/// A requested scope outside the registration — including the `read`
-/// default against a write-only app — is the 400 "Invalid scope".
+/// A requested scope outside the registration is the 400 "Invalid
+/// scope"; an absent one asks for the registration itself, so a
+/// `write`-only app's scopeless request passes.
 #[tokio::test]
 async fn get_authorize_refuses_scopes_outside_the_registration() {
     let db = common::test_db().await;
@@ -330,10 +335,9 @@ async fn get_authorize_refuses_scopes_outside_the_registration() {
             .await;
     assert_eq!(
         defaulted.status,
-        StatusCode::BAD_REQUEST,
-        "the default `read` does not fit a `write`-only app"
+        StatusCode::FOUND,
+        "the default is the registration, which fits itself"
     );
-    assert_eq!(defaulted.error_text(), "Invalid scope", "alike");
 }
 
 /// `response_type` must name the code flow: anything else, absent

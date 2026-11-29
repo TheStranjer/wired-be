@@ -82,17 +82,19 @@ fn redirect_uris_must_match_a_registered_entry_exactly() {
 }
 
 #[test]
-fn requested_scopes_default_to_read() {
-    for blank in [None, Some(""), Some("   ")] {
-        let scopes = requested_scopes(blank);
-        assert_eq!(
-            scopes.to_string(),
-            Scopes::default().to_string(),
-            "`{blank:?}` falls back to the default"
-        );
+fn requested_scopes_default_to_the_apps_registered_scopes() {
+    for registered in ["read write follow push admin", "read"] {
+        for blank in [None, Some(""), Some("   ")] {
+            let scopes = requested_scopes(blank, &app_row(registered));
+            assert_eq!(
+                scopes.to_string(),
+                registered,
+                "`{blank:?}` falls back to the registration"
+            );
+        }
     }
     assert_eq!(
-        requested_scopes(Some("read+write")).to_string(),
+        requested_scopes(Some("read+write"), &app_row("read write follow")).to_string(),
         "read write",
         "an encoded query separator parses"
     );
