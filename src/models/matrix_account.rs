@@ -1,0 +1,211 @@
+//! The `matrix_accounts` table: Matrix's own data about a local account.
+//!
+//! One row per account that has claimed a Matrix ID, under the
+//! `<protocol id>_...` naming rule: `users` holds what every protocol shares
+//! and each protocol keeps the rest in tables named after it. The row holds
+//! the ID's localpart (the part of `@localpart:server_name` before the
+//! colon; the server name is configuration, not data), its status, and when
+//! the account was deactivated and whether it was erased.
+//!
+//! [`get`] and [`get_by_localpart`] read; [`insert_new`] writes the row of a
+//! new claim with `ON CONFLICT DO NOTHING` and reports whether it wrote, so
+//! two racing claims of one localpart cannot both win. Deleting the user
+//! deletes the row (the foreign key cascades).
+
+use chrono::{DateTime, Utc};
+use sqlx::{Executor, Postgres};
+use uuid::Uuid;
+
+use crate::error::AppResult;
+
+/// [`get`]: one account's row, or none without a Matrix identity.
+const GET_SQL: &str = "SELECT user_id, localpart, status, deactivated_at, erased,
+     inserted_at, updated_at
+  FROM matrix_accounts WHERE user_id = $1";
+
+/// [`get_by_localpart`]: the row that holds a localpart, or none.
+const GET_BY_LOCALPART_SQL: &str = "SELECT user_id, localpart, status, deactivated_at, erased,
+     inserted_at, updated_at
+  FROM matrix_accounts WHERE localpart = $1";
+
+/// [`insert_new`]: inserts the row unless the account or the localpart already has one.
+const INSERT_NEW_SQL: &str = "INSERT INTO matrix_accounts (user_id, localpart, status)
+     VALUES ($1, $2, $3)
+ON CONFLICT DO NOTHING";
+
+/// Whether an account's Matrix identity is claimed (the `matrix_accounts.status` column).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+pub enum MatrixAccountStatus {
+    /// The account's Matrix identity is awaiting setup.
+    Pending,
+    /// The account's Matrix identity is claimed. The column default.
+    Active,
+}
+
+/// One row of `matrix_accounts`: an account's Matrix identity.
+#[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
+pub struct MatrixAccount {
+    /// The account this row belongs to: the primary key, and the `users` row
+    /// whose deletion removes this one.
+    pub user_id: Uuid,
+    /// The lowercase localpart of the account's Matrix user ID; unique.
+    pub localpart: String,
+    /// Whether the account's Matrix identity is claimed.
+    pub status: MatrixAccountStatus,
+    /// When the Matrix account was deactivated; `None` while it is not.
+    pub deactivated_at: Option<DateTime<Utc>>,
+    /// Whether the account's data was erased on deactivation.
+    pub erased: bool,
+    /// When the row was first written.
+    pub inserted_at: DateTime<Utc>,
+    /// When the row was last written.
+    pub updated_at: DateTime<Utc>,
+}
+
+/// The Matrix row of `user_id`, or `None` when the account has none.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn get<'e, E>(executor: E, user_id: Uuid) -> AppResult<Option<MatrixAccount>>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let row = sqlx::query_as::<_, MatrixAccount>(GET_SQL)
+        .bind(user_id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row)
+}
+
+/// The Matrix row that holds `localpart`, or `None` when it is free.
+///
+/// The match is exact: callers pass the lowercase localpart.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn get_by_localpart<'e, E>(
+    executor: E,
+    localpart: &str,
+) -> AppResult<Option<MatrixAccount>>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let row = sqlx::query_as::<_, MatrixAccount>(GET_BY_LOCALPART_SQL)
+        .bind(localpart)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row)
+}
+
+/// Writes an active row giving `user_id` the Matrix `localpart`, unless either is already taken.
+///
+/// Returns whether it wrote: `false` when the account already has a row or
+/// another account holds the localpart. The conflict is answered by the
+/// table's own constraints, so there is no check-then-write race.
+///
+/// # Errors
+///
+/// A `user_id` that names no `users` row fails the foreign key; any database
+/// failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn insert_new<'e, E>(executor: E, user_id: Uuid, localpart: &str) -> AppResult<bool>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let inserted = sqlx::query(INSERT_NEW_SQL)
+        .bind(user_id)
+        .bind(localpart)
+        .bind(MatrixAccountStatus::Active)
+        .execute(executor)
+        .await?
+        .rows_affected();
+    Ok(inserted == 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_fixtures::local_user;
+
+    /// A claim writes an active, live row that both lookups find.
+    #[tokio::test]
+    async fn insert_new_writes_an_active_row() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let user = local_user(db.pool(), "matrix_model_user").await;
+
+        let wrote = insert_new(db.pool(), user.id, "model-user").await;
+        let by_user = get(db.pool(), user.id).await;
+        let by_localpart = get_by_localpart(db.pool(), "model-user").await;
+
+        assert!(wrote.expect("insert"), "the row was written");
+        let row = by_user.expect("read").expect("the row exists");
+        assert_eq!(row.localpart, "model-user", "localpart");
+        assert_eq!(row.status, MatrixAccountStatus::Active, "status");
+        assert_eq!(row.deactivated_at, None, "not deactivated");
+        assert!(!row.erased, "not erased");
+        assert_eq!(by_localpart.expect("read"), Some(row), "same row");
+    }
+
+    /// A second claim by the account, or of the localpart, writes nothing.
+    #[tokio::test]
+    async fn insert_new_reports_a_conflict_without_writing() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let first = local_user(db.pool(), "matrix_model_first").await;
+        let second = local_user(db.pool(), "matrix_model_second").await;
+        let wrote = insert_new(db.pool(), first.id, "held").await;
+
+        let same_account = insert_new(db.pool(), first.id, "other").await;
+        let same_localpart = insert_new(db.pool(), second.id, "held").await;
+
+        assert!(wrote.expect("insert"), "the first claim wrote");
+        assert!(!same_account.expect("insert"), "the account has a row");
+        assert!(!same_localpart.expect("insert"), "the localpart is held");
+        let kept = get(db.pool(), first.id)
+            .await
+            .expect("read")
+            .expect("the row exists");
+        assert_eq!(kept.localpart, "held", "the first claim stands");
+        assert_eq!(get(db.pool(), second.id).await.expect("read"), None);
+    }
+
+    /// Lookups answer `None` for an account or localpart with no row.
+    #[tokio::test]
+    async fn lookups_miss_without_a_row() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let user = local_user(db.pool(), "matrix_model_none").await;
+
+        let by_user = get(db.pool(), user.id).await;
+        let by_localpart = get_by_localpart(db.pool(), "nobody").await;
+
+        assert_eq!(by_user.expect("read"), None, "no row for the account");
+        assert_eq!(
+            by_localpart.expect("read"),
+            None,
+            "no row for the localpart"
+        );
+    }
+
+    /// Deleting the user removes the row.
+    #[tokio::test]
+    async fn deleting_the_user_cascades() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let user = local_user(db.pool(), "matrix_model_cascade").await;
+        let wrote = insert_new(db.pool(), user.id, "cascade").await;
+        let deleted = sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(user.id)
+            .execute(db.pool())
+            .await
+            .expect("delete")
+            .rows_affected();
+
+        let after = get_by_localpart(db.pool(), "cascade").await;
+
+        assert!(wrote.expect("insert"), "the row was written");
+        assert_eq!(deleted, 1, "the user was deleted");
+        assert_eq!(after.expect("read"), None, "the row went with it");
+    }
+}

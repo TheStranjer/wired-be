@@ -575,3 +575,71 @@ async fn registration_without_the_field_is_unchanged() {
         }])
     );
 }
+
+/// The test configuration with `PROTOCOLS` set to `activitypub,matrix`.
+#[cfg(feature = "matrix")]
+fn config_with_matrix() -> Config {
+    Config::from_lookup(|key| match key {
+        DATABASE_URL_VAR => Some(TEST_DATABASE_URL.to_owned()),
+        BASE_URL_VAR => Some(TEST_BASE_URL.to_owned()),
+        PROTOCOLS_VAR => Some("activitypub,matrix".to_owned()),
+        REGISTRATIONS_OPEN_VAR => Some("true".to_owned()),
+        RATE_LIMITS_ENABLED_VAR => Some("false".to_owned()),
+        _ => None,
+    })
+    .expect("the fixed matrix test config is valid")
+}
+
+/// With `PROTOCOLS=activitypub,matrix`, registration claims a Matrix ID derived from the nickname.
+#[cfg(feature = "matrix")]
+#[tokio::test]
+async fn registration_claims_a_matrix_identifier() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let config = config_with_matrix();
+    let server_name = config.matrix.server_name.clone();
+    let app = common::test_app_with_config(pool.clone(), config);
+
+    let registered = register(&app, &pool, &registration("reg_matrix")).await;
+    let access_token = registered.json_value()["access_token"]
+        .as_str()
+        .expect("a ready account gets a token")
+        .to_owned();
+    let listed = protocols(&app, &access_token).await;
+
+    common::assert_answer(&registered, StatusCode::OK, "a Matrix registration");
+    assert_eq!(listed.json_value()[1]["protocol"], "matrix");
+    assert_eq!(listed.json_value()[1]["identifier"], "reg_matrix");
+    assert_eq!(listed.json_value()[1]["status"], "active");
+    assert_eq!(
+        listed.json_value()[1]["uri"],
+        format!("matrix:u/reg_matrix:{server_name}")
+    );
+}
+
+/// A requested Matrix localpart that another account holds fails the registration.
+#[cfg(feature = "matrix")]
+#[tokio::test]
+async fn registration_refuses_a_taken_matrix_identifier() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let app = common::test_app_with_config(pool.clone(), config_with_matrix());
+    let mut first = registration("reg_mx_first");
+    first["wired_identifiers"] = json!({"matrix": "shared-local"});
+    let mut second = registration("reg_mx_second");
+    second["wired_identifiers"] = json!({"matrix": "Shared-Local"});
+
+    let won = register(&app, &pool, &first).await;
+    let lost = register(&app, &pool, &second).await;
+
+    common::assert_answer(&won, StatusCode::OK, "the first claim");
+    common::assert_answer(
+        &lost,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "the same localpart",
+    );
+    assert_eq!(
+        lost.error_text(),
+        field_error("matrix_identifier", "has already been taken")
+    );
+}
