@@ -113,7 +113,7 @@ src/
     client/<area>.rs      # one router per client-API area
     federation.rs         # composes the federation routers
     federation/<area>.rs  # one router per federation area
-    keys_server.rs        # /_matrix/key: this server's signing keys
+    keys_server.rs        # /_matrix/key: own signing keys, notary over matrix_server_keys
     media/                # upload, download, thumbnails, remote media
     events/               # graph storage, builder, persist pipeline
     room_version.rs       # room versions 10-12, event and room IDs
