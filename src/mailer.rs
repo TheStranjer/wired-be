@@ -36,7 +36,10 @@ use std::{
 
 use lettre::{
     Address, AsyncTransport as _, Message, Tokio1Executor,
-    message::{Mailbox, MultiPart},
+    message::{
+        Mailbox, MultiPart,
+        header::{HeaderName, HeaderValue},
+    },
     transport::smtp::{AsyncSmtpTransport, authentication::Credentials},
 };
 use serde_json::Value;
@@ -45,6 +48,7 @@ use tracing::debug;
 use crate::{
     config::{Config, SmtpTls},
     error::{AppError, AppResult},
+    i18n::Locale,
     jobs::{AttemptInfo, HandlerFuture, JobError, QUEUE_MAILER},
     models::job::{NewJob, enqueue},
     state::AppState,
@@ -57,7 +61,8 @@ pub const KIND_SEND: &str = "mailer.send";
 /// job carries and what a [`MailTransport`] sends.
 ///
 /// The field names are the job's JSON argument vocabulary: an email
-/// serializes to `{"to", "subject", "text_body", "html_body"}`.
+/// serializes to `{"to", "subject", "text_body", "html_body", "locale"}`.
+/// Jobs queued before `locale` existed lack that key and read as English.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Email {
     /// Recipient address, the `To:` header.
@@ -70,10 +75,14 @@ pub struct Email {
     /// alternative, leaving the client's reader pick the text.
     #[serde(default)]
     html_body: Option<String>,
+    /// The language the letter is worded in, sent as `Content-Language:`;
+    /// stored as its code, English when absent.
+    #[serde(default)]
+    locale: Locale,
 }
 
 impl Email {
-    /// A text-only email to `to` with `subject` and `text_body`.
+    /// A text-only English email to `to` with `subject` and `text_body`.
     #[must_use]
     pub fn new(to: &str, subject: &str, text_body: &str) -> Self {
         Self {
@@ -81,7 +90,21 @@ impl Email {
             subject: subject.to_owned(),
             text_body: text_body.to_owned(),
             html_body: None,
+            locale: Locale::En,
         }
+    }
+
+    /// The same email marked as worded in `locale`.
+    #[must_use]
+    pub const fn with_locale(mut self, locale: Locale) -> Self {
+        self.locale = locale;
+        self
+    }
+
+    /// The language the letter is worded in.
+    #[must_use]
+    pub const fn locale(&self) -> Locale {
+        self.locale
     }
 
     /// The same email with `html_body` as its alternative HTML part.
@@ -438,8 +461,9 @@ fn checked_recipient(email: &Email) -> Result<Address, MailError> {
 }
 
 /// The lettre message for `email`, sent as `from`: both addresses are
-/// parsed (a bad one is [`MailError::Address`], permanent), and the body is
-/// plain text or a text/HTML alternative pair.
+/// parsed (a bad one is [`MailError::Address`], permanent), the body is
+/// plain text or a text/HTML alternative pair, and a `Content-Language:`
+/// header names the letter's [`Locale`].
 fn build_message(from: &str, email: &Email) -> Result<Message, MailError> {
     let sender = from
         .parse::<Mailbox>()
@@ -449,15 +473,22 @@ fn build_message(from: &str, email: &Email) -> Result<Message, MailError> {
         .from(sender)
         .to(Mailbox::from(recipient))
         .subject(email.subject.clone());
-    match &email.html_body {
+    let mut message = match &email.html_body {
         Some(html) => builder
             .multipart(MultiPart::alternative_plain_html(
                 email.text_body.clone(),
                 html.clone(),
             ))
-            .map_err(smtp_failure),
-        None => builder.body(email.text_body.clone()).map_err(smtp_failure),
-    }
+            .map_err(smtp_failure)?,
+        None => builder
+            .body(email.text_body.clone())
+            .map_err(smtp_failure)?,
+    };
+    message.headers_mut().insert_raw(HeaderValue::new(
+        HeaderName::new_from_ascii_str("Content-Language"),
+        email.locale.code().to_owned(),
+    ));
+    Ok(message)
 }
 
 /// Wraps a lettre failure (the builder's or the transport's) as the
@@ -551,6 +582,7 @@ mod tests {
             "subject": email.subject(),
             "text_body": email.text_body(),
             "html_body": email.html_body(),
+            "locale": email.locale().code(),
         })
     }
 
@@ -571,8 +603,9 @@ mod tests {
                 "subject": "s",
                 "text_body": "t",
                 "html_body": null,
+                "locale": "en",
             }),
-            "the stored shape always carries all four keys"
+            "the stored shape always carries all five keys"
         );
         let decoded: Email = serde_json::from_value(serde_json::json!({
             "to": "a@b.example",
@@ -581,6 +614,74 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(decoded, email, "html_body is optional when decoding");
+    }
+
+    #[test]
+    fn email_without_locale_reads_as_english() {
+        let decoded: Email = serde_json::from_value(serde_json::json!({
+            "to": "a@b.example",
+            "subject": "s",
+            "text_body": "t",
+            "html_body": null,
+        }))
+        .unwrap();
+        assert_eq!(decoded.locale(), Locale::En, "a job queued before locales");
+    }
+
+    #[test]
+    fn email_locale_round_trips_as_its_code() {
+        let decoded: Email = serde_json::from_value(serde_json::json!({
+            "to": "a@b.example",
+            "subject": "s",
+            "text_body": "t",
+            "html_body": null,
+            "locale": "ja",
+        }))
+        .unwrap();
+        assert_eq!(decoded.locale(), Locale::Ja, "the code names the locale");
+        assert_eq!(
+            serde_json::to_value(&decoded).unwrap()["locale"],
+            "ja",
+            "and is written back as the code"
+        );
+        let zh = Email::new("a@b.example", "s", "t").with_locale(Locale::ZhHans);
+        assert_eq!(
+            serde_json::to_value(&zh).unwrap()["locale"],
+            "zh-Hans",
+            "the hyphenated code survives"
+        );
+    }
+
+    #[test]
+    fn email_with_an_unknown_locale_code_reads_as_english() {
+        let decoded: Email = serde_json::from_value(serde_json::json!({
+            "to": "a@b.example",
+            "subject": "s",
+            "text_body": "t",
+            "locale": "tlh",
+        }))
+        .unwrap();
+        assert_eq!(decoded.locale(), Locale::En, "unknown codes are English");
+    }
+
+    #[test]
+    fn built_message_carries_content_language() {
+        for (locale, code) in [(Locale::De, "de"), (Locale::ZhHans, "zh-Hans")] {
+            let email = sample_email().with_locale(locale);
+            let message = build_message("Wired <wired@test.example>", &email).unwrap();
+            assert_eq!(
+                message.headers().get_raw("Content-Language"),
+                Some(code),
+                "the {code} letter names its language"
+            );
+        }
+        let plain = Email::new("someone@example.org", "s", "t");
+        let message = build_message("wired@test.example", &plain).unwrap();
+        assert_eq!(
+            message.headers().get_raw("Content-Language"),
+            Some("en"),
+            "a text-only English letter says so too"
+        );
     }
 
     #[tokio::test]

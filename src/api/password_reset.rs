@@ -147,7 +147,7 @@ async fn enqueue_reset_mail(state: &AppState, target: &User) -> AppResult<()> {
     debug!(account = %target.nickname, "password reset: token issued and letter queued");
     mailer::deliver_later(
         state,
-        templates::password_reset(&state.config, address, &link),
+        templates::password_reset(&state.config, target.preferred_locale(), address, &link),
     )
     .await
 }

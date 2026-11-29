@@ -58,6 +58,7 @@ use crate::{
     entities::admin::{AdminInvite, InviteList},
     error::{AppError, AppResult},
     extract::{ApiBody, flex},
+    i18n::Locale,
     mailer::{self, templates},
     models::{
         invite_token::{self, InviteParams},
@@ -250,7 +251,7 @@ async fn email_invite(
     let invite = invite_token::create(&state.db, &InviteParams::one_time()).await?;
     let logged = moderation_log::invite_create(&state.db, &admin.0, invite.id).await?;
     let link = registration_link(&state.config, &invite.token);
-    let letter = templates::user_invitation(&state.config, to, &link);
+    let letter = templates::user_invitation(&state.config, Locale::En, to, &link);
     mailer::deliver_later(&state, letter).await?;
     debug!(
         id = %logged.id,

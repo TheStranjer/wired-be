@@ -11,6 +11,7 @@ mod catalog;
 mod message;
 #[cfg(test)]
 mod testing;
+mod wire;
 
 use std::sync::LazyLock;
 
