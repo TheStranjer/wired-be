@@ -657,6 +657,10 @@ mod thread_mutes;
 /// restriction gate.
 mod timelines;
 
+/// `PATCH` on a route that only defines `PUT` (WBE-922): the
+/// method-not-allowed fallback serves it with the `PUT` handler.
+mod patch_as_put;
+
 /// Trailing slashes on API paths (WBE-921): the fallback re-dispatches an
 /// unmatched `…/` request as the slash-free path.
 mod trailing_slash;
