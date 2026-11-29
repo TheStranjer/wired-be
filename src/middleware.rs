@@ -2,19 +2,25 @@
 //!
 //! [`apply`] wraps a router, outermost first, in: request-id assignment
 //! (`x-request-id`, kept from the client or generated as a UUID), `tracing`
-//! logging of each request/response, CORS following Pleroma's `cors_plug`,
+//! logging of each request/response, CORS following Pleroma's `cors_plug`
+//! (not applied under `/_matrix`, whose routers carry the Matrix spec's own
+//! CORS headers, see `crate::matrix::cors`),
 //! a 30 s request timeout answered with 408, and a 16 MiB request body limit
 //! answered with 413. Logging never emits the `Authorization` header, the
 //! value of a secret query parameter (`access_token`, `mfa_token`, `code`,
 //! `state`, `token`), or the secret segment of a password-reset,
 //! or email-confirmation path.
 
-use std::{borrow::Cow, time::Duration};
+use std::{borrow::Cow, sync::LazyLock, time::Duration};
 
 use axum::{
     Router,
+    body::Body,
     http::{HeaderName, Method, Request, StatusCode, Uri, header},
+    middleware::{Next, from_fn},
+    response::Response,
 };
+use tower::{Layer as _, ServiceExt as _};
 use tower_http::{
     cors::{Any, CorsLayer},
     limit::RequestBodyLimitLayer,
@@ -34,6 +40,9 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long clients may cache a CORS preflight answer, the 86400 seconds of
 /// Pleroma's `cors_plug`.
 pub const CORS_MAX_AGE: Duration = Duration::from_hours(24);
+
+/// The path prefix of the Matrix routes, which have their own CORS policy.
+const MATRIX_PREFIX: &str = "/_matrix";
 
 /// Query parameters whose value must never reach the log: the bearer token
 /// the streaming API accepts, the MFA challenge token, and the OAuth callback
@@ -60,7 +69,7 @@ pub fn apply(router: Router) -> Router {
             StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,
         ))
-        .layer(cors_layer())
+        .layer(from_fn(cors_except_matrix))
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(
             // The default message level is DEBUG, below the server's default
@@ -100,6 +109,31 @@ fn cors_layer() -> CorsLayer {
             HeaderName::from_static("x-ratelimit-reset"),
         ])
         .max_age(CORS_MAX_AGE)
+}
+
+/// The application's CORS policy, built once for [`cors_except_matrix`].
+static APP_CORS: LazyLock<CorsLayer> = LazyLock::new(cors_layer);
+
+/// Whether `path` is under `/_matrix`, whose routes carry their own CORS policy.
+fn is_matrix_path(path: &str) -> bool {
+    path.strip_prefix(MATRIX_PREFIX)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Applies the application's CORS policy to everything except `/_matrix`.
+///
+/// The Matrix routers answer with the spec's own CORS headers
+/// (`crate::matrix::cors`); this layer would answer their preflights first,
+/// with the wrong ones, so it lets `/_matrix` requests through untouched.
+async fn cors_except_matrix(request: Request<Body>, next: Next) -> Response {
+    if is_matrix_path(request.uri().path()) {
+        return next.run(request).await;
+    }
+    APP_CORS
+        .layer(next)
+        .oneshot(request)
+        .await
+        .unwrap_or_else(|never| match never {})
 }
 
 /// The span every `tracing` log line of a request is recorded in: method plus
@@ -174,7 +208,6 @@ mod tests {
         http::header::CONTENT_TYPE,
         routing::{get, post},
     };
-    use tower::ServiceExt as _;
     use uuid::Uuid;
 
     use super::*;
@@ -300,6 +333,49 @@ mod tests {
             headers["access-control-expose-headers"],
             "link,x-ratelimit-limit,x-ratelimit-remaining,x-ratelimit-reset",
             "pagination and rate limit headers are readable"
+        );
+    }
+
+    #[test]
+    fn matrix_paths_are_recognised_by_whole_segment() {
+        assert!(is_matrix_path("/_matrix"), "the prefix itself");
+        assert!(is_matrix_path("/_matrix/client/v3/sync"), "below it");
+        assert!(!is_matrix_path("/_matrixish"), "a longer first segment");
+        assert!(!is_matrix_path("/api/v1/_matrix"), "not at the root");
+        assert!(!is_matrix_path("/health"), "an unrelated path");
+    }
+
+    #[tokio::test]
+    async fn matrix_paths_skip_the_application_cors_policy() {
+        let app = apply(Router::new().route("/_matrix/x", get(health_stub)));
+        let preflight = app
+            .clone()
+            .oneshot(
+                Request::options("/_matrix/x")
+                    .header("origin", "https://client.example")
+                    .header("access-control-request-method", "GET")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            preflight
+                .headers()
+                .get("access-control-allow-methods")
+                .is_none(),
+            "the application layer does not answer a Matrix preflight"
+        );
+        let simple = app
+            .oneshot(Request::get("/_matrix/x").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert!(
+            simple
+                .headers()
+                .get("access-control-allow-origin")
+                .is_none(),
+            "nor decorate a Matrix response"
         );
     }
 
