@@ -727,6 +727,10 @@ Routes Pleroma has and Wired deliberately does not:
 | `GET /mailer/unsubscribe/:token` | Pleroma's `SubscriptionController`: an HTML page that clears a user's `email_notifications` flag from an HMAC-signed link. Wired's mailer puts no unsubscribe link in any letter, so nothing mints the tokens, and a state-changing GET on non-expiring tokens is a liability. Wired is API-only: the path falls through to the JSON 404 (`x-wired-fallback: 1`), and a client toggles the flag through the account settings API (`email_notifications`). |
 | The Shout channels socket (`GET /socket`) | Pleroma's browser-notification WebSocket. Wired delivers the same events on `/api/v1/streaming` and over Web Push. |
 
+## Translations
+
+`.github/workflows/prism.yml` machine-translates `src/i18n/locales/en.json` into Spanish, Russian, Japanese, Simplified Chinese and German with [Prism](https://github.com/TheStranjer/prism) after each change lands on master. It needs four repository secrets: `AUTHOR_NAME` and `AUTHOR_EMAIL` (the identity on Prism's commits), `OPENAI_TRANSLATE_KEY` (or `OPENAI_API_KEY`), and `PAT`, a token with Contents read/write on this repository. See "Translated text" in `AGENTS.md` for the editing rules.
+
 ## Development
 
 ```sh

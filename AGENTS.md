@@ -188,6 +188,14 @@ Older Axum examples, and much model training data, use v0.6/0.7 syntax. Check `C
 
 - The backend renders no HTML and serves no frontend. Browser-facing flows redirect to `FRONTEND_BASE_URL`; do not add `text/html` responses. `tests/api/route_inventory.rs` fails when a route without path parameters answers an `Accept: text/html` request with `text/html`.
 
+### Translated text
+
+- English in `src/i18n/locales/en.json` is the source and the fallback. It is the only catalog file anyone edits.
+- Never hand-edit `es.json`, `ru.json`, `ja.json`, `zh-Hans.json` or `de.json`: `.github/workflows/prism.yml` owns them and rewrites them after each change to `en.json` lands on master. A hand-made translation goes in `.prism/exceptions.json`.
+- Target files lag the source until Prism runs. No test may require a target file to have every key the source has, because a source change must never turn CI red.
+- Catalog shape: nested objects, no root locale key, `lower_snake` keys, alphabetical within each object, one top-level namespace per area (for example `mail`, `push`).
+- Messages are whole sentences with named placeholders written `{lower_snake}`. Never build a sentence by joining several translated fragments, because word order differs between languages. There is no plural or select syntax.
+
 ### Errors, docs, misc
 
 - Return `Result`; don't panic in non-test code. Prefer `?` to `match`ing on errors only to re-wrap them.
