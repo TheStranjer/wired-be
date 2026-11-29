@@ -444,3 +444,112 @@ async fn nodeinfo_lists_the_matrix_feature_when_enabled() {
         "matrix is not listed: {unlisted}"
     );
 }
+
+/// The config with `PROTOCOLS` set to `protocols` and Matrix registration set to `registration`.
+fn config_with_registration(
+    protocols: &str,
+    registration: wired_be::config::MatrixRegistration,
+) -> Config {
+    let mut config = config_with_protocols(protocols);
+    config.matrix.registration = registration;
+    config
+}
+
+/// `GET /_matrix/client/v1/auth_metadata` serves every field, needs no auth and carries CORS.
+#[tokio::test]
+async fn auth_metadata_serves_every_field() {
+    let db = common::test_db().await;
+    let mut config = config_with_registration(
+        "activitypub,matrix",
+        wired_be::config::MatrixRegistration::Closed,
+    );
+    "https://app.test.example".clone_into(&mut config.frontend_base_url);
+    let app = common::test_app_with_config(db.pool().clone(), config);
+
+    let response = common::TestRequest::get("/_matrix/client/v1/auth_metadata")
+        .send(&app)
+        .await;
+
+    assert_eq!(response.status, StatusCode::OK, "no authentication needed");
+    let base = TEST_BASE_URL.trim_end_matches('/');
+    assert_eq!(
+        response.json_value(),
+        serde_json::json!({
+            "issuer": format!("{base}/"),
+            "authorization_endpoint": format!("{base}/oauth/authorize"),
+            "token_endpoint": format!("{base}/oauth/token"),
+            "revocation_endpoint": format!("{base}/oauth/revoke"),
+            "registration_endpoint": format!("{base}/oauth/register"),
+            "response_types_supported": ["code"],
+            "response_modes_supported": ["query", "fragment"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "account_management_uri": "https://app.test.example/matrix/account",
+            "account_management_actions_supported": [
+                "org.matrix.profile",
+                "org.matrix.sessions_list",
+                "org.matrix.session_view",
+                "org.matrix.session_end",
+                "org.matrix.cross_signing_reset",
+            ],
+        }),
+        "the metadata document, without a prompt while registration is closed"
+    );
+    assert_eq!(
+        response.header("access-control-allow-origin"),
+        Some("*"),
+        "Matrix CORS"
+    );
+}
+
+/// `prompt_values_supported` is `["create"]` only while Matrix registration is open.
+#[tokio::test]
+async fn auth_metadata_prompt_follows_registration() {
+    use wired_be::config::MatrixRegistration;
+
+    let db = common::test_db().await;
+    for (registration, expected) in [
+        (
+            MatrixRegistration::Open,
+            Some(serde_json::json!(["create"])),
+        ),
+        (MatrixRegistration::Token, None),
+        (MatrixRegistration::Closed, None),
+    ] {
+        let app = common::test_app_with_config(
+            db.pool().clone(),
+            config_with_registration("activitypub,matrix", registration),
+        );
+        let response = common::TestRequest::get("/_matrix/client/v1/auth_metadata")
+            .send(&app)
+            .await;
+        assert_eq!(
+            response.status,
+            StatusCode::OK,
+            "served for {registration:?}"
+        );
+        assert_eq!(
+            response.json_value().get("prompt_values_supported"),
+            expected.as_ref(),
+            "prompt for {registration:?}"
+        );
+    }
+}
+
+/// Without `matrix` the metadata route does not exist: the app fallback answers.
+#[tokio::test]
+async fn auth_metadata_is_absent_without_matrix() {
+    let db = common::test_db().await;
+    let app = common::test_app_with_config(db.pool().clone(), config_with_protocols("activitypub"));
+
+    let response = common::TestRequest::get("/_matrix/client/v1/auth_metadata")
+        .send(&app)
+        .await;
+
+    assert_eq!(response.status, StatusCode::NOT_FOUND, "no such route");
+    assert_eq!(
+        response.header("x-wired-fallback"),
+        Some("1"),
+        "the app fallback answers"
+    );
+}
