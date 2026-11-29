@@ -78,7 +78,10 @@ pub fn outbox_backfill_key(user_id: Uuid) -> String {
 /// Any database failure of the claim arrives as
 /// [`AppError::Database`](crate::error::AppError).
 pub async fn queue_outbox_backfill(state: &AppState, user: &User) -> AppResult<()> {
-    if !state.config.remote_outbox_backfill.get() || user.local.get() || !user.is_active.get() {
+    if !state.config.remote_content.remote_outbox_backfill.get()
+        || user.local.get()
+        || !user.is_active.get()
+    {
         return Ok(());
     }
     let claimed = activitypub_actor::claim_outbox_backfill(

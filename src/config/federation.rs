@@ -14,7 +14,7 @@ use super::{
         DEFAULT_TRUSTED_PROXY_HOPS, DEFAULT_UNREACHABLE_GRACE_SECS,
     },
     error::ConfigError,
-    federation_types::{MrfSettings, RateLimitConfig, Toggle},
+    federation_types::{MrfSettings, RateLimitConfig, RemoteContentPolicy, Toggle},
     parse::{boolean, comma_list, number},
     vars::{
         ACCEPT_UNSOLICITED_PUBLIC_VAR, FEDERATION_ENABLED_VAR, MRF_POLICIES_VAR,
@@ -41,10 +41,27 @@ where
     Ok(boolean(lookup, FEDERATION_ENABLED_VAR, DEFAULT_FEDERATION_ENABLED)?.into())
 }
 
+/// Reads the [`RemoteContentPolicy`]: `ACCEPT_UNSOLICITED_PUBLIC` and
+/// `REMOTE_OUTBOX_BACKFILL`.
+///
+/// # Errors
+///
+/// Returns [`ConfigError::InvalidBoolean`] when either variable holds a
+/// value that is neither spelling.
+pub(crate) fn remote_content_policy<F>(lookup: &F) -> Result<RemoteContentPolicy, ConfigError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    Ok(RemoteContentPolicy {
+        accept_unsolicited_public: accept_unsolicited_public(lookup)?,
+        remote_outbox_backfill: remote_outbox_backfill(lookup)?,
+    })
+}
+
 /// Reads `ACCEPT_UNSOLICITED_PUBLIC`, [`DEFAULT_ACCEPT_UNSOLICITED_PUBLIC`]
 /// when unset: the ingest gate on public and unlisted posts from authors
 /// nobody follows (see [`crate::services::ingest`]).
-pub(crate) fn accept_unsolicited_public<F>(lookup: &F) -> Result<Toggle, ConfigError>
+fn accept_unsolicited_public<F>(lookup: &F) -> Result<Toggle, ConfigError>
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -59,7 +76,7 @@ where
 /// Reads `REMOTE_OUTBOX_BACKFILL`, [`DEFAULT_REMOTE_OUTBOX_BACKFILL`] when
 /// unset: whether viewing a remote profile queues a fetch of its outbox (see
 /// [`crate::federation::fetch_object`]).
-pub(crate) fn remote_outbox_backfill<F>(lookup: &F) -> Result<Toggle, ConfigError>
+fn remote_outbox_backfill<F>(lookup: &F) -> Result<Toggle, ConfigError>
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -340,7 +357,7 @@ mod tests {
         ] {
             let config = config_with(&[(ACCEPT_UNSOLICITED_PUBLIC_VAR, value)]);
             assert_eq!(
-                config.accept_unsolicited_public.get(),
+                config.remote_content.accept_unsolicited_public.get(),
                 want,
                 "ACCEPT_UNSOLICITED_PUBLIC={value:?} means {want} (unset accepts)"
             );
@@ -379,13 +396,13 @@ mod tests {
         ] {
             let config = config_with(&[(REMOTE_OUTBOX_BACKFILL_VAR, value)]);
             assert_eq!(
-                config.remote_outbox_backfill.get(),
+                config.remote_content.remote_outbox_backfill.get(),
                 want,
                 "REMOTE_OUTBOX_BACKFILL={value:?} means {want}"
             );
         }
         assert!(
-            config_with(&[]).remote_outbox_backfill.get(),
+            config_with(&[]).remote_content.remote_outbox_backfill.get(),
             "unset backfills"
         );
     }

@@ -10,7 +10,8 @@
 //! [`frontend`], [`integrations`]); the readers take it group by group
 //! ([`instance`], [`local_domain`], [`fetch`], [`federation`], [`jobs`], [`mail`], [`auth`],
 //! [`registration`], [`limits`], [`wording`], [`uploads`], [`urls`],
-//! [`exposure`], [`media`], [`protocols`], [`token_ttl`]) on the shared primitives of [`parse`],
+//! [`exposure`], [`media`], [`protocols`], [`matrix`], [`token_ttl`]) on the shared primitives of
+//! [`parse`],
 //! reported as [`ConfigError`] from [`error`] and rendered redacted by
 //! [`debug`]. Everything the rest of the crate imports is re-exported
 //! here, so the `crate::config::…` paths outside this module keep
@@ -25,11 +26,12 @@ use crate::jobs::DEFAULT_JOB_QUEUES;
 use self::{
     exposure::{Groups, groups, translation_settings, vapid_settings},
     federation::{
-        accept_unsolicited_public, federation_enabled, mrf_settings, rate_limit_settings,
-        remote_outbox_backfill, unreachable_grace_secs,
+        federation_enabled, mrf_settings, rate_limit_settings, remote_content_policy,
+        unreachable_grace_secs,
     },
     jobs::streaming_heartbeat,
     mail::domain_of,
+    matrix::matrix_config,
     media::{
         favicon_path, ffmpeg_path, media_proxy_settings, rich_media_ignore_hosts, rich_media_remote,
     },
@@ -55,6 +57,7 @@ pub mod jobs;
 pub mod limits;
 pub mod local_domain;
 pub mod mail;
+pub mod matrix;
 pub mod media;
 pub mod model;
 pub mod parse;
@@ -75,6 +78,7 @@ pub use self::{
     federation_types::*,
     frontend::*,
     integrations::*,
+    matrix::{MatrixConfig, MatrixRegistration, MatrixSigningKey},
     model::*,
     protocols::EnabledProtocols,
     token_ttl::{TokenTier, TokenTtls, ttl_secs_valid},
@@ -114,6 +118,7 @@ impl Config {
         (ends, profile, limits, text, auth, exposure, mail, rest): Groups,
     ) -> Result<Self, ConfigError> {
         Ok(Self {
+            matrix: matrix_config(lookup, &ends.local_domain, &exposure)?,
             database_url: ends.database_url,
             bind_addr: ends.bind_addr,
             frontend_base_url: frontend_base_url(lookup, &ends.base_url),
@@ -186,8 +191,7 @@ impl Config {
             translation: translation_settings(lookup)?,
             fetch: rest.fetch,
             federation_enabled: federation_enabled(lookup)?,
-            accept_unsolicited_public: accept_unsolicited_public(lookup)?,
-            remote_outbox_backfill: remote_outbox_backfill(lookup)?,
+            remote_content: remote_content_policy(lookup)?,
             unreachable_grace_secs: unreachable_grace_secs(lookup)?,
             mrf: mrf_settings(lookup)?,
             rate_limit: rate_limit_settings(lookup)?,
@@ -382,12 +386,12 @@ impl Config {
             translation: TranslationConfig::default(),
             fetch: test_fetch(),
             federation_enabled: Toggle::new(DEFAULT_FEDERATION_ENABLED),
-            accept_unsolicited_public: Toggle::new(DEFAULT_ACCEPT_UNSOLICITED_PUBLIC),
-            remote_outbox_backfill: Toggle::new(DEFAULT_REMOTE_OUTBOX_BACKFILL),
+            remote_content: RemoteContentPolicy::default(),
             unreachable_grace_secs: DEFAULT_UNREACHABLE_GRACE_SECS,
             mrf: MrfSettings::test_defaults(),
             rate_limit: test_rate_limit(),
             protocols: EnabledProtocols::activitypub_only(),
+            matrix: MatrixConfig::defaults(domain_of(TEST_BASE_URL), MatrixRegistration::Open),
         }
     }
 }

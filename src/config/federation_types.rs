@@ -11,8 +11,9 @@ use super::Config;
 use crate::rate_limit::RateLimit;
 
 use super::defaults::{
-    DEFAULT_AUTHORIZED_FETCH, DEFAULT_HTTP_ALLOW_PRIVATE_HOSTS, DEFAULT_MAX_FETCHES_PER_ACTIVITY,
-    DEFAULT_SIGN_FETCHES, DEFAULT_THREAD_FETCH_DEPTH,
+    DEFAULT_ACCEPT_UNSOLICITED_PUBLIC, DEFAULT_AUTHORIZED_FETCH, DEFAULT_HTTP_ALLOW_PRIVATE_HOSTS,
+    DEFAULT_MAX_FETCHES_PER_ACTIVITY, DEFAULT_REMOTE_OUTBOX_BACKFILL, DEFAULT_SIGN_FETCHES,
+    DEFAULT_THREAD_FETCH_DEPTH,
 };
 
 #[cfg(any(test, feature = "integration-tests"))]
@@ -50,6 +51,40 @@ impl Toggle {
 impl From<bool> for Toggle {
     fn from(value: bool) -> Self {
         Self(value)
+    }
+}
+
+/// What this instance does with remote content nobody here asked for.
+///
+/// The two toggles ride together because [`Config`]'s assembler has a line
+/// budget (AGENTS.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RemoteContentPolicy {
+    /// Whether uninvited public remote posts are stored, from
+    /// `ACCEPT_UNSOLICITED_PUBLIC`.
+    ///
+    /// While off, [`crate::services::ingest`] drops a `public` or
+    /// `unlisted` status from an author no local account follows, unless a
+    /// local user is mentioned in it or it replies to a local status
+    /// (`private`, `direct` and the author's followers-addressed posts are
+    /// never gated — they were aimed at somebody here).
+    pub accept_unsolicited_public: Toggle,
+    /// Whether viewing a remote account's posting history queues a fetch of
+    /// the first page of its outbox, from `REMOTE_OUTBOX_BACKFILL`.
+    ///
+    /// While off, the `ActivityPub` adapter's
+    /// [`on_remote_history_requested`](crate::protocols::adapter::ProtocolAdapter::on_remote_history_requested)
+    /// queues nothing (see [`crate::federation::fetch_object`]).
+    pub remote_outbox_backfill: Toggle,
+}
+
+/// Both toggles at their defaults, what an unset environment gives.
+impl Default for RemoteContentPolicy {
+    fn default() -> Self {
+        Self {
+            accept_unsolicited_public: Toggle::new(DEFAULT_ACCEPT_UNSOLICITED_PUBLIC),
+            remote_outbox_backfill: Toggle::new(DEFAULT_REMOTE_OUTBOX_BACKFILL),
+        }
     }
 }
 

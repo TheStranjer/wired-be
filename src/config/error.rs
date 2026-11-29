@@ -66,6 +66,14 @@ pub enum ConfigError {
     /// `PROTOCOLS` names a [`ProtocolId`] whose Cargo feature this binary was
     /// built without.
     ProtocolNotCompiled(ProtocolId),
+    /// A `MATRIX_*` setting holds a value it cannot use; `var` names the
+    /// variable and `reason` says what is wrong, never quoting a secret.
+    InvalidMatrixSetting {
+        /// The variable that holds the bad value.
+        var: &'static str,
+        /// What is wrong with it.
+        reason: String,
+    },
 }
 
 impl fmt::Display for ConfigError {
@@ -136,6 +144,7 @@ impl fmt::Display for ConfigError {
                      without the \"{id}\" feature"
                 )
             }
+            Self::InvalidMatrixSetting { var, reason } => write!(f, "invalid {var}: {reason}"),
         }
     }
 }
@@ -159,7 +168,8 @@ impl Error for ConfigError {
             | Self::VapidPublicWithoutPrivate(_)
             | Self::EmptyProtocols
             | Self::UnknownProtocol(_)
-            | Self::ProtocolNotCompiled(_) => None,
+            | Self::ProtocolNotCompiled(_)
+            | Self::InvalidMatrixSetting { .. } => None,
         }
     }
 }

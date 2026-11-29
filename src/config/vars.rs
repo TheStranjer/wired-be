@@ -337,3 +337,32 @@ pub const TRUST_PROXY_HEADERS_VAR: &str = "TRUST_PROXY_HEADERS";
 /// this server, i.e. how many `X-Forwarded-For` entries from the right
 /// were appended by trusted hops.
 pub const TRUSTED_PROXY_HOPS_VAR: &str = "TRUSTED_PROXY_HOPS";
+/// Environment variable holding the Matrix server name that ends every user
+/// and room ID (`host[:port]`); read only when `matrix` is in `PROTOCOLS`.
+pub const MATRIX_SERVER_NAME_VAR: &str = "MATRIX_SERVER_NAME";
+/// Environment variable holding the Matrix federation signing key, in
+/// Synapse's `signing.key` format: `ed25519 <key_id> <base64 seed>`.
+pub const MATRIX_SIGNING_KEY_VAR: &str = "MATRIX_SIGNING_KEY";
+/// Environment variable holding the Matrix `/register` policy: `open`,
+/// `token` or `closed`.
+pub const MATRIX_REGISTRATION_VAR: &str = "MATRIX_REGISTRATION";
+/// Environment variable holding the shared secret that enables Matrix
+/// shared-secret admin registration.
+pub const MATRIX_REGISTRATION_SHARED_SECRET_VAR: &str = "MATRIX_REGISTRATION_SHARED_SECRET";
+/// Environment variable holding whether Matrix presence is on.
+pub const MATRIX_PRESENCE_VAR: &str = "MATRIX_PRESENCE";
+/// Environment variable holding whether Matrix federates: `false` sends
+/// nothing out and answers inbound federation with 403.
+pub const MATRIX_FEDERATION_VAR: &str = "MATRIX_FEDERATION";
+/// Environment variable holding the member count above which remote joins
+/// to a room are refused.
+pub const MATRIX_MAX_JOIN_MEMBERS_VAR: &str = "MATRIX_MAX_JOIN_MEMBERS";
+/// Environment variable holding the comma-separated notary servers Matrix
+/// key lookups go through.
+pub const MATRIX_TRUSTED_KEY_SERVERS_VAR: &str = "MATRIX_TRUSTED_KEY_SERVERS";
+/// Environment variable holding how many outbound Matrix federation
+/// transactions run at once.
+pub const MATRIX_FEDERATION_CONCURRENCY_VAR: &str = "MATRIX_FEDERATION_CONCURRENCY";
+/// Environment variable holding how many Matrix state-resolution or
+/// backfill jobs run at once.
+pub const MATRIX_STATE_RES_CONCURRENCY_VAR: &str = "MATRIX_STATE_RES_CONCURRENCY";

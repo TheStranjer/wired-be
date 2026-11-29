@@ -412,6 +412,19 @@ pub const DEFAULT_FEDERATION_ENABLED: bool = true;
 /// Protocol list used when `PROTOCOLS` is unset: `ActivityPub` alone, which
 /// is what the instance ran before it could choose.
 pub const DEFAULT_PROTOCOLS: &str = "activitypub";
+/// Matrix presence state used when `MATRIX_PRESENCE` is unset: on.
+pub const DEFAULT_MATRIX_PRESENCE: bool = true;
+/// Matrix federation state used when `MATRIX_FEDERATION` is unset: on.
+pub const DEFAULT_MATRIX_FEDERATION: bool = true;
+/// Member count above which a remote join is refused when
+/// `MATRIX_MAX_JOIN_MEMBERS` is unset.
+pub const DEFAULT_MATRIX_MAX_JOIN_MEMBERS: usize = 20_000;
+/// Concurrent outbound Matrix transactions when
+/// `MATRIX_FEDERATION_CONCURRENCY` is unset.
+pub const DEFAULT_MATRIX_FEDERATION_CONCURRENCY: usize = 8;
+/// Concurrent Matrix state-resolution or backfill jobs when
+/// `MATRIX_STATE_RES_CONCURRENCY` is unset.
+pub const DEFAULT_MATRIX_STATE_RES_CONCURRENCY: usize = 2;
 /// Unsolicited-public state used when `ACCEPT_UNSOLICITED_PUBLIC` is unset:
 /// public and unlisted remote statuses are stored even from authors nobody
 /// follows.
