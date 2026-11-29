@@ -189,6 +189,16 @@ const ACCOUNT_DATA_SOURCE: Source = Source {
     max_sql: "SELECT COALESCE(MAX(stream_id), 0)::bigint FROM matrix_account_data",
 };
 
+/// The to-device stream: the last `matrix_device_inbox.stream_id` handed out.
+///
+/// It reads the table's sequence, not `MAX(stream_id)`, so the position never
+/// goes back when `/sync` deletes delivered messages.
+const TO_DEVICE_SOURCE: Source = Source {
+    table: "matrix_device_inbox",
+    max_sql: "SELECT CASE WHEN is_called THEN last_value ELSE 0 END::bigint
+        FROM matrix_device_inbox_stream_id_seq",
+};
+
 /// The highest position in `source`.
 ///
 /// It is 0 without a source, or before the source's table exists.
@@ -271,9 +281,9 @@ impl StreamPositions {
         max_position(conn, None).await
     }
 
-    /// To-device messages: no source yet, so 0.
+    /// The last `matrix_device_inbox.stream_id` handed out; 0 before any.
     async fn to_device(conn: &mut PgConnection) -> Result<u64, sqlx::Error> {
-        max_position(conn, None).await
+        max_position(conn, Some(TO_DEVICE_SOURCE)).await
     }
 
     /// Device lists: no source yet, so 0.
@@ -489,6 +499,44 @@ mod tests {
         let db = crate::test_db::test_db().await.expect("test database slot");
         let token = StreamPositions::current(db.pool()).await.unwrap();
         assert_eq!(token, StreamToken::default(), "every stream at 0");
+    }
+
+    #[tokio::test]
+    async fn to_device_follows_the_inbox_sequence_and_survives_deletes() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        let user = crate::test_fixtures::local_user(pool, "token_to_device").await;
+        let device = crate::models::matrix_device::upsert(pool, user.id, "DEV", None)
+            .await
+            .unwrap();
+        let before = StreamPositions::current(pool).await.unwrap();
+        assert_eq!(before.to_device, 0, "no message yet");
+
+        let inserted = sqlx::query(
+            "INSERT INTO matrix_device_inbox (user_id, device_id, message_json)
+             VALUES ($1, $2, '{}'), ($1, $2, '{}')",
+        )
+        .bind(device.user_id)
+        .bind(&device.device_id)
+        .execute(pool)
+        .await
+        .unwrap()
+        .rows_affected();
+        assert_eq!(inserted, 2, "two messages stored");
+        let after = StreamPositions::current(pool).await.unwrap();
+        assert_eq!(after.to_device, 2, "the last stream id");
+
+        let deleted = sqlx::query("DELETE FROM matrix_device_inbox")
+            .execute(pool)
+            .await
+            .unwrap()
+            .rows_affected();
+        assert_eq!(deleted, 2, "both rows deleted");
+        let kept = StreamPositions::current(pool).await.unwrap();
+        assert_eq!(
+            kept.to_device, 2,
+            "deleting does not move the position back"
+        );
     }
 
     #[tokio::test]
