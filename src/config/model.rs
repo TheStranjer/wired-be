@@ -12,9 +12,10 @@ use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 use crate::extract::multipart::UploadLimits;
 
 use super::{
-    federation_types::{FetchSettings, MrfSettings, RateLimitConfig, Toggle},
+    federation_types::{FetchSettings, MrfSettings, RateLimitConfig, RemoteContentPolicy, Toggle},
     frontend::StaticSettings,
     integrations::{MediaProxyConfig, OauthProvider, SmtpTls, TranslationConfig, VapidConfig},
+    matrix::MatrixConfig,
     protocols::EnabledProtocols,
 };
 
@@ -331,22 +332,10 @@ pub struct Config {
     /// and [`enqueue_delivery`](crate::federation::delivery::enqueue_delivery)
     /// queues nothing (see [`crate::federation::delivery`]).
     pub federation_enabled: Toggle,
-    /// Whether uninvited public remote posts are stored, from
-    /// `ACCEPT_UNSOLICITED_PUBLIC`.
-    ///
-    /// While off, [`crate::services::ingest`] drops a `public` or
-    /// `unlisted` status from an author no local account follows, unless a
-    /// local user is mentioned in it or it replies to a local status
-    /// (`private`, `direct` and the author's followers-addressed posts are
-    /// never gated — they were aimed at somebody here).
-    pub accept_unsolicited_public: Toggle,
-    /// Whether viewing a remote account's posting history queues a fetch of
-    /// the first page of its outbox, from `REMOTE_OUTBOX_BACKFILL`.
-    ///
-    /// While off, the `ActivityPub` adapter's
-    /// [`on_remote_history_requested`](crate::protocols::adapter::ProtocolAdapter::on_remote_history_requested)
-    /// queues nothing (see [`crate::federation::fetch_object`]).
-    pub remote_outbox_backfill: Toggle,
+    /// What this instance does with remote content nobody asked for, from
+    /// `ACCEPT_UNSOLICITED_PUBLIC` and `REMOTE_OUTBOX_BACKFILL` (see
+    /// [`RemoteContentPolicy`]).
+    pub remote_content: RemoteContentPolicy,
     /// How long after a host was marked unreachable it still counts as
     /// reachable for outbound federation, in seconds, from
     /// `UNREACHABLE_GRACE_SECS`; `0` (the default) makes any marked host
@@ -369,4 +358,7 @@ pub struct Config {
     /// The protocols this instance runs, from `PROTOCOLS`, in
     /// [`ProtocolId::ALL`](crate::protocols::ProtocolId::ALL) order.
     pub protocols: EnabledProtocols,
+    /// The Matrix homeserver settings, from the `MATRIX_*` variables; read
+    /// only when `matrix` is in `PROTOCOLS` (see [`MatrixConfig`]).
+    pub matrix: MatrixConfig,
 }

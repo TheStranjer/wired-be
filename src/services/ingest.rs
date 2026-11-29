@@ -66,7 +66,7 @@
 //!    subscriber notifications, the link-card job, DM-thread participation
 //!    — every one of which decides on the *recipient's* locality and none
 //!    on the author's;
-//! 10. [`Config::accept_unsolicited_public`](crate::config::Config::accept_unsolicited_public)
+//! 10. [`RemoteContentPolicy::accept_unsolicited_public`](crate::config::RemoteContentPolicy::accept_unsolicited_public)
 //!     off drops `public` and
 //!     `unlisted` statuses from authors no local account follows, unless a
 //!     local user is mentioned or the status answers a local one — the
@@ -531,7 +531,7 @@ async fn drops_unsolicited(
     reply: &ReplyLink,
     mentioned: &[User],
 ) -> Result<bool, FederationError> {
-    if state.config.accept_unsolicited_public.get() {
+    if state.config.remote_content.accept_unsolicited_public.get() {
         return Ok(false);
     }
     if !matches!(

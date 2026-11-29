@@ -493,7 +493,7 @@ async fn nothing_is_queued_when_the_setting_is_off_or_the_account_cannot_be_read
     let db = crate::test_db::test_db().await.expect("test database slot");
     let pool = db.pool().clone();
     let mut config = Config::for_tests();
-    config.remote_outbox_backfill = Toggle::new(false);
+    config.remote_content.remote_outbox_backfill = Toggle::new(false);
     let off = state_with_config(pool.clone(), config);
     let on = test_state(pool.clone());
     let alice = alice_with_outbox(&pool, "http://peer.example").await;
