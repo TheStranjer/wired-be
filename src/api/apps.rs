@@ -50,6 +50,7 @@ use crate::{
     extract::ApiBody,
     models::oauth_app::{self, AppChanges, NewOauthApp},
     oauth::{frontend_trust::on_frontend_origin, scopes::Scopes},
+    protocols::ProtocolId,
     services::vapid,
     state::AppState,
 };
@@ -83,7 +84,8 @@ async fn create_app(
     State(state): State<AppState>,
     ApiBody(params): ApiBody<CreateAppParams>,
 ) -> AppResult<Json<Application>> {
-    let scopes = resolve_scopes(params.scopes.as_deref())?;
+    let matrix = state.config.protocols.contains(ProtocolId::Matrix);
+    let scopes = resolve_scopes(params.scopes.as_deref(), matrix)?;
     let client_name = params.client_name.trim().to_owned();
     check_name(&client_name).map_err(|reason| field_error("client_name", &reason))?;
     if let Some(website) = params.website.as_deref() {
@@ -277,14 +279,15 @@ pub(crate) fn check_redirect_uris(uris: &str) -> Result<(), String> {
 /// # Errors
 ///
 /// [`AppError::Unprocessable`] naming the first scope
-/// [`Scopes::validate`] rejects.
-fn resolve_scopes(text: Option<&str>) -> AppResult<Scopes> {
+/// [`Scopes::validate_with`] rejects; the Matrix scopes pass only when
+/// `matrix` says the Matrix protocol is enabled.
+fn resolve_scopes(text: Option<&str>, matrix: bool) -> AppResult<Scopes> {
     let scopes = text
         .map(str::trim)
         .filter(|trimmed| !trimmed.is_empty())
         .map_or_else(Scopes::default, Scopes::parse);
     scopes
-        .validate()
+        .validate_with(matrix)
         .map_err(|reason| AppError::Unprocessable(format!("Invalid scopes: {reason}")))?;
     Ok(scopes)
 }
@@ -394,7 +397,7 @@ mod tests {
     fn scopes_default_to_read_when_absent_or_blank() {
         for absent in [None, Some(""), Some("   ")] {
             assert_eq!(
-                resolve_scopes(absent).unwrap().to_string(),
+                resolve_scopes(absent, false).unwrap().to_string(),
                 Scopes::default().to_string(),
                 "`{absent:?}` falls back to the default scope"
             );
@@ -403,10 +406,12 @@ mod tests {
 
     #[test]
     fn requested_scopes_parse_and_validate() {
-        let scopes = resolve_scopes(Some("read+write follow")).unwrap();
+        let scopes = resolve_scopes(Some("read+write follow"), false).unwrap();
         assert_eq!(scopes.to_string(), "read write follow", "the list");
         assert_eq!(
-            resolve_scopes(Some("read push")).unwrap().to_string(),
+            resolve_scopes(Some("read push"), false)
+                .unwrap()
+                .to_string(),
             "read push",
             "space-separated too"
         );
@@ -414,7 +419,7 @@ mod tests {
 
     #[test]
     fn an_unknown_scope_is_unprocessable() {
-        let err = resolve_scopes(Some("read bogus")).expect_err("bogus must fail");
+        let err = resolve_scopes(Some("read bogus"), false).expect_err("bogus must fail");
         assert!(
             matches!(err, AppError::Unprocessable(_)),
             "a bad scope is a 422, got {err}"
@@ -422,6 +427,21 @@ mod tests {
         assert!(
             err.to_string().contains("bogus"),
             "the message names the offender"
+        );
+    }
+
+    #[test]
+    fn matrix_scopes_register_only_with_matrix_enabled() {
+        let text = "urn:matrix:client:api:* urn:matrix:client:device:ABC";
+        assert_eq!(
+            resolve_scopes(Some(text), true).unwrap().to_string(),
+            text,
+            "accepted with Matrix on"
+        );
+        let err = resolve_scopes(Some(text), false).expect_err("Matrix is off");
+        assert!(
+            matches!(err, AppError::Unprocessable(_)),
+            "a Matrix scope without Matrix is a 422, got {err}"
         );
     }
 
