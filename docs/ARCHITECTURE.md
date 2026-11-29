@@ -238,6 +238,43 @@ cite these decisions by number.
       tests a protocol needs. `src/protocols/activitypub.rs` is the worked
       example of a façade over a large existing implementation.
 
+19. **Translated text**: server text that reaches a person with no client in
+    between (email letters and Web Push titles) comes from the JSON catalogs
+    in `src/i18n/locales/*.json`. API error messages, remote content and
+    admin-written instance text are not translated. `src/i18n.rs` is the
+    module; `AGENTS.md` ("Translated text") holds the editing rules.
+    - **Catalogs.** `en.json` is the source and the fallback and the only file
+      anyone edits. `es`, `ru`, `ja`, `zh-Hans` and `de` are written by Prism
+      (`.github/workflows/prism.yml`) and lag English: a key can be missing,
+      or hold a stale message whose placeholders no longer match. Shape:
+      nested objects of string leaves, `lower_snake` keys, placeholders
+      `{lower_snake}`, no plural or select syntax. All six are embedded with
+      `include_str!` and parsed once into flat maps keyed by the dot-joined
+      path (`mail.password_reset.subject`). A file that does not parse is
+      treated as missing, and a leaf that is not a string is skipped; both are
+      logged with `tracing::warn!`, never a panic.
+    - **`Locale`** is `En`, `Es`, `Ru`, `Ja`, `ZhHans`, `De` (default `En`),
+      with codes `en`, `es`, `ru`, `ja`, `zh-Hans`, `de`. `Locale::from_tag`
+      matches the language subtag (before the first `-` or `_`),
+      case-insensitively; every Chinese tag is `ZhHans`; an unsupported or
+      empty tag is `None`. `Locale::from_code_or_default` reads a stored code
+      exactly and answers `En` for anything else.
+    - **`from_accept_language`** parses RFC 9110 section 12.5.4: ranges are
+      ordered by weight (header order on ties), and `*` and ranges with a
+      malformed, out-of-range or zero weight are skipped. It returns `None`
+      when the header names no language at all, which callers read as "the
+      client did not say" (so the account's stored locale applies), and
+      `Some(Locale::En)` when it names languages but none is supported.
+    - **`t(locale, key, args)`** uses the locale's message, and English's when
+      that is missing or holds a different set of placeholder names (a stale
+      translation). A key English lacks too comes back as the key itself
+      (logged at debug). Each `{name}` is substituted from `args` in one pass:
+      substituted text is never scanned again, a placeholder with no argument
+      stays as written, and an unused argument is ignored.
+    - **Tests** call `install_test_catalog` (test builds only) to put a
+      thread-local catalog in front of the embedded one until its guard
+      drops. No test may require a target file to have every English key.
+
 ## Writing tests
 
 `tests/api/common.rs` holds the HTTP test harness (decision 13). It is
