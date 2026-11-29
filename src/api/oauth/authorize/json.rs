@@ -3,7 +3,8 @@
 //!
 //! `GET /oauth/authorize` with `Accept: application/json` runs the
 //! request validation and answers `200` with the application's
-//! name and website, the scope list, the `redirect_uri` and the client's
+//! name, website, `client_uri` and `logo_uri` (the last two `null` unless
+//! the client registered them at `/oauth/register`), the scope list, the `redirect_uri` and the client's
 //! `state`. (Without that header the endpoint redirects the browser to
 //! the frontend instead, see the parent module.)
 //!
@@ -50,7 +51,7 @@ use crate::{
     error::{AppError, AppResult},
     extract::into_params,
     models::{
-        oauth_app::OauthApp,
+        oauth_app::{OauthApp, client_metadata},
         oauth_token::{self, CodeBinding, OauthToken},
         user::User,
     },
@@ -235,8 +236,16 @@ async fn describe_request(state: &AppState, query: &AuthorizeQuery) -> Result<Va
     )
     .await?;
     query.require_valid_pkce()?;
+    let metadata = client_metadata::get(&state.db, app.id)
+        .await?
+        .unwrap_or_default();
     Ok(json!({
-        "app": { "name": app.client_name, "website": app.website },
+        "app": {
+            "name": app.client_name,
+            "website": app.website,
+            "client_uri": metadata.homepage,
+            "logo_uri": metadata.logo_uri,
+        },
         "scopes": scopes.names(),
         "redirect_uri": redirect_uri,
         "state": query.state,

@@ -95,6 +95,9 @@ impl ProtocolAdapter for Matrix {
 
     /// The `/_matrix/client`, `/_matrix/federation`, `/_matrix/key` and `/_matrix/media` routes.
     ///
+    /// `POST /oauth/register` is not here: the external login routes own that path, and
+    /// hand the client registrations they receive to `crate::matrix::oauth_register`.
+    ///
     /// Without the `matrix` feature the adapter exists but is never mounted,
     /// and this is empty.
     fn router(&self, _state: &AppState) -> Router<AppState> {
