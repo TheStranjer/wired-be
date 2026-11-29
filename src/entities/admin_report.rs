@@ -32,7 +32,9 @@ use serde::Serialize;
 
 use crate::{
     config::Config,
-    entities::{admin_account::AdminAccount, status::Status},
+    entities::{
+        admin_account::AdminAccount, admin_matrix_report::AdminMatrixReport, status::Status,
+    },
     models::{
         report::{Report as ReportRow, ReportNote as ReportNoteRow},
         user::User,
@@ -160,6 +162,10 @@ pub struct AdminReportPage {
     pub total: i64,
     /// The page, newest filing first.
     pub reports: Vec<AdminReport>,
+    /// The Matrix reports of the same window, newest filing first; omitted
+    /// while there are none, so an instance without Matrix answers as before.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub matrix_reports: Vec<AdminMatrixReport>,
 }
 
 #[cfg(test)]
@@ -313,6 +319,7 @@ mod tests {
         let page = AdminReportPage {
             total: 7,
             reports: Vec::new(),
+            matrix_reports: Vec::new(),
         };
         let value = serde_json::to_value(page).expect("the page serializes");
         assert_eq!(

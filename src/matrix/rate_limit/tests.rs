@@ -156,10 +156,16 @@ fn bucket_names_and_keying() {
     assert_eq!(MATRIX_REGISTRATION, "matrix_registration", "registration");
     assert_eq!(MATRIX_LOGIN, "matrix_login", "login bucket");
     assert_eq!(MATRIX_MEDIA_UPLOAD, "matrix_media_upload", "upload bucket");
+    assert_eq!(MATRIX_REPORT, "matrix_report", "report bucket");
     for per_ip in [MATRIX_REGISTRATION, MATRIX_LOGIN] {
         assert_eq!(keying_of(per_ip), Keying::Client, "{per_ip} is per IP");
     }
-    for per_user in [MATRIX_MESSAGE, MATRIX_JOIN, MATRIX_MEDIA_UPLOAD] {
+    for per_user in [
+        MATRIX_MESSAGE,
+        MATRIX_JOIN,
+        MATRIX_MEDIA_UPLOAD,
+        MATRIX_REPORT,
+    ] {
         assert_eq!(
             keying_of(per_user),
             Keying::Subject,

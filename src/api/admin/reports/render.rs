@@ -6,11 +6,15 @@ use uuid::Uuid;
 
 use crate::{
     api::report_render::{cited_statuses, report_account, report_accounts},
-    entities::admin_report::{AdminReport, AdminReportNote, AdminReportParts},
+    entities::{
+        admin_matrix_report::AdminMatrixReport,
+        admin_report::{AdminReport, AdminReportNote, AdminReportParts},
+    },
     error::{AppError, AppResult},
     models::{
+        matrix_report,
         report::{self, Report as ReportRow},
-        user::User,
+        user::{self, User},
     },
     state::AppState,
     util::collections::group_pairs,
@@ -85,4 +89,40 @@ async fn note_lists(
     Ok(group_pairs(rows.iter().map(|row| {
         (row.report_id, AdminReportNote::from_row(row))
     })))
+}
+
+/// The Matrix reports of one listing window, and how many there are.
+///
+/// The count is what they add to the listing's total.
+///
+/// A Matrix report has no rule and no assignee, so a listing filtered by
+/// either has none to show; the state filter applies to both kinds. The
+/// window is the fedi reports' own `page`/`page_size`, newest filing first.
+///
+/// # Errors
+///
+/// [`AppError::Database`] from any read; [`AppError::Internal`] for a report
+/// whose reporter row is gone, which the foreign key rules out.
+pub(super) async fn matrix_page(
+    state: &AppState,
+    params: &report::AdminListParams,
+) -> AppResult<(Vec<AdminMatrixReport>, i64)> {
+    if params.rule_id.is_some() || params.assigned_account.is_some() {
+        return Ok((Vec::new(), 0));
+    }
+    let total = matrix_report::count(&state.db, params.state).await?;
+    let offset = (params.page - 1).saturating_mul(params.page_size);
+    let rows = matrix_report::list(&state.db, params.state, params.page_size, offset).await?;
+    let reporter_ids: Vec<Uuid> = rows.iter().map(|row| row.reporter_id).collect();
+    let users: HashMap<Uuid, User> = user::get_many(&state.db, &reporter_ids)
+        .await?
+        .into_iter()
+        .map(|found| (found.id, found))
+        .collect();
+    let mut entities = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let reporter = report_account(&users, row.reporter_id)?;
+        entities.push(AdminMatrixReport::from_row(row, reporter, &state.config));
+    }
+    Ok((entities, total))
 }

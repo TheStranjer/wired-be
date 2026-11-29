@@ -100,6 +100,11 @@ mod admin_ops;
 /// moderation-log entries, and the staff-and-scope gate on every route.
 mod admin_reports;
 
+/// Matrix reports in the admin report listing (WBE-1020): the `matrix_reports`
+/// array beside the fedi reports, its "Matrix" label, the event body unless
+/// encrypted, the `state` filter and the total.
+mod admin_matrix_reports;
+
 /// The admin statuses surface over HTTP (`/api/v1/pleroma/admin/statuses…`,
 /// WBE-201): the network ledger with its `godmode` / `local_only` /
 /// `with_reblogs` filters and its `page` / `page_size` window, the
