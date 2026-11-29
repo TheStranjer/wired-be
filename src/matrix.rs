@@ -6,7 +6,7 @@
 //!
 //! The router also carries the conventions of every `/_matrix` route: Matrix
 //! errors ([`error::MatrixError`]), the body extractor ([`json::MatrixJson`]),
-//! CORS ([`cors`]), and the `M_UNRECOGNIZED` fallbacks for an unknown path
+//! CORS ([`cors`]), rate limiting ([`rate_limit::matrix_rate_limit`]), and the `M_UNRECOGNIZED` fallbacks for an unknown path
 //! (404) and a wrong method (405).
 
 pub mod client;
@@ -19,6 +19,7 @@ pub mod json;
 pub mod keys_server;
 pub mod media;
 pub mod push;
+pub mod rate_limit;
 pub mod room_version;
 pub mod signing;
 pub mod state;

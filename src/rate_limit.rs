@@ -68,6 +68,12 @@
 //! already configured and counted by name; the later tickets that add
 //! their routes attach [`rate_limit`] with the matching bucket there.
 //!
+//! WBE-969 adds the five `matrix_*` buckets ([`MATRIX_MESSAGE`] and its
+//! siblings) and splits the layer's counting step out as [`count`], which
+//! the Matrix layer (`crate::matrix::rate_limit::matrix_rate_limit`, behind
+//! the `matrix` feature) shares to refuse in Matrix's `M_LIMIT_EXCEEDED`
+//! shape instead.
+//!
 //! [`serve`]: crate::serve
 
 use std::{collections::BTreeMap, time::Duration};
@@ -84,7 +90,18 @@ mod test_support;
 
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use limiter::{Decision, RateLimiter};
-pub use middleware::{RateLimitLayer, RateLimited, rate_limit};
+pub use middleware::{Keying, RateLimitLayer, RateLimited, Verdict, Who, count, rate_limit};
+
+/// The Matrix bucket for event sends, counted per user.
+pub const MATRIX_MESSAGE: &str = "matrix_message";
+/// The Matrix bucket for joins and invites, counted per user.
+pub const MATRIX_JOIN: &str = "matrix_join";
+/// The Matrix bucket for account registration, counted per client address.
+pub const MATRIX_REGISTRATION: &str = "matrix_registration";
+/// The Matrix bucket for login attempts, counted per client address.
+pub const MATRIX_LOGIN: &str = "matrix_login";
+/// The Matrix bucket for media uploads, counted per user.
+pub const MATRIX_MEDIA_UPLOAD: &str = "matrix_media_upload";
 
 /// The limiter's buckets and their defaults, as
 /// `(name, max requests, window seconds)` triples.
@@ -107,11 +124,25 @@ pub use middleware::{RateLimitLayer, RateLimited, rate_limit};
 /// the anonymous `POST /api/v1/pleroma/remote_interaction` makes this server
 /// `WebFinger` a caller-named host (WBE-814), so one client address gets
 /// five lookups a minute.
-pub const DEFAULT_LIMITS: [(&str, u64, u64); 12] = [
+///
+/// Five more are the Matrix buckets (see [`MATRIX_MESSAGE`] and its
+/// siblings), Synapse's `rc_*` defaults (`synapse/config/ratelimiting.py`)
+/// as fixed windows of the same burst and sustained rate: `matrix_message`
+/// 10 per 50 s (`rc_message`, 0.2/s burst 10), `matrix_join` 10 per 100 s
+/// (`rc_joins.local`, 0.1/s burst 10), `matrix_registration` 3 per 18 s
+/// (`rc_registration`, 0.17/s burst 3) and `matrix_login` 5 per 1800 s
+/// (`rc_login.address`, 0.003/s burst 5). Synapse has no upload limiter, so
+/// `matrix_media_upload` (20 per 60 s) is `WiredBE`'s own.
+pub const DEFAULT_LIMITS: [(&str, u64, u64); 17] = [
     ("account_confirmation_resend", 5, 8_640),
     ("app_account_creation", 25, 1_800),
     ("authentication", 15, 60),
     ("imports", 1, 3_600),
+    (MATRIX_JOIN, 10, 100),
+    (MATRIX_LOGIN, 5, 1_800),
+    (MATRIX_MEDIA_UPLOAD, 20, 60),
+    (MATRIX_MESSAGE, 10, 50),
+    (MATRIX_REGISTRATION, 3, 18),
     ("oauth_app_creation", 5, 900),
     ("password_reset", 5, 1_800),
     ("relation_id_action", 2, 60),
@@ -203,11 +234,16 @@ pub fn parse_limits(text: &str) -> Result<BTreeMap<String, RateLimit>, String> {
 mod tests {
     use super::*;
 
-    /// The twelve buckets and their budgets, as the tickets fix them.
+    /// The seventeen buckets and their budgets, as the tickets fix them.
     #[test]
-    fn default_limits_carry_the_pleroma_buckets() {
+    fn default_limits_carry_the_pleroma_and_matrix_buckets() {
         let limits = default_limits();
-        let want: [(&str, u64, u64); 12] = [
+        let want: [(&str, u64, u64); 17] = [
+            ("matrix_message", 10, 50),
+            ("matrix_join", 10, 100),
+            ("matrix_registration", 3, 18),
+            ("matrix_login", 5, 1_800),
+            ("matrix_media_upload", 20, 60),
             ("remote_interaction", 5, 60),
             ("imports", 1, 3_600),
             ("authentication", 15, 60),
@@ -221,7 +257,7 @@ mod tests {
             ("account_confirmation_resend", 5, 8_640),
             ("search", 30, 60),
         ];
-        assert_eq!(limits.len(), want.len(), "exactly the twelve buckets");
+        assert_eq!(limits.len(), want.len(), "exactly the seventeen buckets");
         for (name, max, secs) in want {
             let limit = limits
                 .get(name)
