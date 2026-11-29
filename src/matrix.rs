@@ -19,6 +19,7 @@ pub mod json;
 pub mod keys_server;
 pub mod media;
 pub mod push;
+pub mod room_version;
 pub mod signing;
 pub mod state;
 pub mod sync;
