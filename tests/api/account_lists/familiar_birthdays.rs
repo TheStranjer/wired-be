@@ -352,7 +352,18 @@ async fn birthdays_match_a_leap_day_only_on_the_leap_day() {
         vec![leaper.id.to_string()],
         "2/29 finds the account born on it"
     );
-    for query in ["month=2&day=28", "month=3&day=29", "day=29", "month=2"] {
+    // A missing part defaults to today's, so `day=29` alone asks about
+    // 29 February every February and `month=2` alone does on every 29th:
+    // those dates legitimately find the account, so they are not misses.
+    let today = Utc::now().date_naive();
+    let misses = ["month=2&day=28", "month=3&day=29", "day=29", "month=2"]
+        .into_iter()
+        .filter(|query| match *query {
+            "day=29" => today.month() != 2,
+            "month=2" => today.day() != 29,
+            _ => true,
+        });
+    for query in misses {
         let miss = get(&app, Some(&token), &format!("{BIRTHDAYS_PATH}?{query}"))
             .await
             .json_value();
