@@ -85,24 +85,76 @@ fn limiter(ctx: State<RateLimited>, request: Request, next: Next) -> LimiterFutu
 /// fits, refuse it with 429 when it does not, pass it through untouched
 /// when nothing limits it.
 async fn throttle(ctx: RateLimited, request: Request, next: Next) -> Response {
-    let app = ctx.app;
-    if !app.config.rate_limit.enabled.get() || !app.rate_limiter.limited(ctx.bucket) {
-        return next.run(request).await;
+    let who = Who::of(&ctx.app, &request);
+    match count(&ctx.app, ctx.bucket, Keying::Subject, who).await {
+        Verdict::Unlimited => next.run(request).await,
+        Verdict::Refused(decision) => refused(&decision),
+        Verdict::Allowed(decision) => {
+            let mut response = next.run(request).await;
+            add_limit_headers(response.headers_mut(), &decision);
+            response
+        }
     }
-    // Everything the request itself must say is read before the first
-    // await: a borrow of it across one would not be `Send`.
-    let token = bearer_from_headers(request.headers()).or_else(|| bearer_from_query(request.uri()));
-    let client_key = format!("ip:{}", client(&app, &request));
-    let identity = authenticated_subject(&app, token.as_deref(), client_key).await;
-    let Some(decision) = app.rate_limiter.check(ctx.bucket, &identity) else {
-        return next.run(request).await;
+}
+
+/// What a request counts against: the user behind its bearer token, or
+/// only its client address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keying {
+    /// The user of a valid bearer token, else the client address.
+    Subject,
+    /// The client address alone; a bearer token is never looked at.
+    Client,
+}
+
+/// The parts of a request [`count`] needs, read up front so that no borrow
+/// of the request lives across an await (it would not be `Send`).
+#[derive(Clone, Debug)]
+pub struct Who {
+    /// The bearer token the request presents, if any.
+    token: Option<String>,
+    /// The `ip:<client>` key of the request's client address.
+    client_key: String,
+}
+
+impl Who {
+    /// Reads the token and client address of `request`.
+    #[must_use]
+    pub fn of(app: &AppState, request: &Request) -> Self {
+        Self {
+            token: bearer_from_headers(request.headers())
+                .or_else(|| bearer_from_query(request.uri())),
+            client_key: format!("ip:{}", client(app, request)),
+        }
+    }
+}
+
+/// What counting one request in a bucket decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Nothing limits the request: the limiter is off or the bucket unlisted.
+    Unlimited,
+    /// The request fits its window.
+    Allowed(Decision),
+    /// The request is over its window's budget.
+    Refused(Decision),
+}
+
+/// Counts one request of `who` in `bucket`, the step both the Mastodon and
+/// the Matrix layers share.
+pub async fn count(app: &AppState, bucket: &str, keying: Keying, who: Who) -> Verdict {
+    if !app.config.rate_limit.enabled.get() || !app.rate_limiter.limited(bucket) {
+        return Verdict::Unlimited;
+    }
+    let identity = match keying {
+        Keying::Subject => authenticated_subject(app, who.token.as_deref(), who.client_key).await,
+        Keying::Client => who.client_key,
     };
-    if !decision.allowed {
-        return refused(&decision);
+    match app.rate_limiter.check(bucket, &identity) {
+        None => Verdict::Unlimited,
+        Some(decision) if decision.allowed => Verdict::Allowed(decision),
+        Some(decision) => Verdict::Refused(decision),
     }
-    let mut response = next.run(request).await;
-    add_limit_headers(response.headers_mut(), &decision);
-    response
 }
 
 /// The 429 refusal: decision 8's `{"error":"Throttled"}` body with the
