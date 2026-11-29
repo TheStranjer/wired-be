@@ -116,6 +116,48 @@ pub struct ProfileFields {
     pub actor_type: String,
 }
 
+impl ProfileFields {
+    /// The profile `user` already holds, column for column.
+    ///
+    /// The starting point of a write that changes only some columns: take
+    /// this, replace those, and hand the result to [`update_profile`].
+    #[must_use]
+    pub fn from_user(user: &User) -> Self {
+        Self {
+            name: user.name.clone(),
+            bio: user.bio.clone(),
+            raw_bio: user.raw_bio.clone(),
+            locked: user.locked,
+            bot: user.bot,
+            discoverable: user.discoverable,
+            fields: user.fields.clone(),
+            raw_fields: user.raw_fields.clone(),
+            avatar_url: user.avatar_url.clone(),
+            banner_url: user.banner_url.clone(),
+            background_image_url: user.background_image_url.clone(),
+            default_scope: user.default_scope.clone(),
+            sensitive_default: user.sensitive_default,
+            language: user.language.clone(),
+            pleroma: PleromaPrefs {
+                hide_followers: user.hide_followers,
+                hide_follows: user.hide_follows,
+                hide_followers_count: user.hide_followers_count,
+                hide_follows_count: user.hide_follows_count,
+                hide_favorites: user.hide_favorites,
+                show_role: user.show_role,
+                skip_thread_containment: user.skip_thread_containment,
+                allow_following_move: user.allow_following_move,
+                accepts_chat_messages: user.accepts_chat_messages,
+                no_rich_text: user.no_rich_text,
+                show_birthday: user.show_birthday,
+            },
+            birthday: user.birthday,
+            settings_store: user.settings_store.clone(),
+            actor_type: user.actor_type.clone(),
+        }
+    }
+}
+
 /// The `UPDATE` behind [`update_profile`]: writes the profile columns in one
 /// statement, refreshes `updated_at` and returns the stored row.
 const UPDATE_PROFILE_SQL: &str = "UPDATE users
@@ -201,6 +243,27 @@ pub async fn update_profile(
         .bind(fields.pleroma.show_birthday)
         .fetch_optional(pool)
         .await?)
+}
+
+/// Stores `name` as the display name of `user` and returns the updated row.
+///
+/// Every other profile column is rewritten with the value `user` holds. The
+/// caller sanitizes and length-checks `name`, as `update_credentials` does,
+/// and announces the change.
+///
+/// # Errors
+///
+/// As [`update_profile`].
+pub async fn update_display_name(
+    pool: &PgPool,
+    user: &User,
+    name: &str,
+) -> AppResult<Option<User>> {
+    let fields = ProfileFields {
+        name: name.to_owned(),
+        ..ProfileFields::from_user(user)
+    };
+    update_profile(pool, user.id, &fields).await
 }
 
 #[cfg(test)]
@@ -381,6 +444,51 @@ mod tests {
         assert_eq!(
             after.background_image_url, stored.background_image_url,
             "the background keeps its value"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_display_name_changes_only_the_name() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let alice = insert(&pool, &local_new("alice")).await.unwrap();
+        let styled = update_profile(&pool, alice.id, &all_profile_fields())
+            .await
+            .unwrap()
+            .expect("the row exists");
+        let renamed = update_display_name(&pool, &styled, "Alicia")
+            .await
+            .unwrap()
+            .expect("the row exists");
+        assert_eq!(renamed.name, "Alicia", "the name is written");
+        assert_eq!(renamed.bio, styled.bio, "the note is kept");
+        assert_eq!(renamed.fields, styled.fields, "the fields are kept");
+        assert_eq!(renamed.avatar_url, styled.avatar_url, "the avatar is kept");
+        assert_eq!(renamed.birthday, styled.birthday, "the birthday is kept");
+        assert_eq!(
+            renamed.actor_type, styled.actor_type,
+            "the actor type is kept"
+        );
+        assert_eq!(
+            renamed.hide_followers, styled.hide_followers,
+            "flags are kept"
+        );
+        assert_eq!(
+            renamed.show_role, styled.show_role,
+            "cleared flags are kept"
+        );
+        assert_eq!(
+            renamed.settings_store, styled.settings_store,
+            "settings are kept"
+        );
+        assert!(
+            update_display_name(&pool, &alice, "")
+                .await
+                .unwrap()
+                .expect("the row exists")
+                .name
+                .is_empty(),
+            "an empty name is stored empty"
         );
     }
 }
