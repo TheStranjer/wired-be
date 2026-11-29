@@ -59,6 +59,8 @@ pub mod marker;
 pub mod matrix_account;
 #[cfg(feature = "matrix")]
 pub mod matrix_event;
+#[cfg(feature = "matrix")]
+pub mod matrix_state_group;
 pub mod media_attachment;
 pub mod media_proxy_cache;
 pub mod mention;
