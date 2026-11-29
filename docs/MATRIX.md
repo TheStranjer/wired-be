@@ -135,6 +135,7 @@ src/
     e2ee/                 # device keys, one-time keys, cross-signing, backup
     push/                 # push rules, pushers, push evaluation
     sync/                 # /sync assembly and tokens
+    ephemeral/            # presence (typing and receipts to follow)
   models/matrix_*.rs      # database access, one file per table family
 tests/api/
   matrix.rs               # test root: declares the area modules
@@ -162,6 +163,13 @@ tests/api/
   `ruma::state_res`.
 - **`e2ee/`, `push/`, `sync/`.** As named. `sync/` reads what the others
   store.
+- **`ephemeral/`.** Data that describes a moment, not a room's history.
+  `ephemeral/presence.rs` keeps one `matrix_presence` row per user: `/sync`
+  and `PUT /presence/{userId}/status` write it, a `matrix_background` job
+  every 30 seconds moves an `online` user idle for 5 minutes to `unavailable`
+  and one with no sync for 30 seconds to `offline`, and `presence_since` reads
+  the changes of the users who share a room. `on_presence_changed` is the
+  no-op hook federation will fill.
 - **Tables** are prefixed `matrix_` (decision 18). The main table is
   `matrix_accounts`, one row per local account on the protocol. Models live in
   `src/models/matrix_*.rs`, one file per table family, and are the only code

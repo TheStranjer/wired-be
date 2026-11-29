@@ -18,7 +18,7 @@ use crate::{
     api::well_known::WebfingerContribution,
     config::{Config, MatrixConfig},
     error::AppResult,
-    jobs::{QUEUE_MATRIX_BACKGROUND, QUEUE_MATRIX_FEDERATION_OUT},
+    jobs::{HandlerFn, QUEUE_MATRIX_BACKGROUND, QUEUE_MATRIX_FEDERATION_OUT},
     models::{
         matrix_account::{self, MatrixAccountStatus},
         user::User,
@@ -83,6 +83,15 @@ fn is_localpart_char(c: char) -> bool {
 /// The queues Matrix enqueues its outbound federation and background work onto.
 const MATRIX_JOB_QUEUES: &[&str] = &[QUEUE_MATRIX_FEDERATION_OUT, QUEUE_MATRIX_BACKGROUND];
 
+/// The Matrix job kinds, each with its handler.
+///
+/// Without the `matrix` feature there are none.
+#[cfg(feature = "matrix")]
+const MATRIX_JOB_HANDLERS: &[(&str, HandlerFn)] = &[(
+    crate::matrix::ephemeral::presence::KIND_SWEEP,
+    crate::matrix::ephemeral::presence::handle_sweep,
+)];
+
 /// The Matrix adapter.
 #[derive(Debug, Clone, Copy)]
 pub struct Matrix;
@@ -108,6 +117,20 @@ impl ProtocolAdapter for Matrix {
         #[cfg(not(feature = "matrix"))]
         {
             Router::new()
+        }
+    }
+
+    /// The Matrix job kinds: the presence sweep.
+    ///
+    /// Without the `matrix` feature the adapter is never mounted, and this is empty.
+    fn job_handlers(&self) -> &'static [(&'static str, HandlerFn)] {
+        #[cfg(feature = "matrix")]
+        {
+            MATRIX_JOB_HANDLERS
+        }
+        #[cfg(not(feature = "matrix"))]
+        {
+            &[]
         }
     }
 
@@ -430,10 +453,20 @@ mod tests {
         assert!(discovery_resolver_config("").is_none());
     }
 
-    /// The adapter declares the two Matrix queues and no job kinds.
+    /// The adapter declares the two Matrix queues and the presence sweep.
     #[test]
-    fn declares_its_queues_and_no_job_kinds() {
-        assert_eq!(Matrix.job_handlers().len(), 0);
+    fn declares_its_queues_and_job_kinds() {
+        let kinds: Vec<&str> = Matrix
+            .job_handlers()
+            .iter()
+            .map(|&(kind, _)| kind)
+            .collect();
+        let expected: &[&str] = if cfg!(feature = "matrix") {
+            &["matrix.presence_sweep"]
+        } else {
+            &[]
+        };
+        assert_eq!(kinds, expected, "the presence sweep, only with the feature");
         assert_eq!(
             Matrix.job_queues(),
             ["matrix_federation_out", "matrix_background"]
