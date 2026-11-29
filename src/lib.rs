@@ -47,7 +47,7 @@ use axum::{Router, extract::Request, routing::get};
 
 use crate::{
     api::media_files,
-    fallback::{health, not_found, reroute_unmatched},
+    fallback::{health, not_found, patch_as_put, reroute_unmatched},
     services::media_proxy,
     state::AppState,
 };
@@ -110,6 +110,13 @@ pub fn app(state: AppState) -> Router {
         .merge(media_proxy::router())
         .merge(api::emoji_packs::files_router())
         .with_state(state);
+    // A `PATCH` on a path with a `PUT` but no `PATCH` handler is re-dispatched
+    // once as a `PUT` through this copy, which has no such fallback, so it
+    // cannot loop (see `fallback::patch_as_put`).
+    let patch_target = routes.clone();
+    let routes = routes.method_not_allowed_fallback(move |request: Request| {
+        patch_as_put(patch_target.clone(), request)
+    });
     // Unmatched paths with a trailing slash or under `/api/pleroma/` are
     // re-dispatched once through this copy, which answers what still matches
     // nothing with `not_found`.

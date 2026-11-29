@@ -10,11 +10,20 @@
 //! through the same routes with two internal rewrites: trailing slashes are
 //! stripped (`/api/v1/lists/` is `/api/v1/lists`, as in Rails and Phoenix),
 //! and `/api/pleroma/` becomes `/api/v1/pleroma/`.
+//!
+//! A path that has routes but none for the request's method gets the
+//! method-not-allowed fallback (`patch_as_put`): a `PATCH` is served by the
+//! path's `PUT` handler, as Rails does for `update` actions, and every other
+//! mismatch stays axum's default 405.
+
+use std::net::SocketAddr;
 
 use axum::{
     Router,
-    extract::Request,
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, uri::PathAndQuery},
+    extract::{ConnectInfo, OriginalUri, Request},
+    http::{
+        Extensions, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, uri::PathAndQuery,
+    },
     response::{IntoResponse as _, Response},
 };
 use tower::ServiceExt as _;
@@ -115,6 +124,50 @@ pub(crate) async fn reroute_unmatched(routes: Router, mut request: Request) -> R
         .oneshot(request)
         .await
         .unwrap_or_else(|never| match never {})
+}
+
+/// The app-wide method-not-allowed fallback: `PATCH` is served by the path's `PUT` handler.
+///
+/// Mastodon's Rails routes declare updates as `resources … only: [:update]`,
+/// and Rails maps `update` to both `PUT` and `PATCH`, so clients written
+/// against Mastodon (Soapbox edits a filter with `PATCH /api/v1/filters/:id`)
+/// may use either verb. Pleroma only accepts `PUT`, and so did `WiredBE`. This
+/// runs only for a path that has routes but none for the request's method, so
+/// a path that defines its own `PATCH` never gets here.
+///
+/// A `PATCH` is handed, with its headers, body and query, to `routes` (the
+/// router as it was before this fallback was set, so it cannot recurse) as a
+/// `PUT`. When that misses too, `routes` answers its default 405 with the
+/// path's `Allow` header, exactly as before. Every other method gets that same
+/// bare 405 here. `PUT` is never mapped onto a `PATCH`-only route, as in
+/// Mastodon.
+///
+/// The re-dispatched request starts with fresh extensions: the router has
+/// already stored the path parameters of the first match in them, and a second
+/// match would append its own, so a `Path` extractor would see them twice.
+/// Only the socket peer ([`ConnectInfo`]) and the [`OriginalUri`] travel on.
+pub(crate) async fn patch_as_put(routes: Router, request: Request) -> Response {
+    if request.method() != Method::PATCH {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    let (mut parts, body) = request.into_parts();
+    parts.method = Method::PUT;
+    let mut extensions = Extensions::new();
+    carry_extension::<ConnectInfo<SocketAddr>>(&parts.extensions, &mut extensions);
+    carry_extension::<OriginalUri>(&parts.extensions, &mut extensions);
+    parts.extensions = extensions;
+    routes
+        .oneshot(Request::from_parts(parts, body))
+        .await
+        .unwrap_or_else(|never| match never {})
+}
+
+/// Copies the `T` in `from`, if any, into `to`, which must not hold one yet.
+fn carry_extension<T: Clone + Send + Sync + 'static>(from: &Extensions, to: &mut Extensions) {
+    if let Some(value) = from.get::<T>() {
+        let previous = to.insert(value.clone());
+        debug_assert!(previous.is_none(), "the fresh extensions start empty");
+    }
 }
 
 /// Which 404 an unmatched `path` answers with: Pleroma's
