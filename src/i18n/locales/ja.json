@@ -24,5 +24,24 @@
       "body": "{instance} に招待されています。\n\n登録するには次のリンクを開いてください:\n\n{link}",
       "subject": "{instance}への招待"
     }
+  },
+  "push": {
+    "title": {
+      "admin_report": "{name}が報告を提出しました",
+      "admin_sign_up": "{name}が登録しました",
+      "default": "{name}が通知を送信しました",
+      "emoji_reaction": "{name}があなたの投稿に反応しました",
+      "favourite": "{name}があなたの投稿をお気に入りにしました",
+      "follow": "{name}があなたをフォローしました",
+      "follow_request": "{name}があなたをフォローするリクエストを送りました",
+      "mention": "{name}があなたをメンションしました",
+      "pleroma_chat_mention": "{name}さんからチャットメッセージが届きました",
+      "poll": "{name}が投票を終了しました",
+      "quote": "{name}があなたの投稿を引用しました",
+      "quoted_update": "{name}はあなたの投稿を引用した投稿を編集しました",
+      "reblog": "{name}があなたの投稿をブーストしました",
+      "status": "{name}が投稿しました",
+      "update": "{name}が投稿を編集しました"
+    }
   }
 }

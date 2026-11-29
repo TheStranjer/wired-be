@@ -24,5 +24,24 @@
       "body": "Estás invitado a {instance}.\n\nAbre el siguiente enlace para registrarte:\n\n{link}",
       "subject": "Invitación a {instance}"
     }
+  },
+  "push": {
+    "title": {
+      "admin_report": "{name} presentó un informe",
+      "admin_sign_up": "{name} se ha registrado",
+      "default": "{name} te envió una notificación",
+      "emoji_reaction": "{name} reaccionó a tu publicación",
+      "favourite": "{name} añadió tu publicación a favoritos",
+      "follow": "{name} te siguió",
+      "follow_request": "{name} solicitó seguirte",
+      "mention": "{name} te mencionó",
+      "pleroma_chat_mention": "{name} te envió un mensaje de chat",
+      "poll": "{name} terminó una encuesta",
+      "quote": "{name} citó tu publicación",
+      "quoted_update": "{name} editó una publicación que cita la tuya",
+      "reblog": "{name} impulsó tu publicación",
+      "status": "{name} publicó",
+      "update": "{name} editó una publicación"
+    }
   }
 }

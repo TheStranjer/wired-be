@@ -24,5 +24,24 @@
       "body": "您被邀请加入 {instance}。\n\n打开以下链接以注册：\n\n{link}",
       "subject": "邀请加入 {instance}"
     }
+  },
+  "push": {
+    "title": {
+      "admin_report": "{name} 提交了报告",
+      "admin_sign_up": "{name} 已注册",
+      "default": "{name} 向你发送了通知",
+      "emoji_reaction": "{name}对你的帖子做出了反应",
+      "favourite": "{name} 收藏了你的帖子",
+      "follow": "{name} 关注了你",
+      "follow_request": "{name}请求关注你",
+      "mention": "{name} 提到了你",
+      "pleroma_chat_mention": "{name} 给你发送了一条聊天消息",
+      "poll": "{name}结束了投票",
+      "quote": "{name} 引用了你的帖子",
+      "quoted_update": "{name} 编辑了引用你的一条帖子",
+      "reblog": "{name}推广了你的帖子",
+      "status": "{name} 发布了",
+      "update": "{name} 编辑了帖子"
+    }
   }
 }

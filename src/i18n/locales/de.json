@@ -24,5 +24,24 @@
       "body": "Sie sind zu {instance} eingeladen.\n\nÖffnen Sie den folgenden Link, um sich zu registrieren:\n\n{link}",
       "subject": "Einladung zu {instance}"
     }
+  },
+  "push": {
+    "title": {
+      "admin_report": "{name} hat einen Bericht eingereicht",
+      "admin_sign_up": "{name} hat sich angemeldet",
+      "default": "{name} hat dir eine Benachrichtigung gesendet.",
+      "emoji_reaction": "{name} hat auf deinen Beitrag reagiert",
+      "favourite": "{name} hat deinen Beitrag zu den Favoriten hinzugefügt.",
+      "follow": "{name} folgt dir",
+      "follow_request": "{name} hat angefragt, dir zu folgen",
+      "mention": "{name} hat dich erwähnt",
+      "pleroma_chat_mention": "{name} hat dir eine Chatnachricht gesendet",
+      "poll": "{name} hat eine Umfrage beendet",
+      "quote": "{name} hat deinen Beitrag zitiert",
+      "quoted_update": "{name} hat einen Beitrag bearbeitet, der deinen Beitrag zitiert",
+      "reblog": "{name} hat deinen Beitrag geboostet",
+      "status": "{name} hat gepostet",
+      "update": "{name} hat einen Beitrag bearbeitet."
+    }
   }
 }
