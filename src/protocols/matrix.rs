@@ -1,0 +1,170 @@
+//! Matrix's adapter: the façade the protocol layer sees it through.
+//!
+//! Matrix is registered but empty so far. The adapter mounts no routes,
+//! registers no jobs and holds no identity: every required method of
+//! [`ProtocolAdapter`] is the smallest correct stub, modelled on the fixture
+//! protocol. The Matrix code, as it lands, lives in `src/matrix/`; this file
+//! only delegates to it. The reference is `docs/MATRIX.md`.
+//!
+//! The protocol is compiled in by the `matrix` Cargo feature, which is not in
+//! `default`, and an instance runs it when `PROTOCOLS` names `matrix`.
+
+use axum::Router;
+use futures::future::BoxFuture;
+use sqlx::PgConnection;
+
+use crate::{
+    config::Config,
+    error::AppResult,
+    models::user::User,
+    protocols::{
+        ProtocolId,
+        adapter::ProtocolAdapter,
+        identity::{ClaimOutcome, Identity},
+    },
+    state::AppState,
+};
+
+/// The Matrix adapter.
+#[derive(Debug, Clone, Copy)]
+pub struct Matrix;
+
+impl ProtocolAdapter for Matrix {
+    /// Matrix's id.
+    fn id(&self) -> ProtocolId {
+        ProtocolId::Matrix
+    }
+
+    /// No routes yet.
+    fn router(&self, _state: &AppState) -> Router<AppState> {
+        Router::new()
+    }
+
+    /// `matrix_identifier`.
+    fn identifier_field(&self) -> &'static str {
+        "matrix_identifier"
+    }
+
+    /// Trims and lowercases; no further rule exists until Matrix accounts do.
+    fn validate_identifier(
+        &self,
+        requested: &str,
+        _config: &Config,
+    ) -> Result<String, Vec<String>> {
+        let identifier = requested.trim().to_ascii_lowercase();
+        if identifier.is_empty() {
+            Err(vec!["should be at least 1 character".to_owned()])
+        } else {
+            Ok(identifier)
+        }
+    }
+
+    /// Lowercases the nickname.
+    fn derive_identifier(&self, nickname: &str, _config: &Config) -> String {
+        nickname.to_ascii_lowercase()
+    }
+
+    /// Never taken: no table holds Matrix accounts yet.
+    fn identifier_taken<'a>(
+        &'a self,
+        _conn: &'a mut PgConnection,
+        _identifier: &'a str,
+    ) -> BoxFuture<'a, AppResult<bool>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    /// `matrix:<id>`.
+    fn identifier_uri(&self, identifier: &str, _config: &Config) -> String {
+        format!("matrix:{identifier}")
+    }
+
+    /// Always `None`: no account is enrolled on Matrix yet.
+    fn identity<'a>(
+        &'a self,
+        _state: &'a AppState,
+        _user: &'a User,
+    ) -> BoxFuture<'a, AppResult<Option<Identity>>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Writes nothing and reports the ID as [`ClaimOutcome::Taken`].
+    fn claim<'a>(
+        &'a self,
+        _conn: &'a mut PgConnection,
+        _user: &'a User,
+        _identifier: &'a str,
+        _state: &'a AppState,
+    ) -> BoxFuture<'a, AppResult<ClaimOutcome>> {
+        Box::pin(async { Ok(ClaimOutcome::Taken) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::app_state;
+
+    /// The adapter reports the Matrix id.
+    #[test]
+    fn reports_its_id() {
+        assert_eq!(Matrix.id(), ProtocolId::Matrix);
+    }
+
+    /// Validation trims, lowercases and refuses a blank ID.
+    #[test]
+    fn validation_normalises_and_refuses_blank() {
+        let config = Config::for_tests();
+        assert_eq!(
+            Matrix.validate_identifier("  Alice ", &config),
+            Ok("alice".to_owned())
+        );
+        assert_eq!(
+            Matrix.validate_identifier("   ", &config),
+            Err(vec!["should be at least 1 character".to_owned()])
+        );
+    }
+
+    /// A derived ID passes validation.
+    #[test]
+    fn derived_identifiers_validate() {
+        let config = Config::for_tests();
+        let derived = Matrix.derive_identifier("Cool_Guy", &config);
+        assert_eq!(Matrix.validate_identifier(&derived, &config), Ok(derived));
+    }
+
+    /// The error key and the URI are Matrix's own.
+    #[test]
+    fn field_and_uri() {
+        assert_eq!(Matrix.identifier_field(), "matrix_identifier");
+        assert_eq!(
+            Matrix.identifier_uri("alice", &Config::for_tests()),
+            "matrix:alice"
+        );
+    }
+
+    /// The stub holds no accounts: nothing is taken, nothing enrolled, nothing claimable.
+    #[tokio::test]
+    async fn stub_identity_methods_hold_nothing() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let state = app_state(db.pool());
+        let user = crate::test_fixtures::local_user(db.pool(), "matrix_user").await;
+        let mut conn = db.pool().acquire().await.expect("a connection");
+
+        let taken = Matrix.identifier_taken(&mut conn, "alice").await;
+        let identity = Matrix.identity(&state, &user).await;
+        let claim = Matrix.claim(&mut conn, &user, "alice", &state).await;
+
+        assert!(!taken.expect("lookup"), "not taken");
+        assert_eq!(identity.expect("lookup"), None, "not enrolled");
+        assert_eq!(claim.expect("claim"), ClaimOutcome::Taken, "no claim");
+    }
+
+    /// The adapter mounts no job kinds, queues or well-known paths.
+    #[test]
+    fn mounts_nothing_else() {
+        assert_eq!(Matrix.job_handlers().len(), 0);
+        assert_eq!(Matrix.job_queues().len(), 0);
+        assert!(Matrix.well_known_routes().is_empty());
+        assert_eq!(Matrix.nodeinfo_protocol(), None);
+    }
+}

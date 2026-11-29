@@ -199,6 +199,22 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "matrix"))]
+    fn matrix_is_refused_by_a_build_without_its_feature() {
+        let err = try_config_with(&[(PROTOCOLS_VAR, "activitypub,matrix")]).unwrap_err();
+        assert_eq!(err, ConfigError::ProtocolNotCompiled(ProtocolId::Matrix));
+    }
+
+    #[test]
+    fn matrix_is_accepted_by_a_build_with_it() {
+        let config = parse_protocols("matrix,activitypub", |_| true).unwrap();
+        assert_eq!(
+            config.iter().collect::<Vec<_>>(),
+            vec![ProtocolId::ActivityPub, ProtocolId::Matrix]
+        );
+    }
+
+    #[test]
     fn entries_are_checked_in_the_order_written() {
         let err = parse_protocols("fixture,foo", |_| false).unwrap_err();
         assert_eq!(err, ConfigError::ProtocolNotCompiled(ProtocolId::Fixture));

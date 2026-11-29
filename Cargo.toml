@@ -11,6 +11,8 @@ publish = false
 # A build needs at least one; `src/protocols.rs` fails the build otherwise.
 default = ["activitypub"]
 activitypub = []
+# Matrix homeserver support; not in `default`, so a default build omits it.
+matrix = []
 # Compiles the test-only constructors (`Config::for_tests`) into the library
 # so the integration tests in `tests/` can use them. Enabled by the
 # dev-dependency below; never enabled in a normal build. (Named
