@@ -90,10 +90,19 @@ pub trait ProtocolAdapter: Sync {
     /// The aliases and links this protocol adds to a local user's `WebFinger` document.
     ///
     /// Core answers the lookup and writes the subject; then, for each enabled
-    /// protocol in registry order, it appends this contribution. The default
-    /// contributes nothing.
-    fn webfinger(&self, _config: &Config, _user: &User) -> WebfingerContribution {
-        WebfingerContribution::default()
+    /// protocol in registry order, it appends this contribution. It may read
+    /// the database, for a protocol whose identity lives in a table of its own.
+    /// The default contributes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Any failure of the protocol's lookup, such as a database error.
+    fn webfinger<'a>(
+        &'a self,
+        _state: &'a AppState,
+        _user: &'a User,
+    ) -> BoxFuture<'a, AppResult<WebfingerContribution>> {
+        Box::pin(async { Ok(WebfingerContribution::default()) })
     }
 
     /// The links this protocol adds to the host-meta document.

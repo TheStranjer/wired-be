@@ -164,8 +164,12 @@ impl ProtocolAdapter for ActivityPub {
     }
 
     /// The actor id and profile aliases, and the profile-page, self and subscribe links.
-    fn webfinger(&self, config: &Config, user: &User) -> WebfingerContribution {
-        well_known::activitypub_contribution(user, config)
+    fn webfinger<'a>(
+        &'a self,
+        state: &'a AppState,
+        user: &'a User,
+    ) -> BoxFuture<'a, AppResult<WebfingerContribution>> {
+        Box::pin(async move { Ok(well_known::activitypub_contribution(user, &state.config)) })
     }
 
     /// The `lrdd` link naming the `WebFinger` template.

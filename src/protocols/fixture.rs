@@ -217,11 +217,17 @@ impl ProtocolAdapter for Fixture {
     }
 
     /// One alias, `fixture:<nickname>`, and no links.
-    fn webfinger(&self, _config: &Config, user: &User) -> WebfingerContribution {
-        WebfingerContribution {
-            aliases: vec![format!("fixture:{}", user.nickname)],
-            links: Vec::new(),
-        }
+    fn webfinger<'a>(
+        &'a self,
+        _state: &'a AppState,
+        user: &'a User,
+    ) -> BoxFuture<'a, AppResult<WebfingerContribution>> {
+        Box::pin(async move {
+            Ok(WebfingerContribution {
+                aliases: vec![format!("fixture:{}", user.nickname)],
+                links: Vec::new(),
+            })
+        })
     }
 
     /// One link, `rel="urn:wired:fixture"`, pointing at [`WELL_KNOWN_PATH`].

@@ -25,6 +25,7 @@ pub mod signing_key;
 pub mod state;
 pub mod state_handle;
 pub mod sync;
+pub mod well_known;
 
 use axum::{Router, middleware::from_fn};
 

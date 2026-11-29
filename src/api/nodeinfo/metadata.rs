@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::{
     config::{Config, Toggle},
+    protocols::ProtocolId,
     services::instance_meta::{
         self, AVATAR_UPLOAD_LIMIT, BACKGROUND_UPLOAD_LIMIT, BANNER_UPLOAD_LIMIT, Federation,
         FieldsLimits, Markup, POST_FORMATS, PollLimits,
@@ -54,8 +55,9 @@ pub(super) struct Metadata {
     /// (Pleroma's `Pleroma.Emails.Mailer` `enabled` default).
     mailer_enabled: Toggle,
     /// Feature flags, shared with the instance endpoints'
-    /// `pleroma.metadata.features` ([`instance_meta::features`]).
-    features: &'static [&'static str],
+    /// `pleroma.metadata.features` ([`instance_meta::features`]), plus
+    /// `matrix` while that protocol is enabled.
+    features: Vec<&'static str>,
     /// Which reads unauthenticated callers must not make, shared with the
     /// instance endpoints ([`instance_meta::restrict_unauthenticated`]).
     /// Snake-cased on purpose: Pleroma writes this config block out under
@@ -96,12 +98,24 @@ impl Metadata {
             account_activation_required: config.account_activation_required,
             invites_enabled: config.invites_enabled,
             mailer_enabled: Toggle::new(false),
-            features: instance_meta::features(),
+            features: features_of(config),
             restrict_unauthenticated: instance_meta::restrict_unauthenticated(config),
             skip_thread_containment: Toggle::new(true),
             markup: Markup::sanitizer_allowances(),
         }
     }
+}
+
+/// The feature flag `NodeInfo` adds while Matrix is enabled.
+const MATRIX_FEATURE: &str = "matrix";
+
+/// The shared feature flags of `config`'s instance, with `matrix` last when Matrix is enabled.
+fn features_of(config: &Config) -> Vec<&'static str> {
+    let mut features = instance_meta::features().to_vec();
+    if config.protocols.contains(ProtocolId::Matrix) {
+        features.push(MATRIX_FEATURE);
+    }
+    features
 }
 
 /// The `metadata.suggestions` block.

@@ -10,11 +10,12 @@
 //! The protocol is compiled in by the `matrix` Cargo feature, which is not in
 //! `default`, and an instance runs it when `PROTOCOLS` names `matrix`.
 
-use axum::Router;
+use axum::{Router, routing::MethodRouter};
 use futures::future::BoxFuture;
 use sqlx::PgConnection;
 
 use crate::{
+    api::well_known::WebfingerContribution,
     config::{Config, MatrixConfig},
     error::AppResult,
     jobs::{QUEUE_MATRIX_BACKGROUND, QUEUE_MATRIX_FEDERATION_OUT},
@@ -110,6 +111,35 @@ impl ProtocolAdapter for Matrix {
     /// The Matrix outbound federation and background queues.
     fn job_queues(&self) -> &'static [&'static str] {
         MATRIX_JOB_QUEUES
+    }
+
+    /// The three `/.well-known/matrix/*` documents: `server`, `client` and `support`.
+    ///
+    /// Without the `matrix` feature the adapter is never mounted, and this is empty.
+    fn well_known_routes(&self) -> Vec<(&'static str, MethodRouter<AppState>)> {
+        #[cfg(feature = "matrix")]
+        {
+            crate::matrix::well_known::routes()
+        }
+        #[cfg(not(feature = "matrix"))]
+        {
+            Vec::new()
+        }
+    }
+
+    /// The account's Matrix URI as an alias, when it has a Matrix identity.
+    fn webfinger<'a>(
+        &'a self,
+        state: &'a AppState,
+        user: &'a User,
+    ) -> BoxFuture<'a, AppResult<WebfingerContribution>> {
+        Box::pin(async move {
+            let identity = self.identity(state, user).await?;
+            Ok(WebfingerContribution {
+                aliases: identity.map(|found| found.uri).into_iter().collect(),
+                links: Vec::new(),
+            })
+        })
     }
 
     /// `matrix_identifier`.
@@ -397,15 +427,62 @@ mod tests {
         assert!(discovery_resolver_config("").is_none());
     }
 
-    /// The adapter declares the two Matrix queues and no job kinds or well-known paths.
+    /// The adapter declares the two Matrix queues and no job kinds.
     #[test]
-    fn declares_its_queues_and_mounts_nothing_else() {
+    fn declares_its_queues_and_no_job_kinds() {
         assert_eq!(Matrix.job_handlers().len(), 0);
         assert_eq!(
             Matrix.job_queues(),
             ["matrix_federation_out", "matrix_background"]
         );
-        assert!(Matrix.well_known_routes().is_empty());
-        assert_eq!(Matrix.nodeinfo_protocol(), None);
+        assert_eq!(
+            Matrix.nodeinfo_protocol(),
+            None,
+            "NodeInfo has no name for it"
+        );
+    }
+
+    /// The adapter owns the three `/.well-known/matrix/*` paths.
+    #[cfg(feature = "matrix")]
+    #[test]
+    fn owns_the_three_well_known_paths() {
+        let paths: Vec<&str> = Matrix
+            .well_known_routes()
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "/.well-known/matrix/server",
+                "/.well-known/matrix/client",
+                "/.well-known/matrix/support",
+            ]
+        );
+    }
+
+    /// `WebFinger` lists the Matrix URI once the account has an identity, and nothing before.
+    #[tokio::test]
+    async fn webfinger_aliases_the_matrix_uri_once_claimed() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let state = app_state(db.pool());
+        let user = crate::test_fixtures::local_user(db.pool(), "matrix_finger").await;
+        let mut conn = db.pool().acquire().await.expect("a connection");
+
+        let before = Matrix.webfinger(&state, &user).await.expect("contribution");
+        let claimed = Matrix.claim(&mut conn, &user, "finger", &state).await;
+        let after = Matrix.webfinger(&state, &user).await.expect("contribution");
+
+        assert!(before.aliases.is_empty(), "no identity, no alias");
+        assert_eq!(claimed.expect("claim"), ClaimOutcome::Claimed, "claimed");
+        assert_eq!(
+            after.aliases,
+            [format!(
+                "matrix:u/finger:{}",
+                state.config.matrix.server_name
+            )],
+            "the identifier URI"
+        );
+        assert!(after.links.is_empty(), "no links");
     }
 }

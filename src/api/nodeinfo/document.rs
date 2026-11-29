@@ -215,6 +215,37 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "matrix")]
+    #[test]
+    fn matrix_adds_its_feature_but_no_protocol_name() {
+        let config = config_with_protocols("activitypub,matrix");
+        for version in [SchemaVersion::V20, SchemaVersion::V21] {
+            let document = document_with(version, &config);
+            assert_eq!(
+                document["protocols"],
+                json!(["activitypub"]),
+                "NodeInfo has no name for Matrix"
+            );
+            let mut expected = instance_meta::features().to_vec();
+            expected.push("matrix");
+            assert_eq!(
+                document["metadata"]["features"],
+                json!(expected),
+                "the shared flags, then matrix"
+            );
+        }
+    }
+
+    #[test]
+    fn without_matrix_the_features_are_the_shared_list() {
+        let document = document_with(SchemaVersion::V20, &config_with_protocols("activitypub"));
+        let features = document["metadata"]["features"].as_array().unwrap();
+        assert!(
+            !features.contains(&json!("matrix")),
+            "matrix is not enabled"
+        );
+    }
+
     #[test]
     fn a_fixture_only_instance_lists_no_protocol() {
         let config = config_with_protocols("fixture");

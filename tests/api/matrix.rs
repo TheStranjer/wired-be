@@ -196,3 +196,251 @@ async fn api_v1_responses_are_unchanged_by_matrix() {
         "no Matrix allow list on an app response"
     );
 }
+
+/// The config with `PROTOCOLS` set to `protocols` and `email` as the instance contact.
+fn config_with_contact(protocols: &str, email: Option<&str>) -> Config {
+    let mut config = config_with_protocols(protocols);
+    config.contact_email = email.map(str::to_owned);
+    config
+}
+
+/// `/.well-known/matrix/server` names the public host with port 443 by default.
+#[tokio::test]
+async fn well_known_server_names_the_public_host() {
+    let db = common::test_db().await;
+    let app = common::test_app_with_config(
+        db.pool().clone(),
+        config_with_protocols("activitypub,matrix"),
+    );
+
+    let response = common::TestRequest::get("/.well-known/matrix/server")
+        .send(&app)
+        .await;
+
+    assert_eq!(response.status, StatusCode::OK, "served");
+    assert_eq!(
+        response.json_value(),
+        serde_json::json!({"m.server": "test.example:443"}),
+        "host and the default port"
+    );
+}
+
+/// `/.well-known/matrix/client` names the public URL and allows any origin.
+#[tokio::test]
+async fn well_known_client_names_the_base_url_with_cors() {
+    let db = common::test_db().await;
+    let app = common::test_app_with_config(
+        db.pool().clone(),
+        config_with_protocols("activitypub,matrix"),
+    );
+
+    let response = common::TestRequest::get("/.well-known/matrix/client")
+        .send(&app)
+        .await;
+
+    assert_eq!(response.status, StatusCode::OK, "served");
+    assert_eq!(
+        response.json_value(),
+        serde_json::json!({"m.homeserver": {"base_url": TEST_BASE_URL}}),
+        "the public URL"
+    );
+    assert_eq!(
+        response.header("access-control-allow-origin"),
+        Some("*"),
+        "any origin may read it"
+    );
+}
+
+/// `/.well-known/matrix/support` is the admin contact, or 404 without one.
+#[tokio::test]
+async fn well_known_support_needs_a_contact() {
+    let db = common::test_db().await;
+    let with_contact = common::test_app_with_config(
+        db.pool().clone(),
+        config_with_contact("activitypub,matrix", Some("admin@test.example")),
+    );
+    let without_contact = common::test_app_with_config(
+        db.pool().clone(),
+        config_with_contact("activitypub,matrix", None),
+    );
+
+    let found = common::TestRequest::get("/.well-known/matrix/support")
+        .send(&with_contact)
+        .await;
+    let missing = common::TestRequest::get("/.well-known/matrix/support")
+        .send(&without_contact)
+        .await;
+
+    assert_eq!(found.status, StatusCode::OK, "a contact is set");
+    assert_eq!(
+        found.json_value(),
+        serde_json::json!({"contacts": [{
+            "email_address": "admin@test.example",
+            "role": "m.role.admin",
+        }]}),
+        "the admin contact"
+    );
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "no contact");
+    assert_eq!(
+        missing.json_value()["errcode"],
+        "M_NOT_FOUND",
+        "a Matrix error"
+    );
+}
+
+/// Without `matrix`, none of the three documents exists: the app fallback answers.
+#[tokio::test]
+async fn well_known_documents_are_absent_without_matrix() {
+    let db = common::test_db().await;
+    let app = common::test_app_with_config(
+        db.pool().clone(),
+        config_with_contact("activitypub", Some("admin@test.example")),
+    );
+
+    for path in [
+        "/.well-known/matrix/server",
+        "/.well-known/matrix/client",
+        "/.well-known/matrix/support",
+        "/_matrix/client/versions",
+        "/_matrix/federation/v1/version",
+    ] {
+        let response = common::TestRequest::get(path).send(&app).await;
+        assert_eq!(response.status, StatusCode::NOT_FOUND, "{path} is a 404");
+        assert_eq!(
+            response.header("x-wired-fallback"),
+            Some("1"),
+            "{path} reaches the app fallback"
+        );
+    }
+}
+
+/// `GET /_matrix/client/versions` needs no auth and lists `v1.11` to `v1.15`.
+#[tokio::test]
+async fn client_versions_lists_the_supported_versions() {
+    let db = common::test_db().await;
+    let app = common::test_app_with_config(
+        db.pool().clone(),
+        config_with_protocols("activitypub,matrix"),
+    );
+
+    let response = common::TestRequest::get("/_matrix/client/versions")
+        .send(&app)
+        .await;
+
+    assert_eq!(response.status, StatusCode::OK, "no authentication needed");
+    assert_eq!(
+        response.json_value(),
+        serde_json::json!({
+            "versions": ["v1.11", "v1.12", "v1.13", "v1.14", "v1.15"],
+            "unstable_features": {},
+        }),
+        "the supported versions"
+    );
+    assert_eq!(
+        response.header("access-control-allow-origin"),
+        Some("*"),
+        "Matrix CORS"
+    );
+}
+
+/// `GET /_matrix/federation/v1/version` names `WiredBE` and the crate version.
+#[tokio::test]
+async fn federation_version_names_the_software() {
+    let db = common::test_db().await;
+    let app = common::test_app_with_config(
+        db.pool().clone(),
+        config_with_protocols("activitypub,matrix"),
+    );
+
+    let response = common::TestRequest::get("/_matrix/federation/v1/version")
+        .send(&app)
+        .await;
+
+    assert_eq!(response.status, StatusCode::OK, "served");
+    assert_eq!(
+        response.json_value(),
+        serde_json::json!({"server": {"name": "WiredBE", "version": env!("CARGO_PKG_VERSION")}}),
+        "the software name and version"
+    );
+}
+
+/// `WebFinger` lists the Matrix URI as an alias once the account has a Matrix identity.
+#[tokio::test]
+async fn webfinger_aliases_the_matrix_identifier() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let config = config_with_protocols("activitypub,matrix");
+    let server_name = config.matrix.server_name.clone();
+    let app = common::test_app_with_config(pool.clone(), config);
+    let enrolled = common::create_local_user(&pool, "mxfinger").await;
+    let _plain = common::create_local_user(&pool, "plainfinger").await;
+    let claimed = wired_be::models::matrix_account::insert_new(&pool, enrolled.id, "mxfinger")
+        .await
+        .expect("the claim writes");
+    assert!(claimed, "the localpart was free");
+
+    let with_identity =
+        common::TestRequest::get("/.well-known/webfinger?resource=acct%3Amxfinger%40test.example")
+            .send(&app)
+            .await;
+    let without_identity = common::TestRequest::get(
+        "/.well-known/webfinger?resource=acct%3Aplainfinger%40test.example",
+    )
+    .send(&app)
+    .await;
+
+    assert_eq!(with_identity.status, StatusCode::OK, "resolves");
+    assert_eq!(
+        with_identity.json_value()["aliases"],
+        serde_json::json!([
+            format!("{TEST_BASE_URL}/users/mxfinger"),
+            format!("matrix:u/mxfinger:{server_name}"),
+        ]),
+        "the actor id, then the Matrix URI"
+    );
+    assert_eq!(
+        without_identity.json_value()["aliases"],
+        serde_json::json!([format!("{TEST_BASE_URL}/users/plainfinger")]),
+        "no Matrix identity, no Matrix alias"
+    );
+}
+
+/// `NodeInfo` lists `matrix` in `metadata.features` only while Matrix is enabled.
+#[tokio::test]
+async fn nodeinfo_lists_the_matrix_feature_when_enabled() {
+    let db = common::test_db().await;
+    let with_matrix = common::test_app_with_config(
+        db.pool().clone(),
+        config_with_protocols("activitypub,matrix"),
+    );
+    let without_matrix =
+        common::test_app_with_config(db.pool().clone(), config_with_protocols("activitypub"));
+
+    let enabled = common::TestRequest::get("/nodeinfo/2.1")
+        .send(&with_matrix)
+        .await;
+    let disabled = common::TestRequest::get("/nodeinfo/2.1")
+        .send(&without_matrix)
+        .await;
+
+    assert_eq!(enabled.status, StatusCode::OK, "served");
+    let listed = enabled.json_value()["metadata"]["features"].clone();
+    assert!(
+        listed
+            .as_array()
+            .is_some_and(|list| list.contains(&serde_json::json!("matrix"))),
+        "matrix is listed: {listed}"
+    );
+    assert_eq!(
+        enabled.json_value()["protocols"],
+        serde_json::json!(["activitypub"]),
+        "NodeInfo has no protocol name for Matrix"
+    );
+    let unlisted = disabled.json_value()["metadata"]["features"].clone();
+    assert!(
+        unlisted
+            .as_array()
+            .is_some_and(|list| !list.contains(&serde_json::json!("matrix"))),
+        "matrix is not listed: {unlisted}"
+    );
+}
