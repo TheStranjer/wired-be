@@ -218,7 +218,7 @@ mod tests {
 
     /// `page`'s query text parsed, with the default cap.
     fn page(query: &str) -> PageParams {
-        PageParams::from_query(Some(query), MAX_LIMIT).expect("the fixture page parses")
+        PageParams::from_query(Some(query), MAX_LIMIT)
     }
 
     /// The endorsed ids of `entries`, in the order they came back.

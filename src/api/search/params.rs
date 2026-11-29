@@ -116,14 +116,15 @@ impl SearchParams {
     ///
     /// # Errors
     ///
-    /// [`AppError::BadRequest`](crate::error::AppError) from
-    /// [`PageParams`] for a malformed pagination cursor, and the same for
-    /// an `account_id` that is present, non-empty, and not a valid id.
+    /// [`AppError::BadRequest`](crate::error::AppError) for an `account_id`
+    /// that is present, non-empty, and not a valid id. A malformed
+    /// pagination cursor is no error: [`PageParams`] reads it as the lowest
+    /// id.
     pub(super) fn parse(query: Option<&str>) -> AppResult<Self> {
         let mut found = Self {
             q: String::new(),
-            page: PageParams::from_query_with_default(query, LIST_LIMIT, LIST_CAP)?,
-            text_page: PageParams::from_query_with_default(query, TEXT_LIST_LIMIT, TEXT_LIST_CAP)?,
+            page: PageParams::from_query_with_default(query, LIST_LIMIT, LIST_CAP),
+            text_page: PageParams::from_query_with_default(query, TEXT_LIST_LIMIT, TEXT_LIST_CAP),
             following: false,
             resolve: false,
             resource: Resource::default(),
@@ -238,7 +239,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::{api::search::test_support::parse, config::TEST_BASE_URL};
+    use crate::{api::search::test_support::parse, config::TEST_BASE_URL, pagination::LOWEST_ID};
 
     /// A stored tag row named `name`, for the render tests (the id and the
     /// creation time are what the entity never reads).
@@ -365,13 +366,21 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_cursor_is_a_bad_request() {
-        let err = SearchParams::parse(Some("max_id=nope")).expect_err("a bad cursor is refused");
-        assert_eq!(
-            err.to_string(),
-            "Invalid id",
-            "the shared pagination wording"
-        );
+    fn a_malformed_cursor_is_read_as_the_lowest_id() {
+        for key in ["max_id", "min_id", "since_id"] {
+            let found = SearchParams::parse(Some(&format!("{key}=nope")))
+                .expect("a bad cursor is no refusal");
+            for page in [found.page, found.text_page] {
+                let cursor = match key {
+                    "max_id" => page.max_id,
+                    "min_id" => page.min_id,
+                    _ => page.since_id,
+                };
+                assert_eq!(cursor, Some(LOWEST_ID), "{key} reads as the lowest id");
+            }
+        }
+        let none = parse("q=a");
+        assert_eq!(none.page.max_id, None, "and an absent cursor stays absent");
     }
 
     #[test]

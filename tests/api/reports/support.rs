@@ -89,8 +89,7 @@ pub(super) async fn stored(pool: &PgPool, value: &Value) -> report::Report {
 /// Every report in the database, newest filing first: what a refusal never
 /// adds to and a filing always does.
 pub(super) async fn filings(pool: &PgPool) -> Vec<report::Report> {
-    let page = PageParams::from_query(Some(&format!("limit={MAX_LIMIT}")), MAX_LIMIT)
-        .expect("the fixture page parses");
+    let page = PageParams::from_query(Some(&format!("limit={MAX_LIMIT}")), MAX_LIMIT);
     report::list(pool, page).await.expect("the listing reads")
 }
 

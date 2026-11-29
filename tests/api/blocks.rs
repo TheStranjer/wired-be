@@ -50,8 +50,6 @@ const NO_WRITE_SCOPE: &str = r#"{"error":"Insufficient permissions: write:blocks
 const NO_READ_SCOPE: &str = r#"{"error":"Insufficient permissions: read:blocks."}"#;
 /// The 404 body every account route shares.
 const NOT_FOUND: &str = r#"{"error":"Record not found"}"#;
-/// The 400 body a malformed page cursor gets from the extractor.
-const INVALID_ID: &str = r#"{"error":"Invalid id"}"#;
 /// The two write actions, so the auth and scope loops drive both.
 const ACTIONS: [&str; 2] = ["block", "unblock"];
 
@@ -484,7 +482,7 @@ async fn the_listing_answers_accounts_newest_first() {
 
 /// The listing's page walk: `limit` at a time, `max_id` continuing where a
 /// page ended, `min_id` answered newest-first again, the ends of the walk
-/// carrying no header, and a malformed cursor the extractor's 400.
+/// carrying no header, and a malformed cursor read as the lowest id.
 #[tokio::test]
 async fn the_listing_pages_by_block_row_id() {
     let db = common::test_db().await;
@@ -563,10 +561,14 @@ async fn the_listing_pages_by_block_row_id() {
     let malformed = get(&app, Some(&token), &format!("{BLOCKS}?max_id=nope")).await;
     assert_eq!(
         malformed.status,
-        StatusCode::BAD_REQUEST,
-        "a bad cursor is Pleroma's 400"
+        StatusCode::OK,
+        "a bad cursor is read as the lowest id"
     );
-    assert_eq!(malformed.text(), INVALID_ID);
+    assert_eq!(
+        malformed.json_value(),
+        json!([]),
+        "and a max_id of the lowest id matches nothing"
+    );
 }
 
 /// The listing's cap is Mastodon's 80, not the global 40: a page of 41 blocks

@@ -206,8 +206,8 @@ async fn unendorse_account(
 ///
 /// [`AppError::Unauthorized`] from [`AuthUser`] without a valid user
 /// token; [`AppError::Forbidden`] when the token does not grant
-/// `read:accounts`; [`AppError::BadRequest`] from [`PageParams`] for a
-/// malformed cursor. Any database failure arrives through `?` as
+/// `read:accounts`. A malformed cursor is no error ([`PageParams`] reads it
+/// as the lowest id). Any database failure arrives through `?` as
 /// [`AppError::Database`], and [`set_link_header`](crate::pagination::set_link_header) reports a `Link` value
 /// that is not header-safe as [`AppError::Internal`].
 async fn own_endorsements(

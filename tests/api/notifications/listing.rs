@@ -173,8 +173,16 @@ async fn the_listing_pages_with_its_cursors() {
     );
 
     let garbage = list(&app, &token, "?max_id=not-an-id").await;
-    common::assert_answer(&garbage, StatusCode::BAD_REQUEST, "a cursor that is no id");
-    common::assert_error(&garbage, "Invalid id", "a cursor that is no id");
+    common::assert_answer(&garbage, StatusCode::OK, "a cursor that is no id");
+    assert_eq!(
+        garbage.json_value(),
+        json!([]),
+        "is read as the lowest id, and a max_id of it matches nothing"
+    );
+    assert!(
+        garbage.header("link").is_none(),
+        "and an empty page carries no Link header"
+    );
 }
 
 /// `limit` defaults to twenty and is capped at forty.

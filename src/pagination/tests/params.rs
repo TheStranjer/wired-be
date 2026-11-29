@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn a_missing_or_empty_query_gets_the_defaults() {
     for query in [None, Some(""), Some("foo=bar&baz=1")] {
-        let params = PageParams::from_query(query, MAX_LIMIT).unwrap();
+        let params = PageParams::from_query(query, MAX_LIMIT);
         assert_eq!(
             params,
             PageParams {
@@ -47,16 +47,16 @@ fn a_custom_default_sizes_absent_and_unusable_pages() {
         Some("limit=0"),
         Some("limit=-5"),
     ] {
-        let params = PageParams::from_query_with_default(query, 40, 80).unwrap();
+        let params = PageParams::from_query_with_default(query, 40, 80);
         assert_eq!(params.limit, 40, "default of 40 for query {query:?}");
     }
     for (query, want) in [("limit=5", 5), ("limit=60", 60), ("limit=100", 80)] {
-        let params = PageParams::from_query_with_default(Some(query), 40, 80).unwrap();
+        let params = PageParams::from_query_with_default(Some(query), 40, 80);
         assert_eq!(params.limit, want, "explicit {query} under cap 80");
     }
     // The plain parse keeps Pleroma's 20 as its default.
     assert_eq!(
-        PageParams::from_query(Some("limit=0"), 80).unwrap().limit,
+        PageParams::from_query(Some("limit=0"), 80).limit,
         20,
         "from_query is from_query_with_default at the global default"
     );
@@ -71,7 +71,7 @@ fn a_custom_cap_lets_bigger_pages_through() {
         ("limit=5", 80, 5),
         ("limit=abc", 80, 20),
     ] {
-        let got = PageParams::from_query(Some(query), cap).unwrap();
+        let got = PageParams::from_query(Some(query), cap);
         assert_eq!(got.limit, want, "limit {query} under cap {cap}");
     }
 }
@@ -91,8 +91,7 @@ fn id_params_are_parsed() {
     let short = PageParams::from_query(
         Some(&format!("max_id={}", MAX_ID.replace('-', ""))),
         MAX_LIMIT,
-    )
-    .unwrap();
+    );
     assert_eq!(
         short.max_id,
         Some(parse_id(MAX_ID).unwrap()),
@@ -101,25 +100,61 @@ fn id_params_are_parsed() {
 }
 
 #[test]
-fn an_id_param_that_is_not_an_id_is_a_bad_request() {
-    for value in ["nope", "not-an-id", "", SINCE_ID.replace('0', "g").as_str()] {
-        for key in ["max_id", "min_id", "since_id"] {
-            let query = format!("{key}={value}");
-            let err = PageParams::from_query(Some(&query), MAX_LIMIT)
-                .expect_err(&format!("{query} must be rejected"));
-            assert!(
-                matches!(err, AppError::BadRequest(_)),
-                "{query} is a 400, not {err}"
-            );
-            assert_eq!(err.to_string(), "Invalid id", "message for {query}");
-            let response = err.into_response();
-            assert_eq!(
-                response.status(),
-                StatusCode::BAD_REQUEST,
-                "status for {query}"
-            );
-        }
+fn an_id_param_that_is_not_an_id_is_read_as_the_lowest_id() {
+    for value in [
+        "0",
+        "1",
+        "nope",
+        "abc",
+        "NaN",
+        "not-an-id",
+        "",
+        SINCE_ID.replace('0', "g").as_str(),
+    ] {
+        let query = format!("max_id={value}&min_id={value}&since_id={value}");
+        let params = parse_query(&query);
+        assert_eq!(params.max_id, Some(LOWEST_ID), "max_id of {value:?}");
+        assert_eq!(params.min_id, Some(LOWEST_ID), "min_id of {value:?}");
+        assert_eq!(params.since_id, Some(LOWEST_ID), "since_id of {value:?}");
     }
+}
+
+#[test]
+fn the_lowest_id_is_the_nil_uuid() {
+    assert_eq!(
+        LOWEST_ID.to_string(),
+        "00000000-0000-0000-0000-000000000000",
+        "the lowest id"
+    );
+    let nil = parse_query("max_id=00000000-0000-0000-0000-000000000000");
+    assert_eq!(nil.max_id, Some(LOWEST_ID), "the nil id parses as itself");
+}
+
+#[test]
+fn an_absent_cursor_stays_absent_beside_a_junk_one() {
+    let params = parse_query("since_id=0");
+    assert_eq!(params.since_id, Some(LOWEST_ID), "the junk one");
+    assert_eq!(params.max_id, None, "max_id is absent");
+    assert_eq!(params.min_id, None, "min_id is absent");
+}
+
+#[test]
+fn a_junk_cursor_keysets_like_the_lowest_id() {
+    assert_eq!(
+        keyset_sql("max_id=abc", "id"),
+        "SELECT id FROM statuses WHERE 1=1 AND id < $1 ORDER BY id DESC LIMIT $2",
+        "a junk max_id still bounds from above, so it matches nothing"
+    );
+    assert_eq!(
+        keyset_sql("since_id=0", "id"),
+        "SELECT id FROM statuses WHERE 1=1 AND id > $1 ORDER BY id DESC LIMIT $2",
+        "a junk since_id stays descending"
+    );
+    assert_eq!(
+        keyset_sql("min_id=NaN", "id"),
+        "SELECT id FROM statuses WHERE 1=1 AND id > $1 ORDER BY id ASC LIMIT $2",
+        "a junk min_id still pages ascending"
+    );
 }
 
 #[test]
@@ -169,16 +204,18 @@ async fn the_extractor_parses_the_request_uri_with_the_default_cap() {
     let capped_parts = parts_for(&format!(
         "/api/v1/timelines/public?limit=100&min_id={MIN_ID}"
     ));
-    let capped = PageParams::with_cap(80, &capped_parts).unwrap();
+    let capped = PageParams::with_cap(80, &capped_parts);
     assert_eq!(capped.limit, 80, "with_cap raises the cap");
     assert_eq!(capped.min_id, Some(parse_id(MIN_ID).unwrap()), "min_id");
 }
 
 #[tokio::test]
-async fn the_extractor_rejects_a_malformed_id() {
-    let mut parts = parts_for("/api/v1/timelines/home?max_id=nope");
-    let err = PageParams::from_request_parts(&mut parts, &())
+async fn the_extractor_reads_a_malformed_id_as_the_lowest_id() {
+    let mut parts = parts_for("/api/v1/timelines/home?max_id=nope&since_id=0&min_id=NaN");
+    let params = PageParams::from_request_parts(&mut parts, &())
         .await
-        .expect_err("a bogus id must reject");
-    assert_eq!(err.to_string(), "Invalid id", "the rejection message");
+        .expect("a bogus id is no rejection");
+    assert_eq!(params.max_id, Some(LOWEST_ID), "max_id");
+    assert_eq!(params.since_id, Some(LOWEST_ID), "since_id");
+    assert_eq!(params.min_id, Some(LOWEST_ID), "min_id");
 }

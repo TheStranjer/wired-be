@@ -40,8 +40,6 @@ const NO_WRITE_SCOPE: &str = r#"{"error":"Insufficient permissions: write:accoun
 const NO_READ_SCOPE: &str = r#"{"error":"Insufficient permissions: read:accounts."}"#;
 /// The 404 body every account route shares.
 const NOT_FOUND: &str = r#"{"error":"Record not found"}"#;
-/// The 400 body a malformed page cursor gets from the extractor.
-const INVALID_ID: &str = r#"{"error":"Invalid id"}"#;
 
 /// The relationship JSON for `target` with nothing recorded about them:
 /// every flag at the documented default — `showing_reblogs` true, `note`
@@ -553,7 +551,7 @@ async fn own_endorsements_requires_read_accounts_of_a_user() {
 /// The page walks by endorsement row id: `limit` cuts the newest rows,
 /// the `Link` cursors continue where the page ended (`max_id` older,
 /// `min_id` newer, still answered newest-first), a walk off the end is
-/// the empty array, and a malformed cursor is the extractor's 400.
+/// the empty array, and a malformed cursor is read as the lowest id.
 #[tokio::test]
 async fn own_endorsements_pages_by_endorsement_id() {
     let db = common::test_db().await;
@@ -633,10 +631,14 @@ async fn own_endorsements_pages_by_endorsement_id() {
     let garbage = get(&app, Some(&token), "/api/v1/endorsements?max_id=nope").await;
     assert_eq!(
         garbage.status,
-        StatusCode::BAD_REQUEST,
-        "a malformed cursor is the extractor's 400"
+        StatusCode::OK,
+        "a malformed cursor is read as the lowest id"
     );
-    assert_eq!(garbage.text(), INVALID_ID, "the shared body");
+    assert_eq!(
+        garbage.json_value(),
+        json!([]),
+        "and a max_id of the lowest id matches nothing"
+    );
 }
 
 /// `GET /api/v1/accounts/{id}/endorsements` and its
@@ -752,8 +754,12 @@ async fn account_endorsements_misses_are_404_and_401() {
             &list_path(prefix, &alice.id.to_string(), "?max_id=nope"),
         )
         .await;
-        assert_eq!(cursors.status, StatusCode::BAD_REQUEST, "bad cursor");
-        assert_eq!(cursors.text(), INVALID_ID, "the extractor's body");
+        assert_eq!(cursors.status, StatusCode::OK, "a bad cursor is no 400");
+        assert_eq!(
+            cursors.json_value(),
+            json!([]),
+            "it is the lowest id, which matches nothing"
+        );
     }
 }
 

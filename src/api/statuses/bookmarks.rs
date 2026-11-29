@@ -231,9 +231,9 @@ pub(super) async fn unbookmark_status(
 ///
 /// [`AppError::Unauthorized`] from [`AuthUser`] without a valid user
 /// token; [`AppError::Forbidden`] when the token does not grant
-/// `read:bookmarks`; [`AppError::BadRequest`] from the page parameters
-/// for a malformed cursor or from [`folder_filter`] for a malformed
-/// `folder_id`. Any database failure arrives through `?` as
+/// `read:bookmarks`; [`AppError::BadRequest`] from [`folder_filter`] for a
+/// malformed `folder_id` (a malformed cursor is no error, the page
+/// parameters read it as the lowest id). Any database failure arrives through `?` as
 /// [`AppError::Database`], and [`set_link_header`] reports a `Link` value
 /// that is not header-safe as [`AppError::Internal`].
 pub(super) async fn list_bookmarks(

@@ -46,8 +46,6 @@ pub(super) const HIDDEN_FAVOURITES: &str = r#"{"error":"Can't get favorites"}"#;
 /// The 403 body a presented token without `read:favourites` gets from the
 /// optional gate.
 pub(super) const NO_FAV_SCOPE: &str = r#"{"error":"Insufficient permissions: read:favourites."}"#;
-/// The 400 body of a malformed pagination cursor.
-pub(super) const BAD_ID: &str = r#"{"error":"Invalid id"}"#;
 
 /// One fixture request: the requested account's id as the entity shows it,
 /// next to the id of the `follows` row the page keys on.

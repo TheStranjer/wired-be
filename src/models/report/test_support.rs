@@ -86,7 +86,7 @@ pub(super) async fn citation_count(pool: &PgPool) -> i64 {
 
 /// Page params built from a query string, the way the extractor makes them.
 pub(super) fn page(query: &str) -> PageParams {
-    PageParams::from_query(Some(query), MAX_LIMIT).expect("the fixture page parses")
+    PageParams::from_query(Some(query), MAX_LIMIT)
 }
 
 /// The `{TEST_BASE_URL}/activities/{uuid}` id [`create`] minted for a

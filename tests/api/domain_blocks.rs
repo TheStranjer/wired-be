@@ -47,8 +47,6 @@ const NO_WRITE_SCOPE: &str = r#"{"error":"Insufficient permissions: write:blocks
 const MISSING_DOMAIN: &str = r#"{"error":"Missing parameter: domain"}"#;
 /// The 422 body for a domain that normalises to nothing blockable.
 const INVALID_DOMAIN: &str = r#"{"error":"Invalid domain"}"#;
-/// The 400 body of a malformed page cursor (decision 8, Pleroma's text).
-const INVALID_ID: &str = r#"{"error":"Invalid id"}"#;
 /// The `{}` body both writes answer (Pleroma's `json(conn, %{})`).
 const EMPTY_OBJECT: &str = "{}";
 
@@ -471,10 +469,14 @@ async fn the_listing_pages_key_on_block_row_ids_and_link() {
     let malformed = list(&app, Some(&token), "?max_id=not-an-id").await;
     assert_eq!(
         malformed.status,
-        StatusCode::BAD_REQUEST,
-        "a bad cursor is Pleroma's 400"
+        StatusCode::OK,
+        "a bad cursor is read as the lowest id"
     );
-    assert_eq!(malformed.text(), INVALID_ID);
+    assert_eq!(
+        malformed.json_value(),
+        json!([]),
+        "and a max_id of the lowest id matches nothing"
+    );
 }
 
 /// All three routes demand a user token: no token is the 401, an invalid

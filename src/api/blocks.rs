@@ -173,7 +173,7 @@ async fn unblock_account(
 ///
 /// [`AppError::Unauthorized`](crate::error::AppError::Unauthorized) from [`AuthUser`] without a valid user token;
 /// [`AppError::Forbidden`](crate::error::AppError::Forbidden) when the token does not grant `read:blocks`;
-/// [`AppError::BadRequest`](crate::error::AppError::BadRequest) from [`PageParams`] for a malformed cursor. Any
+/// A malformed cursor is no error: [`PageParams`] reads it as the lowest id. Any
 /// database failure arrives through `?` as [`AppError::Database`](crate::error::AppError::Database), and
 /// [`set_link_header`](crate::pagination::set_link_header) reports a `Link` value that is not header-safe as
 /// [`AppError::Internal`](crate::error::AppError::Internal).
@@ -183,7 +183,7 @@ async fn list_blocks(
     OriginalUri(uri): OriginalUri,
 ) -> AppResult<(HeaderMap, Json<Vec<Account>>)> {
     auth.require(READ_BLOCKS)?;
-    let page = PageParams::from_query(uri.query(), ACCOUNT_LIST_MAX_LIMIT)?;
+    let page = PageParams::from_query(uri.query(), ACCOUNT_LIST_MAX_LIMIT);
     let entries = block::blocking_page(&state.db, auth.0.id, page).await?;
     debug!(
         count = entries.len(),

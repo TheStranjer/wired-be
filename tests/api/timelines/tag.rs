@@ -4,7 +4,7 @@
 //! subtraction, the `local`/`remote`/`only_media`/`with_muted`/
 //! `exclude_visibilities[]` narrows, the `Link`-keyed id cursor, the
 //! optional auth with its `read:statuses` scope, and the empty page, the
-//! normalizes-to-nothing 404 and the malformed-cursor 400.
+//! normalizes-to-nothing 404 and the malformed cursor read as the lowest id.
 
 use axum::http::StatusCode;
 use serde_json::Value;
@@ -424,18 +424,28 @@ async fn a_tag_that_normalizes_to_nothing_is_the_json_404() {
     }
 }
 
-/// A malformed pagination cursor is the 400 "Invalid id" every keyset
-/// listing here answers with.
+/// A malformed pagination cursor is read as the lowest id, as every keyset
+/// listing here does: `max_id` matches nothing, `since_id` bounds nothing.
 #[tokio::test]
-async fn a_malformed_cursor_is_a_bad_request() {
+async fn a_malformed_cursor_is_read_as_the_lowest_id() {
     let db = common::test_db().await;
-    let app = common::test_app(db.pool().clone());
+    let pool = db.pool().clone();
+    let alice = common::create_local_user(&pool, "alice").await;
+    let post = tagged(&pool, &alice, "#anything goes").await;
+    let app = common::test_app(pool);
 
-    let response = get(&app, None, &format!("{TAG}/anything?max_id=nope")).await;
+    let max = get(&app, None, &format!("{TAG}/anything?max_id=nope")).await;
+    assert_eq!(max.status, StatusCode::OK, "a bogus max_id is no 400");
     assert_eq!(
-        response.status,
-        StatusCode::BAD_REQUEST,
-        "a bogus cursor is the 400"
+        ids(&max.json_value()),
+        Vec::<String>::new(),
+        "and matches nothing"
     );
-    common::assert_error(&response, "Invalid id", "a bogus cursor");
+    let since = get(&app, None, &format!("{TAG}/anything?since_id=0")).await;
+    assert_eq!(since.status, StatusCode::OK, "a since_id of 0 is no 400");
+    assert_eq!(
+        ids(&since.json_value()),
+        newest_first(&[&post]),
+        "and bounds nothing"
+    );
 }

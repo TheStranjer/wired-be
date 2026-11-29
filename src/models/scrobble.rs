@@ -307,12 +307,12 @@ mod tests {
 
     /// The default page parameters: limit 20, no cursors.
     fn page() -> PageParams {
-        PageParams::from_query(None, MAX_LIMIT).expect("an empty query paginates")
+        PageParams::from_query(None, MAX_LIMIT)
     }
 
     /// The page parameters of `query`.
     fn page_of(query: &str) -> PageParams {
-        PageParams::from_query(Some(query), MAX_LIMIT).expect("the fixture query paginates")
+        PageParams::from_query(Some(query), MAX_LIMIT)
     }
 
     /// The titles of `rows`, in row order.

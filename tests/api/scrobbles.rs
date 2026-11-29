@@ -568,20 +568,20 @@ async fn the_listing_pages_by_id_cursor_and_links() {
     let bad_page = list(&app, Some(&token), &account_path(&alice, "?max_id=nope")).await;
     assert_eq!(
         bad_page.status,
-        StatusCode::BAD_REQUEST,
-        "while a malformed cursor is Pleroma's 400"
+        StatusCode::OK,
+        "while a malformed cursor is read as the lowest id"
     );
     assert_eq!(
         bad_page.json_value(),
-        error_body("Invalid id"),
-        "with its message"
+        json!([]),
+        "and a max_id of the lowest id matches nothing"
     );
 
     let bad_both = list(&app, Some(&token), &list_path("not-an-id", "?max_id=nope")).await;
     assert_eq!(
         bad_both.status,
-        StatusCode::BAD_REQUEST,
-        "and the cursor wins: the page extractor runs before the handler"
+        StatusCode::NOT_FOUND,
+        "and the account segment is still the 404 beside a malformed cursor"
     );
 }
 

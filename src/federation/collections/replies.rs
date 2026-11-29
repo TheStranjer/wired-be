@@ -62,7 +62,7 @@ pub async fn replies_document(
         let total = status::public_replies_count(pool, object.id).await?;
         return Ok(collection_root(&id, COLLECTION, Some(total), config));
     }
-    let page = keyset_page(query, REPLIES_PAGE_SIZE)?;
+    let page = keyset_page(query, REPLIES_PAGE_SIZE);
     let (authors, prefix) = if flag_set(query, ONLY_OTHER_ACCOUNTS) {
         (ReplyAuthors::Others(object.user_id), OTHER_ACCOUNTS_PREFIX)
     } else {
@@ -115,7 +115,7 @@ pub async fn context_document(
             config,
         ));
     }
-    let page = keyset_page(query, CONTEXT_PAGE_SIZE)?;
+    let page = keyset_page(query, CONTEXT_PAGE_SIZE);
     let rows = status::public_context_page(pool, conversation_id, &page).await?;
     let links = ascending_links(&id, query, "", &row_ids(&rows), page.limit);
     Ok(ordered_collection_page(&links, object_ids(&rows), config))

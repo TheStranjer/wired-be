@@ -210,7 +210,7 @@ async fn unmute_account(
 ///
 /// [`AppError::Unauthorized`](crate::error::AppError::Unauthorized) from [`AuthUser`] without a valid user token;
 /// [`AppError::Forbidden`](crate::error::AppError::Forbidden) when the token does not grant `read:mutes`;
-/// [`AppError::BadRequest`](crate::error::AppError::BadRequest) from [`PageParams`] for a malformed cursor. Any
+/// A malformed cursor is no error: [`PageParams`] reads it as the lowest id. Any
 /// database failure arrives through `?` as [`AppError::Database`](crate::error::AppError::Database), and
 /// [`set_link_header`](crate::pagination::set_link_header) reports a `Link` value that is not header-safe as
 /// [`AppError::Internal`](crate::error::AppError::Internal).
@@ -220,7 +220,7 @@ async fn list_mutes(
     OriginalUri(uri): OriginalUri,
 ) -> AppResult<(HeaderMap, Json<Vec<Account>>)> {
     auth.require(READ_MUTES)?;
-    let page = PageParams::from_query(uri.query(), ACCOUNT_LIST_MAX_LIMIT)?;
+    let page = PageParams::from_query(uri.query(), ACCOUNT_LIST_MAX_LIMIT);
     let entries = mute::muting_page(&state.db, auth.0.id, page).await?;
     debug!(
         count = entries.len(),

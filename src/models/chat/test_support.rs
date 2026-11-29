@@ -69,7 +69,7 @@ pub(super) fn with_extras(text: &str, attachment: Uuid, ap_id: &str) -> NewChatM
 
 /// Page params from a query string, the way the extractor makes them.
 pub(super) fn page(query: &str) -> PageParams {
-    PageParams::from_query(Some(query), MAX_LIMIT).unwrap()
+    PageParams::from_query(Some(query), MAX_LIMIT)
 }
 
 /// Every chat of `user_id`, newest activity first.

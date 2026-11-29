@@ -56,8 +56,8 @@
 //!
 //! What the reads owe no 422: this module answers an unusable id with the
 //! show route's 404 and the batch route's silent skip, and the only
-//! request shapes beyond those are the pagination cursors' 400. The create
-//! and the edit route do owe them: every refusal
+//! request shapes beyond those are the bookmarks' `folder_id` 400. The
+//! create and the edit route do owe them: every refusal
 //! [`crate::services::create_status`] documents is their 422 — plus the
 //! edit's own `"Cannot edit a reblog"` — on top of the extractor's 401 and
 //! the scope gate's 403.

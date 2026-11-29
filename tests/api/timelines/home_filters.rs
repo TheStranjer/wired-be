@@ -1,7 +1,8 @@
 //! The home timeline's narrowing parameters and gate: `exclude_visibilities[]`
 //! dropping the named rows, `reply_visibility` narrowing the replies —
 //! `exclude_replies` ignored, an unknown spelling the 422 — and the
-//! user-token demand for `read:statuses` with the malformed cursor's 400.
+//! user-token demand for `read:statuses` with the malformed cursor read as
+//! the lowest id.
 
 use axum::http::StatusCode;
 use wired_be::models::status::Visibility;
@@ -177,7 +178,7 @@ async fn an_unknown_home_reply_visibility_is_the_422() {
 /// token is the 401 "Invalid credentials" and a broken one the 401 "The
 /// access token is invalid"; an app-only token and a user token without the
 /// scope are the 403s; a granted token reads its page. A malformed cursor
-/// is the 400 "Invalid id" every keyset listing here answers with.
+/// is read as the lowest id, as every keyset listing here does.
 #[tokio::test]
 async fn home_requires_a_user_token_granting_read_statuses() {
     let db = common::test_db().await;
@@ -232,8 +233,12 @@ async fn home_requires_a_user_token_granting_read_statuses() {
     let bad_cursor = get(&app, Some(&reader), &format!("{HOME}?max_id=nope")).await;
     assert_eq!(
         bad_cursor.status,
-        StatusCode::BAD_REQUEST,
-        "a bogus cursor is the 400"
+        StatusCode::OK,
+        "a bogus cursor is read as the lowest id, not refused"
     );
-    common::assert_error(&bad_cursor, "Invalid id", "a bogus cursor");
+    assert_eq!(
+        ids(&bad_cursor.json_value()),
+        Vec::<String>::new(),
+        "and a max_id of the lowest id matches nothing"
+    );
 }

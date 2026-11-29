@@ -40,8 +40,6 @@ const NO_WRITE_SCOPE: &str = r#"{"error":"Insufficient permissions: write:mutes 
 const NO_READ_SCOPE: &str = r#"{"error":"Insufficient permissions: read:mutes."}"#;
 /// The 404 body every account route shares.
 const NOT_FOUND: &str = r#"{"error":"Record not found"}"#;
-/// The 400 body a malformed page cursor gets from the extractor.
-const INVALID_ID: &str = r#"{"error":"Invalid id"}"#;
 /// The prefix of the 422 body a parameter of the wrong shape gets from the
 /// extractor (decision 10), whatever the detail serde added.
 const INVALID_PARAMS: &str = r#"{"error":"Invalid parameters: "#;

@@ -459,7 +459,7 @@ async fn a_local_counterpart_is_never_delivered_to() {
     let page = chat::messages_page(
         &pool,
         bobs_chat.id,
-        PageParams::from_query(Some("limit=10"), MAX_LIMIT).expect("the page parses"),
+        PageParams::from_query(Some("limit=10"), MAX_LIMIT),
     )
     .await
     .expect("bob's messages read");

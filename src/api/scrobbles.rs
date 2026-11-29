@@ -37,8 +37,8 @@
 //!   scrobbles, anyone else only the `public` and `unlisted` ones, which is
 //!   what Pleroma's address filter leaves of a `private` or `direct` `Listen`
 //!   for a stranger. An id that is malformed, unknown or deactivated is the
-//!   one 404 of [`account_or_404`], and a malformed pagination cursor the 400
-//!   "Invalid id" that [`PageParams`] answers before the handler runs at all.
+//!   one 404 of [`account_or_404`]; a malformed pagination cursor is no
+//!   error, [`PageParams`] reads it as the lowest id.
 //!
 //! Pleroma's `index` also caps the listing at the account's *recent* listens
 //! (its `now playing` window); the ticket lists every scrobble newest first,
@@ -139,7 +139,7 @@ async fn create_scrobble(
 ///
 /// [`AppError::Unauthorized`] from [`MaybeAuthUser`] for an invalid token;
 /// [`AppError::NotFound`] for a malformed, unknown or deactivated account id;
-/// [`AppError::BadRequest`] from [`PageParams`] for a malformed cursor. Any
+/// A malformed cursor is no error ([`PageParams`] reads it as the lowest id). Any
 /// database failure arrives through `?` as [`AppError::Database`], and
 /// [`set_link_header`] reports a `Link` value that is not header-safe as
 /// [`AppError::Internal`].
@@ -375,7 +375,7 @@ mod tests {
 
     /// The page parameters of `query`, the endpoint's own cap.
     fn page_of(query: &str) -> PageParams {
-        PageParams::from_query(Some(query), MAX_LIMIT).expect("the fixture query paginates")
+        PageParams::from_query(Some(query), MAX_LIMIT)
     }
 
     #[test]

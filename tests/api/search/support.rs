@@ -31,7 +31,7 @@ pub(super) const OFFSET_UNAUTHENTICATED: &str =
 /// The 403 body of a combined search whose presented token lacks
 /// `read:search`.
 pub(super) const NO_READ_SEARCH: &str = "Insufficient permissions: read:search.";
-/// The 400 body of an unreadable pagination cursor.
+/// The 400 body of an unreadable author id.
 pub(super) const INVALID_ID: &str = "Invalid id";
 /// The 429 body of the spent `search` bucket.
 pub(super) const THROTTLED: &str = "Throttled";

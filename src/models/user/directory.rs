@@ -130,7 +130,7 @@ mod tests {
 
     /// The directory page `query` asks for, with this endpoint's page sizes.
     fn directory_page_params(query: &str) -> PageParams {
-        PageParams::from_query_with_default(Some(query), 40, 80).expect("the fixture page parses")
+        PageParams::from_query_with_default(Some(query), 40, 80)
     }
 
     #[tokio::test]

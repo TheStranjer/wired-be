@@ -11,7 +11,7 @@
 //! requests proceed, a bad token is the 401); pending follows excluded
 //! from every listing; remote mirrors listed alongside local accounts;
 //! locked accounts' lists as visible as any other's; every account miss
-//! the same 404 and a malformed cursor the extractor's 400; and each
+//! the same 404 and a malformed cursor read as the lowest id; and each
 //! entry embedding the viewer's `pleroma.relationship`.
 
 #![cfg(test)]
@@ -566,10 +566,10 @@ async fn the_listings_gate_on_read_accounts_when_authenticated() {
 
 /// Every account miss is Pleroma's 404 on both routes: an id that parses
 /// but names no row, an id that is not uuid text, and a deactivated
-/// account. A malformed cursor is the page extractor's 400, which runs
-/// ahead of the handler's lookup.
+/// account. A malformed cursor is read as the lowest id and changes no
+/// answer.
 #[tokio::test]
-async fn unknown_accounts_are_404_and_bad_cursors_400() {
+async fn unknown_accounts_are_404_and_bad_cursors_read_as_the_lowest_id() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let ghost = common::create_local_user_with(&pool, "ghost", |mut new| {
@@ -596,20 +596,20 @@ async fn unknown_accounts_are_404_and_bad_cursors_400() {
         let bad_page = list(&app, None, &alice.id, side, "?max_id=nope").await;
         assert_eq!(
             bad_page.status,
-            StatusCode::BAD_REQUEST,
-            "a malformed cursor is Pleroma's 400, {side}"
+            StatusCode::OK,
+            "a malformed cursor is read as the lowest id, {side}"
         );
         assert_eq!(
             bad_page.json_value(),
-            json!({"error": "Invalid id"}),
-            "with its message"
+            json!([]),
+            "and a max_id of the lowest id matches nothing"
         );
 
         let unknown_and_bad = raw_list(&app, None, &missing, side, "?since_id=nope").await;
         assert_eq!(
             unknown_and_bad.status,
-            StatusCode::BAD_REQUEST,
-            "and the cursor wins: the page extractor runs before the handler"
+            StatusCode::NOT_FOUND,
+            "and an unknown account is still the 404 beside a malformed cursor"
         );
     }
 }

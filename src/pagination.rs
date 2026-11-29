@@ -19,6 +19,7 @@
 //! `add_link_headers` (`lib/pleroma/web/controller_helper.ex`).
 
 use std::borrow::Cow;
+use std::convert::Infallible;
 use std::fmt;
 use std::future::{self, Future};
 
@@ -51,8 +52,16 @@ pub const MAX_LIMIT: i64 = 40;
 /// Mastodon's account-list limit (80), above [`MAX_LIMIT`].
 pub const ACCOUNT_LIST_MAX_LIMIT: i64 = 80;
 
-/// 400 body for an id query parameter that is not a valid id.
+/// 400 body for an ordinal cursor that is not a number.
 const INVALID_ID: &str = "Invalid id";
+
+/// The lowest possible id, the nil UUID: what a `max_id`, `min_id` or
+/// `since_id` that is present but is no id is read as.
+///
+/// No row's id is at or below it, so a `max_id` of it matches nothing and a
+/// `min_id` or `since_id` of it bounds nothing from below — Mastodon's answers
+/// for a cursor of `0`.
+pub const LOWEST_ID: Uuid = Uuid::nil();
 
 /// The pagination query parameters of a request, parsed and defaulted.
 ///
@@ -91,11 +100,12 @@ impl PageParams {
     /// Duplicate keys: the last occurrence wins, as when a query-param map
     /// folds them. Unrelated keys are ignored.
     ///
-    /// # Errors
-    ///
-    /// [`AppError::BadRequest`] with `"Invalid id"` when `max_id`, `min_id`
-    /// or `since_id` is present but is not a valid id.
-    pub fn from_query(query: Option<&str>, cap: i64) -> Result<Self, AppError> {
+    /// A `max_id`, `min_id` or `since_id` that is present but is not a valid
+    /// id (`0`, `abc`, `NaN`, an empty value) is read as [`LOWEST_ID`], the
+    /// lowest possible id, the way Mastodon reads junk as `0`; the request is
+    /// never refused for its cursor.
+    #[must_use]
+    pub fn from_query(query: Option<&str>, cap: i64) -> Self {
         Self::from_query_with_default(query, DEFAULT_LIMIT, cap)
     }
 
@@ -104,34 +114,24 @@ impl PageParams {
     /// `default_limit` rows when `limit` is absent or unusable, where the
     /// plain parse falls back to Pleroma's 20. `cap` still bounds an
     /// explicit `limit` the way [`Self::from_query`] caps it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::from_query`].
-    pub fn from_query_with_default(
-        query: Option<&str>,
-        default_limit: i64,
-        cap: i64,
-    ) -> Result<Self, AppError> {
+    #[must_use]
+    pub fn from_query_with_default(query: Option<&str>, default_limit: i64, cap: i64) -> Self {
         let raw = raw_params(query);
-        Ok(Self {
-            max_id: id_param(raw.max_id.as_deref())?,
-            min_id: id_param(raw.min_id.as_deref())?,
-            since_id: id_param(raw.since_id.as_deref())?,
+        Self {
+            max_id: raw.max_id.as_deref().map(id_param),
+            min_id: raw.min_id.as_deref().map(id_param),
+            since_id: raw.since_id.as_deref().map(id_param),
             limit: clamp_limit(raw.limit.as_deref(), default_limit, cap),
             offset: parse_offset(raw.offset.as_deref()),
-        })
+        }
     }
 
     /// [`Self::from_query`] on the request's query string with a custom
     /// `limit` cap: an endpoint documented to accept pages up to 80 extracts
-    /// `PageParams::with_cap(80, &parts)?` instead of taking [`Self`] as an
+    /// `PageParams::with_cap(80, &parts)` instead of taking [`Self`] as an
     /// extractor argument.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::from_query`].
-    pub fn with_cap(cap: i64, parts: &Parts) -> Result<Self, AppError> {
+    #[must_use]
+    pub fn with_cap(cap: i64, parts: &Parts) -> Self {
         Self::from_query(parts.uri.query(), cap)
     }
 
@@ -164,21 +164,21 @@ impl PageParams {
 }
 
 /// The default-cap extractor: a handler argument `page: PageParams` parses
-/// the query string with the [`MAX_LIMIT`] cap; a malformed id rejects as an
-/// [`AppError`] (decision 8). Endpoints with a higher cap use
+/// the query string with the [`MAX_LIMIT`] cap and never rejects: a malformed
+/// id is read as [`LOWEST_ID`]. Endpoints with a higher cap use
 /// [`PageParams::with_cap`] inside the handler (an extractor cannot take the
 /// cap as an argument).
 impl<S> FromRequestParts<S> for PageParams
 where
     S: Send + Sync,
 {
-    type Rejection = AppError;
+    type Rejection = Infallible;
 
     fn from_request_parts(
         parts: &mut Parts,
         _state: &S,
     ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        future::ready(Self::with_cap(MAX_LIMIT, parts))
+        future::ready(Ok(Self::with_cap(MAX_LIMIT, parts)))
     }
 }
 
@@ -391,7 +391,7 @@ fn limit_or_all(text: Option<&str>, cap: i64) -> Option<i64> {
 
 /// The pagination keys found in a query string; anything else is never
 /// looked at. A present-but-empty value stays present (an empty id is
-/// invalid, not absent).
+/// junk, read as [`LOWEST_ID`], not absent).
 #[derive(Debug, Default)]
 struct RawParams<'a> {
     /// Raw text of `max_id`.
@@ -421,15 +421,15 @@ impl<'a> RawParams<'a> {
     }
 }
 
-/// One id parameter: `None` when absent, the id when it parses, a 400
-/// `"Invalid id"` when it is present but not a valid id.
-fn id_param(text: Option<&str>) -> Result<Option<Uuid>, AppError> {
-    let Some(text) = text else {
-        return Ok(None);
-    };
-    parse_id(text)
-        .map(Some)
-        .ok_or_else(|| AppError::BadRequest(INVALID_ID.to_owned()))
+/// One present id cursor: the id when it parses, [`LOWEST_ID`] when it is
+/// not a valid id (an absent cursor never reaches here, it stays `None`).
+///
+/// Mastodon reads a cursor it cannot parse (`0`, `abc`, `NaN`) as `0`, the
+/// lowest id, and the keyset comparison then gives its answers with no special
+/// case: no lower bound for `since_id` and `min_id`, an empty page for
+/// `max_id`.
+fn id_param(text: &str) -> Uuid {
+    parse_id(text).unwrap_or(LOWEST_ID)
 }
 
 /// `limit`: absent, non-numeric or non-positive text falls back to the

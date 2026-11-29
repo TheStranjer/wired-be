@@ -211,7 +211,7 @@ mod tests {
     /// The default page from `query`, as the endpoint parses it.
     fn page(query: &str) -> PageParams {
         use crate::pagination::MAX_LIMIT;
-        PageParams::from_query(Some(query), MAX_LIMIT).expect("fixture cursors parse")
+        PageParams::from_query(Some(query), MAX_LIMIT)
     }
 
     /// [`page_for_user`]'s ids, newest first.

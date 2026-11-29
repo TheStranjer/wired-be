@@ -248,8 +248,8 @@ pub(crate) async fn account_filter(
 ///
 /// [`Unauthorized`](crate::error::AppError::Unauthorized) /
 /// [`Forbidden`](crate::error::AppError::Forbidden) from [`AuthUser`] and
-/// the `read:notifications` check; [`BadRequest`](crate::error::AppError::BadRequest)
-/// from [`PageParams`] for a malformed cursor;
+/// the `read:notifications` check ([`PageParams`] reads a malformed cursor
+/// as the lowest id, never refuses it);
 /// [`Unprocessable`](crate::error::AppError::Unprocessable) for an
 /// `expand_accounts` outside the two modes;
 /// [`NotFound`](crate::error::AppError::NotFound) for an `account_id`
@@ -322,7 +322,7 @@ pub(crate) async fn unread_count(
 ) -> AppResult<Json<Value>> {
     auth.require(READ_NOTIFICATIONS)?;
     let page =
-        PageParams::from_query_with_default(uri.query(), UNREAD_DEFAULT_LIMIT, UNREAD_MAX_LIMIT)?;
+        PageParams::from_query_with_default(uri.query(), UNREAD_DEFAULT_LIMIT, UNREAD_MAX_LIMIT);
     let mut filters = params.type_filters();
     filters.account_id = account_filter(&state, params.account_id.as_deref()).await?;
     let marker = read_marker(&state.db, auth.0.id).await?;

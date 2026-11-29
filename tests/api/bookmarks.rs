@@ -379,6 +379,7 @@ async fn the_bookmarks_list_demands_its_own_scope() {
     let pool = db.pool().clone();
     let app = common::test_app(pool.clone());
     let (_write_only, write_token) = fixture(&pool, "writer", "write:bookmarks").await;
+    let (_reader, read_token) = fixture(&pool, "reader", "read:bookmarks").await;
 
     let nobody = bookmarks(&app, "", "").await;
     common::assert_answer(&nobody, StatusCode::UNAUTHORIZED, "the list needs a user");
@@ -386,9 +387,20 @@ async fn the_bookmarks_list_demands_its_own_scope() {
     let refused = bookmarks(&app, &write_token, "").await;
     common::assert_answer(&refused, StatusCode::FORBIDDEN, "write is not read");
     common::assert_error(&refused, NO_READ, "the list gate");
-    let malformed = bookmarks(&app, &write_token, "max_id=nope").await;
-    common::assert_answer(&malformed, StatusCode::BAD_REQUEST, "a bogus cursor");
-    common::assert_error(&malformed, BAD_ID, "the cursor wording");
+    let gated = bookmarks(&app, &write_token, "max_id=nope").await;
+    common::assert_answer(
+        &gated,
+        StatusCode::FORBIDDEN,
+        "a bogus cursor no longer answers before the scope gate",
+    );
+    common::assert_error(&gated, NO_READ, "the list gate");
+    let malformed = bookmarks(&app, &read_token, "max_id=nope").await;
+    common::assert_answer(&malformed, StatusCode::OK, "a bogus cursor is no 400");
+    assert_eq!(
+        malformed.json_value(),
+        serde_json::json!([]),
+        "it is read as the lowest id, which matches nothing"
+    );
 }
 
 /// Seeds `PAGE_SEED` public posts by fresh authors and bookmarks them all

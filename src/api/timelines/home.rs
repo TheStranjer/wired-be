@@ -40,7 +40,7 @@ use crate::{
 /// `read:statuses`; [`AppError::Unprocessable`](crate::error::AppError::Unprocessable)
 /// from [`HomeParams::parse`]
 /// for a `reply_visibility` outside `following` and `self`;
-/// [`AppError::BadRequest`](crate::error::AppError::BadRequest) from [`PageParams`] for a malformed cursor.
+/// A malformed cursor is no error ([`PageParams`] reads it as the lowest id).
 /// Any database failure arrives through `?` as
 /// [`AppError::Database`](crate::error::AppError::Database), and
 /// [`set_link_header`](crate::pagination::set_link_header) reports a `Link` value that is not header-safe as

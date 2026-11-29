@@ -314,7 +314,7 @@ mod tests {
             grouped_types: GROUPABLE_TYPES.to_vec(),
             filters: NotificationFilters::default(),
             with_muted,
-            page: PageParams::from_query(Some(""), MAX_LIMIT).expect("the default page parses"),
+            page: PageParams::from_query(Some(""), MAX_LIMIT),
         }
     }
 

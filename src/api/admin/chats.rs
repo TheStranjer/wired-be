@@ -111,9 +111,10 @@ pub fn router() -> Router<AppState> {
 ///
 /// [`AppError::Unauthorized`] / [`AppError::Forbidden`] from [`AdminUser`]
 /// and its `admin:read` gate; [`AppError::RouteNotFound`] for text that is
-/// no stored nickname and no id; [`AppError::BadRequest`] for a malformed
-/// pagination cursor ([`PageParams::from_query`]); [`AppError::NotFound`]
-/// through [`chat_entity`] for a chat whose recipient row vanished. Any
+/// no stored nickname and no id; [`AppError::NotFound`] through
+/// [`chat_entity`] for a chat whose recipient row vanished (a malformed
+/// pagination cursor is no error, [`PageParams::from_query`] reads it as the
+/// lowest id). Any
 /// database failure arrives through `?` as [`AppError::Database`], and
 /// [`set_link_header`] reports a `Link` value that is not header-safe as
 /// [`AppError::Internal`].
@@ -127,7 +128,7 @@ async fn list_user_chats(
     let target = admin::get_by_nickname_or_id(&state.db, &raw)
         .await?
         .ok_or(AppError::RouteNotFound)?;
-    let page = PageParams::from_query(uri.query(), MAX_LIMIT)?;
+    let page = PageParams::from_query(uri.query(), MAX_LIMIT);
     let rows = chat::page_for_user(&state.db, target.id, page, ChatFilter::default()).await?;
     let link = keyset_link(
         &state.config.base_url,
@@ -177,8 +178,8 @@ async fn show_chat(
 ///
 /// [`AppError::Unauthorized`] / [`AppError::Forbidden`] from [`AdminUser`]
 /// and its `admin:read` gate; [`AppError::NotFound`] for a malformed or
-/// unknown `id` (see [`chat_by_id`]); [`AppError::BadRequest`] for a
-/// malformed pagination cursor ([`PageParams::from_query`]). Any database
+/// unknown `id` (see [`chat_by_id`]). A malformed pagination cursor is no
+/// error ([`PageParams::from_query`] reads it as the lowest id). Any database
 /// failure arrives through `?` as [`AppError::Database`], and
 /// [`set_link_header`] reports a `Link` value that is not header-safe as
 /// [`AppError::Internal`].
@@ -190,7 +191,7 @@ async fn list_messages(
 ) -> AppResult<(HeaderMap, Json<Vec<ChatMessage>>)> {
     admin.require(CLASS_READ, AREA_CHATS)?;
     let row = chat_by_id(&state.db, &raw).await?;
-    let page = PageParams::from_query(uri.query(), MAX_LIMIT)?;
+    let page = PageParams::from_query(uri.query(), MAX_LIMIT);
     let references = chat::messages_page(&state.db, row.id, page).await?;
     let link = keyset_link(
         &state.config.base_url,

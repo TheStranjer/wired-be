@@ -6,10 +6,7 @@ mod keyset_page;
 mod ordinal;
 mod params;
 
-use axum::{
-    http::{Request, StatusCode, Uri},
-    response::IntoResponse as _,
-};
+use axum::http::{Request, Uri};
 use sqlx::SqlStr;
 
 use super::*;
@@ -21,9 +18,9 @@ const MIN_ID: &str = "01890b9a-2c1e-7a5b-8c9d-1e2f3a4b5c6d";
 /// A valid `since_id` cursor, a newer id than `MIN_ID`.
 const SINCE_ID: &str = "01890b9a-2c1f-7d7e-9a0b-3c4d5e6f7a8b";
 
-/// Parses `query` with the default cap, expecting success.
+/// Parses `query` with the default cap.
 fn parse_query(query: &str) -> PageParams {
-    PageParams::from_query(Some(query), MAX_LIMIT).unwrap()
+    PageParams::from_query(Some(query), MAX_LIMIT)
 }
 
 /// Request parts carrying `uri`, the way the extractor receives them.
