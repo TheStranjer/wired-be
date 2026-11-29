@@ -400,7 +400,7 @@ async fn the_recipients_stored_locale_is_the_payloads_preferred_locale() {
 
     assert_eq!(payload["preferred_locale"], "de");
     assert_eq!(
-        payload["title"], "Bob followed you",
-        "an untranslated catalog falls back to English"
+        payload["title"], "Bob folgt dir",
+        "the title is worded in the recipient's locale"
     );
 }

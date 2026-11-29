@@ -48,18 +48,23 @@ where
     Ok(())
 }
 
-/// Stores `locale` as user `id`'s interface locale and refreshes
-/// `updated_at`. An unknown `id` matches no row and changes nothing.
+/// Stores `locale` as user `id`'s interface locale.
+///
+/// A row that already holds the code is not written. An unknown `id`
+/// matches no row and changes nothing.
 ///
 /// # Errors
 ///
 /// Any database failure (connection, encoding) arrives as
 /// [`AppError::Database`](crate::error::AppError).
-pub async fn set_locale(pool: &PgPool, id: Uuid, locale: Locale) -> AppResult<()> {
-    sqlx::query("UPDATE users SET locale = $2, updated_at = now() WHERE id = $1")
-        .bind(id)
+pub async fn set_locale<'e, E>(executor: E, user_id: Uuid, locale: Locale) -> AppResult<()>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    sqlx::query("UPDATE users SET locale = $2 WHERE id = $1 AND locale IS DISTINCT FROM $2")
+        .bind(user_id)
         .bind(locale.code())
-        .execute(pool)
+        .execute(executor)
         .await
         .map(drop)?;
     Ok(())

@@ -403,6 +403,10 @@ mod list_accounts;
 /// Lists over HTTP (`/api/v1/lists`).
 mod lists;
 
+/// The stored interface locale following `Accept-Language` on
+/// authenticated requests.
+mod locale_sync;
+
 /// The locale a queued email letter carries: the recipient's stored
 /// `users.locale`, English for an invitee with no account.
 mod mail_locale;
