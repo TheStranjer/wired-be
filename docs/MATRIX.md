@@ -99,8 +99,11 @@ no Matrix logic; that lives in `src/matrix/`.
 ```text
 src/
   protocols/matrix.rs     # adapter façade
-  matrix.rs               # declares the submodules below
+  matrix.rs               # declares the submodules below; the router's conventions
   matrix/
+    error.rs              # MatrixError: {"errcode", "error", ...}
+    json.rs               # MatrixJson, the request-body extractor
+    cors.rs               # the spec's CORS layer and 204 preflight
     client.rs             # composes the client routers
     client/<area>.rs      # one router per client-API area
     federation.rs         # composes the federation routers
@@ -149,16 +152,19 @@ through `MatrixError`. They never use `AppError`'s shape. A handler under
 `/_matrix` returns `Result<T, MatrixError>`, and anything that fails inside it
 is converted to a `MatrixError` with the spec's errcode (`M_FORBIDDEN`,
 `M_NOT_FOUND`, `M_UNKNOWN`, `M_LIMIT_EXCEEDED` with `retry_after_ms`, and so
-on). The app-wide fallback for an unknown route under `/_matrix` answers
-`M_UNRECOGNIZED` with status 404.
+on). An unknown path under `/_matrix` answers 404 `M_UNRECOGNIZED` and a wrong
+method 405 `M_UNRECOGNIZED`; both are the Matrix router's fallbacks, not the
+app's. `From<AppError>` turns database and internal failures into a 500
+`M_UNKNOWN` that never carries the cause.
 
 ### CORS
 
 Every `/_matrix` route carries the spec's CORS headers
 (`Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods`,
-`Access-Control-Allow-Headers`), and answers `OPTIONS`, on success and on
-error alike. The layer is applied once to the whole `/_matrix` tree, so a new
-route cannot miss it.
+`Access-Control-Allow-Headers`), and answers an `OPTIONS` preflight with 204, on
+success and on error alike. The layer is applied once to the whole `/_matrix`
+tree, so a new route cannot miss it. The application-wide CORS policy skips
+`/_matrix` paths, so it never answers a Matrix preflight.
 
 ### Request bodies
 

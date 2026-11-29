@@ -61,6 +61,15 @@ impl TestRequest {
         Self::new(Method::DELETE, path)
     }
 
+    /// An `OPTIONS` request for `path`, the method of a CORS preflight.
+    ///
+    /// Only the Matrix tests send one, so it exists with the `matrix` feature.
+    #[cfg(feature = "matrix")]
+    #[must_use]
+    pub fn options(path: &str) -> Self {
+        Self::new(Method::OPTIONS, path)
+    }
+
     /// Shared constructor for the verb methods.
     fn new(method: Method, path: &str) -> Self {
         Self {

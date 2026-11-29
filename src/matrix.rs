@@ -3,12 +3,19 @@
 //! The adapter façade in [`crate::protocols::matrix`] delegates here. This file
 //! declares the submodules and composes their routers into the one
 //! [`router`] the adapter mounts; the module map is in `docs/MATRIX.md`.
+//!
+//! The router also carries the conventions of every `/_matrix` route: Matrix
+//! errors ([`error::MatrixError`]), the body extractor ([`json::MatrixJson`]),
+//! CORS ([`cors`]), and the `M_UNRECOGNIZED` fallbacks for an unknown path
+//! (404) and a wrong method (405).
 
 pub mod client;
+pub mod cors;
 pub mod e2ee;
 pub mod error;
 pub mod events;
 pub mod federation;
+pub mod json;
 pub mod keys_server;
 pub mod media;
 pub mod push;
@@ -16,9 +23,9 @@ pub mod signing;
 pub mod state;
 pub mod sync;
 
-use axum::{Json, Router, http::StatusCode};
-use serde_json::{Value, json};
+use axum::{Router, middleware::from_fn};
 
+use self::error::MatrixError;
 use crate::state::AppState;
 
 /// The path prefix of the client-server API.
@@ -30,56 +37,56 @@ const KEY_PREFIX: &str = "/_matrix/key";
 /// The path prefix of the content repository.
 const MEDIA_PREFIX: &str = "/_matrix/media";
 
+/// The message of an `M_UNRECOGNIZED` answer, Synapse's wording.
+const UNRECOGNIZED_MESSAGE: &str = "Unrecognized request";
+
 /// The spec's answer to a path no Matrix endpoint serves: 404 `M_UNRECOGNIZED`.
-async fn unrecognized() -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({
-            "errcode": "M_UNRECOGNIZED",
-            "error": "Unrecognized request",
-        })),
-    )
+async fn unrecognized() -> MatrixError {
+    MatrixError::unrecognized(UNRECOGNIZED_MESSAGE)
+}
+
+/// The spec's answer to a method an endpoint does not serve: 405 `M_UNRECOGNIZED`.
+async fn unrecognized_method() -> MatrixError {
+    MatrixError::unrecognized_method(UNRECOGNIZED_MESSAGE)
+}
+
+/// One `/_matrix` family's router, answering an unknown path under it with 404 `M_UNRECOGNIZED`.
+fn family<S>(router: Router<S>) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    router.fallback(unrecognized)
+}
+
+/// Gives every route of `router` the Matrix conventions.
+///
+/// A wrong method is 405 `M_UNRECOGNIZED`, and every response, errors and
+/// fallbacks included, carries the CORS headers; an `OPTIONS` preflight is
+/// answered 204 before it reaches a handler.
+fn with_conventions<S>(router: Router<S>) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    router
+        .method_not_allowed_fallback(unrecognized_method)
+        .layer(cors::layer())
+        .layer(from_fn(cors::preflight_answer))
 }
 
 /// Every Matrix route, each family under its `/_matrix/...` prefix.
 ///
 /// A path under a prefix that no endpoint serves answers 404 `M_UNRECOGNIZED`
-/// from the Matrix router, not the application fallback.
+/// from the Matrix router, not the application fallback, and a wrong method
+/// 405 `M_UNRECOGNIZED`. The CORS layer wraps the whole tree.
 pub fn router() -> Router<AppState> {
-    Router::new()
-        .nest(CLIENT_PREFIX, client::router().fallback(unrecognized))
-        .nest(
-            FEDERATION_PREFIX,
-            federation::router().fallback(unrecognized),
-        )
-        .nest(KEY_PREFIX, keys_server::router().fallback(unrecognized))
-        .nest(MEDIA_PREFIX, media::router().fallback(unrecognized))
+    with_conventions(
+        Router::new()
+            .nest(CLIENT_PREFIX, family(client::router()))
+            .nest(FEDERATION_PREFIX, family(federation::router()))
+            .nest(KEY_PREFIX, family(keys_server::router()))
+            .nest(MEDIA_PREFIX, family(media::router())),
+    )
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The prefixes are the spec's four `/_matrix` families.
-    #[test]
-    fn prefixes_are_the_spec_families() {
-        assert_eq!(CLIENT_PREFIX, "/_matrix/client");
-        assert_eq!(FEDERATION_PREFIX, "/_matrix/federation");
-        assert_eq!(KEY_PREFIX, "/_matrix/key");
-        assert_eq!(MEDIA_PREFIX, "/_matrix/media");
-    }
-
-    /// The fallback body is the spec's `M_UNRECOGNIZED` error with a 404.
-    #[tokio::test]
-    async fn unrecognized_is_a_404_with_the_spec_errcode() {
-        let (status, Json(body)) = unrecognized().await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(body["errcode"], "M_UNRECOGNIZED");
-    }
-
-    /// Composing the router must not panic (overlapping or empty nests would).
-    #[test]
-    fn the_router_builds() {
-        let _router: Router<AppState> = router();
-    }
-}
+mod tests;
