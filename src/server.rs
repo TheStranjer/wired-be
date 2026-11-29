@@ -146,6 +146,7 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
         state.hub.clone(),
         wait_for_shutdown(),
     ));
+    let matrix_listener_task = tokio::spawn(run_matrix_wakeup_listener(state.clone()));
     // The socket peer rides into the services as `ConnectInfo`, which is
     // what the rate limiter counts anonymous requests against (see
     // [`crate::rate_limit`]).
@@ -158,7 +159,8 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
         server,
         worker.run(wait_for_shutdown()),
         scheduler_task,
-        listener_task
+        listener_task,
+        matrix_listener_task
     )
     .0;
     Ok(outcome?)
@@ -189,6 +191,31 @@ async fn with_matrix(state: AppState) -> Result<AppState, Box<dyn Error + Send +
         matrix: Some(Arc::new(matrix)),
         ..state
     })
+}
+
+/// Runs the Matrix wakeup listener until shutdown when the Matrix state is loaded.
+///
+/// It re-broadcasts the other processes' `/sync` wakeups to this process'
+/// waiters; without the `matrix` protocol there is nothing to listen for and
+/// it returns at once.
+#[cfg(feature = "matrix")]
+async fn run_matrix_wakeup_listener(state: AppState) {
+    let AppState { db, matrix, .. } = state;
+    if let Some(matrix) = matrix {
+        crate::matrix::sync::notifier::run_wakeup_listener(
+            db,
+            matrix.notifier.clone(),
+            wait_for_shutdown(),
+        )
+        .await;
+    }
+}
+
+/// Without the `matrix` feature there is no wakeup listener; returns at once.
+#[cfg(not(feature = "matrix"))]
+fn run_matrix_wakeup_listener(state: AppState) -> std::future::Ready<()> {
+    drop(state);
+    std::future::ready(())
 }
 
 /// Resolves on the process-wide shutdown signal: the user pressing

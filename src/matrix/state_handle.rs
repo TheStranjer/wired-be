@@ -1,18 +1,25 @@
 //! [`MatrixState`], what the Matrix homeserver shares across requests.
 //!
 //! [`AppState::matrix`](crate::state::AppState) holds it, set at startup
-//! only when `matrix` is in `PROTOCOLS`. It holds the server signing key
-//! today; the other Matrix components are added to it as they land.
+//! only when `matrix` is in `PROTOCOLS`. It holds the server signing key and
+//! the `/sync` wakeup notifier today; the other Matrix components are added
+//! to it as they land.
 
 use sqlx::PgPool;
 
-use crate::{config::MatrixConfig, error::AppResult, matrix::signing_key::ServerSigningKey};
+use crate::{
+    config::MatrixConfig,
+    error::AppResult,
+    matrix::{signing_key::ServerSigningKey, sync::notifier::MatrixNotifier},
+};
 
 /// The Matrix components every handler shares.
 #[derive(Debug)]
 pub struct MatrixState {
     /// The key this server signs events and federation requests with.
     pub signing_key: ServerSigningKey,
+    /// Wakes the `/sync` requests waiting for news, across processes.
+    pub notifier: MatrixNotifier,
 }
 
 impl MatrixState {
@@ -28,7 +35,10 @@ impl MatrixState {
             config.signing_key.as_ref(),
         )
         .await?;
-        Ok(Self { signing_key })
+        Ok(Self {
+            signing_key,
+            notifier: MatrixNotifier::new(pool),
+        })
     }
 }
 
