@@ -148,7 +148,7 @@ below.
 | `EMOJI_DIR` | no | `./emoji` | Directory emoji packs are stored in (one subdirectory per pack, with a `pack.json` and its images; served by `GET /emoji/{pack}/{file}`) |
 | `MEDIA_BASE_URL` | no | `{BASE_URL}/media` | Public prefix of uploaded files' URLs, served by `GET /media/{key}` (no trailing slash) |
 | `JOB_CONCURRENCY` | no | `10` | Job handlers a single worker runs at the same time |
-| `JOB_QUEUES` | no | `default,federator_incoming,federator_outgoing,mailer,scheduled,background` | Comma-separated job queue names, in claim priority order |
+| `JOB_QUEUES` | no | `default,federator_incoming,federator_outgoing,mailer,scheduled,background,matrix_federation_out,matrix_background` | Comma-separated job queue names, in claim priority order |
 | `PURGE_DELETED_STATUSES_DAYS` | no | `30` | Age in days after which soft-deleted local statuses are hard-deleted by the daily maintenance purge; `0` disables the purge (remote tombstones are never deleted, so a deleted remote post is never re-imported) |
 | `BACKUP_VALIDITY_DAYS` | no | `30` | Age in days a finished user backup archive stays downloadable |
 | `BACKUP_LIMIT_DAYS` | no | `7` | Minimum number of days between two backups of one user; a fresh backup asked for before the window passes is refused |

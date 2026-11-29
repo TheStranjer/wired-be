@@ -406,6 +406,11 @@ mod lists;
 /// Read markers (`/api/v1/markers`).
 mod markers;
 
+/// The Matrix routes (`/_matrix/...`), mounted only with the `matrix`
+/// feature and `PROTOCOLS=...,matrix`.
+#[cfg(feature = "matrix")]
+mod matrix;
+
 /// The Mastodon admin account reads over HTTP (`GET /api/v1/admin/accounts`,
 /// its `{id}` twin and `GET /api/v2/admin/accounts`, WBE-210): the sixteen-key
 /// entity with its role object, the v1 boolean and v2 word spellings of the

@@ -70,10 +70,13 @@ pub const QUEUE_MAILER: &str = "mailer";
 pub const QUEUE_SCHEDULED: &str = "scheduled";
 /// Queue for slow background maintenance (pruning, housekeeping).
 pub const QUEUE_BACKGROUND: &str = "background";
+/// Queue for outbound Matrix federation work (transactions, key fetches, remote joins).
+pub const QUEUE_MATRIX_FEDERATION_OUT: &str = "matrix_federation_out";
+/// Queue for slow Matrix background work (state resolution, backfill, pruning).
+pub const QUEUE_MATRIX_BACKGROUND: &str = "matrix_background";
 /// Default `JOB_QUEUES` value: every queue above, comma-separated, claim
 /// priority in list order.
-pub const DEFAULT_JOB_QUEUES: &str =
-    "default,federator_incoming,federator_outgoing,mailer,scheduled,background";
+pub const DEFAULT_JOB_QUEUES: &str = "default,federator_incoming,federator_outgoing,mailer,scheduled,background,matrix_federation_out,matrix_background";
 
 /// How a handler failure should move the job.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -471,11 +474,13 @@ mod tests {
             QUEUE_MAILER,
             QUEUE_SCHEDULED,
             QUEUE_BACKGROUND,
+            QUEUE_MATRIX_FEDERATION_OUT,
+            QUEUE_MATRIX_BACKGROUND,
         ];
         assert_eq!(
             DEFAULT_JOB_QUEUES,
             constants.join(","),
-            "the documented default is exactly the six queue constants"
+            "the documented default is exactly the eight queue constants"
         );
     }
 
