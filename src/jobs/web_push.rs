@@ -17,7 +17,8 @@
 //! Past the gates the payload is the Mastodon-shaped JSON document
 //! [`web_push::payload_json`] builds — the subscription's access-token
 //! string, the notification id and type, the actor's avatar as `icon`, the
-//! `"<actor display name> <verb>"` title, and the status's plain text as
+//! title (a catalog sentence worded in the recipient's locale, which is also
+//! the `preferred_locale`), and the status's plain text as
 //! `body`, blank when the recipient set
 //! [`hide_notification_contents`](crate::models::user::notification_settings::NotificationSettings::hide_notification_contents)
 //! — encrypted and VAPID-signed by [`crate::services::web_push`] and

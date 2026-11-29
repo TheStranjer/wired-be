@@ -24,5 +24,24 @@
       "body": "You are invited to {instance}.\n\nOpen the following link to register:\n\n{link}\n",
       "subject": "Invitation to {instance}"
     }
+  },
+  "push": {
+    "title": {
+      "admin_report": "{name} filed a report",
+      "admin_sign_up": "{name} signed up",
+      "default": "{name} sent you a notification",
+      "emoji_reaction": "{name} reacted to your post",
+      "favourite": "{name} favourited your post",
+      "follow": "{name} followed you",
+      "follow_request": "{name} requested to follow you",
+      "mention": "{name} mentioned you",
+      "pleroma_chat_mention": "{name} sent you a chat message",
+      "poll": "{name} ended a poll",
+      "quote": "{name} quoted your post",
+      "quoted_update": "{name} edited a post that quotes yours",
+      "reblog": "{name} boosted your post",
+      "status": "{name} posted",
+      "update": "{name} edited a post"
+    }
   }
 }

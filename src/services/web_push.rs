@@ -31,7 +31,8 @@
 //! ([`payload_json`]) — are pure here, so the job is thin glue. Like
 //! Pleroma the payload is the Mastodon-shaped JSON document
 //! (`notification_id`, `title`, `body`, …); the ticket
-//! fixes its content: the title is `<actor display name> <verb>` and the
+//! fixes its content: the title is a catalog sentence around the actor's
+//! display name, worded in the recipient's locale ([`title_for`]), and the
 //! body the status's plain text, empty when the recipient set
 //! `hide_notification_contents`. Unlike Pleroma it carries no
 //! `access_token`: the token table keeps only digests, so the raw bearer
@@ -61,7 +62,7 @@ mod test_support;
 pub use crypto::encrypt_payload;
 #[cfg(any(test, feature = "integration-tests"))]
 pub use decrypt::decrypt_payload;
-pub use payload::{PushPayload, alert_enabled, payload_json, verb_for};
+pub use payload::{PushPayload, alert_enabled, payload_json, title_for};
 pub use send::{enqueue_deliveries, send};
 pub use vapid::{TTL_HEADER, URGENCY_HEADER, vapid_headers, vapid_subject};
 
