@@ -23,7 +23,7 @@ use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 use crate::jobs::DEFAULT_JOB_QUEUES;
 
 use self::{
-    exposure::{groups, translation_settings, vapid_settings},
+    exposure::{Groups, groups, translation_settings, vapid_settings},
     federation::{
         accept_unsolicited_public, federation_enabled, mrf_settings, rate_limit_settings,
         remote_outbox_backfill, unreachable_grace_secs,
@@ -98,11 +98,25 @@ impl Config {
     ///
     /// Returns [`ConfigError`] if a required variable is missing or a value is invalid.
     pub fn from_lookup<F: Fn(&str) -> Option<String>>(lookup: F) -> Result<Self, ConfigError> {
-        let (ends, profile, limits, text, auth, exposure, mail, rest) = groups(&lookup)?;
+        Self::assemble(&lookup, groups(&lookup)?)
+    }
+
+    /// Builds the configuration from the [`Groups`] already read and `lookup`.
+    ///
+    /// The groups are destructured in the parameter list so the field list
+    /// below is the whole body.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if a variable read here has an invalid value.
+    fn assemble<F: Fn(&str) -> Option<String>>(
+        lookup: &F,
+        (ends, profile, limits, text, auth, exposure, mail, rest): Groups,
+    ) -> Result<Self, ConfigError> {
         Ok(Self {
             database_url: ends.database_url,
             bind_addr: ends.bind_addr,
-            frontend_base_url: frontend_base_url(&lookup, &ends.base_url),
+            frontend_base_url: frontend_base_url(lookup, &ends.base_url),
             base_url: ends.base_url,
             local_domain: ends.local_domain,
             instance_name: profile.name,
@@ -132,10 +146,10 @@ impl Config {
             banner_limit_bytes: rest.banner_limit_bytes,
             inbox_max_bytes: limits.inbox_max_bytes,
             max_remote_mention_lookups: limits.max_remote_mention_lookups,
-            uploads_dir: directory(&lookup, UPLOADS_DIR_VAR, DEFAULT_UPLOADS_DIR),
-            ffmpeg_path: ffmpeg_path(&lookup),
-            favicon_path: favicon_path(&lookup),
-            emoji_dir: directory(&lookup, EMOJI_DIR_VAR, DEFAULT_EMOJI_DIR),
+            uploads_dir: directory(lookup, UPLOADS_DIR_VAR, DEFAULT_UPLOADS_DIR),
+            ffmpeg_path: ffmpeg_path(lookup),
+            favicon_path: favicon_path(lookup),
+            emoji_dir: directory(lookup, EMOJI_DIR_VAR, DEFAULT_EMOJI_DIR),
             media_base_url: ends.media_base_url,
             accounts_email_optional: auth.accounts_email_optional,
             min_password_length: auth.min_password_length,
@@ -157,27 +171,27 @@ impl Config {
             backup_validity_days: rest.backup_validity_days,
             backup_limit_days: rest.backup_limit_days,
             backup_purge: rest.backup_purge,
-            streaming_ping_interval_secs: streaming_heartbeat(&lookup)?,
+            streaming_ping_interval_secs: streaming_heartbeat(lookup)?,
             smtp_host: mail.host,
             smtp_port: mail.port,
             smtp_username: mail.username,
             smtp_password: mail.password,
             smtp_tls: mail.tls,
             mail_from: mail.from,
-            media_proxy: media_proxy_settings(&lookup)?,
-            statics: statics_settings(&lookup),
-            rich_media_ignore_hosts: rich_media_ignore_hosts(&lookup),
-            rich_media_remote: rich_media_remote(&lookup)?,
-            vapid: vapid_settings(&lookup)?,
-            translation: translation_settings(&lookup)?,
+            media_proxy: media_proxy_settings(lookup)?,
+            statics: statics_settings(lookup),
+            rich_media_ignore_hosts: rich_media_ignore_hosts(lookup),
+            rich_media_remote: rich_media_remote(lookup)?,
+            vapid: vapid_settings(lookup)?,
+            translation: translation_settings(lookup)?,
             fetch: rest.fetch,
-            federation_enabled: federation_enabled(&lookup)?,
-            accept_unsolicited_public: accept_unsolicited_public(&lookup)?,
-            remote_outbox_backfill: remote_outbox_backfill(&lookup)?,
-            unreachable_grace_secs: unreachable_grace_secs(&lookup)?,
-            mrf: mrf_settings(&lookup)?,
-            rate_limit: rate_limit_settings(&lookup)?,
-            protocols: enabled_protocols(&lookup)?,
+            federation_enabled: federation_enabled(lookup)?,
+            accept_unsolicited_public: accept_unsolicited_public(lookup)?,
+            remote_outbox_backfill: remote_outbox_backfill(lookup)?,
+            unreachable_grace_secs: unreachable_grace_secs(lookup)?,
+            mrf: mrf_settings(lookup)?,
+            rate_limit: rate_limit_settings(lookup)?,
+            protocols: enabled_protocols(lookup)?,
         })
     }
 
