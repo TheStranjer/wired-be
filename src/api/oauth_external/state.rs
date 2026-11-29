@@ -187,7 +187,7 @@ pub(super) async fn prepared(state: &AppState, query: PrepareQuery) -> AppResult
     let app = authorize::load_app(&state.db, query.client_id.as_deref()).await?;
     let redirect_uri = query.redirect_uri.as_deref().unwrap_or_default();
     authorize::require_registered_redirect(&app, redirect_uri)?;
-    let scopes = authorize::requested_scopes(query.scope.as_deref());
+    let scopes = authorize::requested_scopes(query.scope.as_deref(), &app);
     authorize::check_scopes_subset(&scopes, &app)?;
     let challenge = pkce::parse_challenge(
         query.code_challenge.as_deref(),

@@ -254,7 +254,7 @@ async fn validated(
 ) -> AppResult<(OauthApp, Scopes)> {
     let app = load_app(pool, client_id).await?;
     require_registered_redirect(&app, redirect_uri)?;
-    let scopes = requested_scopes(scope);
+    let scopes = requested_scopes(scope, &app);
     check_scopes_subset(&scopes, &app)?;
     Ok((app, scopes))
 }

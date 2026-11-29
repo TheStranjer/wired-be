@@ -21,9 +21,9 @@
 //! expired access token is still refreshable.
 //!
 //! The `client_credentials` grant authenticates the application the same
-//! way (body fields or HTTP Basic), defaults its `scope` to `read`,
-//! bounds it by the app's registration, and mints an app-only token
-//! (`user_id = NULL`) that acts as the application itself; its answer
+//! way (body fields or HTTP Basic), defaults its `scope` to the app's
+//! registered scopes, bounds it by the app's registration, and mints an
+//! app-only token (`user_id = NULL`) that acts as the application itself; its answer
 //! carries no `refresh_token` and no `me`, since there is no user behind
 //! it.
 //!
@@ -35,8 +35,8 @@
 //! credentials — the body fields, or, preferred per RFC 6749 and Pleroma's
 //! `Token.Utils.fetch_client_credentials`, an
 //! `Authorization: Basic base64(client_id:client_secret)` header — the
-//! requested scopes (default `read`) must fit inside the application's
-//! registration, and the user logs in with nickname or email and a
+//! requested scopes (default: the application's registered scopes) must
+//! fit inside the application's registration, and the user logs in with nickname or email and a
 //! password. Unknown apps, unknown users and wrong secrets or passwords
 //! all answer the same 400 "Invalid credentials" (Pleroma's way); an
 //! account that is not ready to log in instead gets its distinct 403 from

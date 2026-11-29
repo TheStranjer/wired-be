@@ -68,34 +68,56 @@ async fn requested_subscopes_are_granted_verbatim() {
     );
 }
 
-/// Without a `scope` parameter the token gets the default, `read`.
+/// Without a `scope` the token gets the app's registered scopes, and it
+/// can write (`PleromaFE` logs in this way).
 #[tokio::test]
-async fn the_default_scope_is_read() {
+async fn the_default_scope_is_the_registered_scopes() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
-    let (_user, app) = fixtures(&pool, "ivan", "read write").await;
+    let (_user, app) = fixtures(&pool, "ivan", "read write follow push").await;
     let http = common::test_app(pool.clone());
-    let mut body = grant_body(&app, "ivan", "read write");
-    body["scope"] = json!(null);
-    let response = post_json(&http, &body).await;
-    assert_eq!(response.status, StatusCode::OK, "an absent scope defaults");
-    assert_eq!(
-        response.json_value()["scope"],
-        "read",
-        "to Pleroma's default"
-    );
+    for blank in [json!(null), json!(""), json!("  ")] {
+        let mut body = grant_body(&app, "ivan", "read write follow push");
+        body["scope"] = blank.clone();
+        let response = post_json(&http, &body).await;
+        assert_eq!(response.status, StatusCode::OK, "`{blank}` defaults");
+        let granted = response.json_value();
+        assert_eq!(
+            granted["scope"], "read write follow push",
+            "`{blank}` grants the registration"
+        );
+        let access = granted["access_token"].as_str().expect("a token string");
+        let posted = common::api_post(
+            &http,
+            Some(access),
+            "/api/v1/statuses",
+            &json!({"status": "hello from a scopeless login"}),
+        )
+        .await;
+        assert_eq!(
+            posted.status,
+            StatusCode::OK,
+            "the token can write: {}",
+            posted.text()
+        );
+    }
 
-    // And `read` must be registered for the default to pass at all.
-    let write_only = common::create_app(&pool, "write").await;
-    let mut write_only_body = grant_body(&write_only, "ivan", "read write");
-    write_only_body["scope"] = json!(null);
-    let refused = post_json(&http, &write_only_body).await;
+    // A `read`-only app still gets `read`.
+    let read_only = common::create_app(&pool, "read").await;
+    let mut read_body = grant_body(&read_only, "ivan", "read");
+    read_body["scope"] = json!(null);
+    let read_answer = post_json(&http, &read_body).await;
+    assert_eq!(read_answer.status, StatusCode::OK, "a read-only app");
+    assert_eq!(read_answer.json_value()["scope"], "read", "gets `read`");
+
+    // A present scope wider than the registration is still refused.
+    let wide = post_json(&http, &grant_body(&read_only, "ivan", "read write")).await;
     assert_eq!(
-        refused.status,
+        wide.status,
         StatusCode::BAD_REQUEST,
-        "a `write`-only app cannot receive the default `read`"
+        "wider than registered"
     );
-    assert_eq!(refused.error_text(), "Invalid scope", "as Invalid scope");
+    assert_eq!(wide.error_text(), "Invalid scope", "is Invalid scope");
 }
 
 /// `username` is a nickname or an email, in any case (citext).

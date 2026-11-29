@@ -15,7 +15,7 @@ use subtle::ConstantTimeEq as _;
 use super::{
     BASIC_SCHEME, GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_CLIENT_CREDENTIALS,
     GRANT_TYPE_PASSWORD, GRANT_TYPE_REFRESH_TOKEN, Grant, INVALID_CREDENTIALS, INVALID_SCOPE,
-    MISSING_GRANT_TYPE, UNSUPPORTED_GRANT_TYPE,
+    MISSING_GRANT_TYPE, UNSUPPORTED_GRANT_TYPE, authorize,
 };
 use crate::{
     error::{AppError, AppResult},
@@ -46,7 +46,7 @@ pub(super) struct TokenParams {
     #[serde(default)]
     pub(super) password: Option<String>,
     /// Requested scopes, space- or `+`-separated; absent or blank means
-    /// [`Scopes::default`] (`read`).
+    /// the application's registered scopes.
     #[serde(default)]
     pub(super) scope: Option<String>,
     /// The client credentials, when not presented through HTTP Basic.
@@ -206,21 +206,16 @@ pub(super) fn invalid_credentials() -> AppError {
     AppError::BadRequest(INVALID_CREDENTIALS.to_owned())
 }
 
-/// The scopes to grant: the requested ones — [`Scopes::default`] (`read`)
-/// when the field is absent or blank — bounded by the application's
-/// registration.
+/// The scopes to grant: the requested ones — the application's registered
+/// scopes when the field is absent or blank — bounded by the
+/// application's registration.
 ///
 /// # Errors
 ///
 /// 400 [`INVALID_SCOPE`] when a requested scope is not covered by the
 /// app's registered scopes ([`Scopes::is_subset_of`]).
 pub(super) fn requested_scopes(params: &TokenParams, app: &OauthApp) -> AppResult<Scopes> {
-    let requested = params
-        .scope
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map_or_else(Scopes::default, Scopes::parse);
+    let requested = authorize::requested_scopes(params.scope.as_deref(), app);
     if requested.is_subset_of(&Scopes::parse(&app.scopes)) {
         Ok(requested)
     } else {
@@ -399,16 +394,19 @@ mod tests {
     }
 
     #[test]
-    fn requested_scopes_default_to_read() {
-        for blank in [None, Some(""), Some("   ")] {
-            let mut params = params_with_grant(Some(GRANT_TYPE_PASSWORD));
-            params.scope = blank.map(str::to_owned);
-            let scopes = requested_scopes(&params, &app_row("read")).expect("read is a subset");
-            assert_eq!(
-                scopes.to_string(),
-                Scopes::default().to_string(),
-                "`{blank:?}` falls back to the default"
-            );
+    fn requested_scopes_default_to_the_apps_registered_scopes() {
+        for registered in ["read write follow push admin", "read"] {
+            for blank in [None, Some(""), Some("   ")] {
+                let mut params = params_with_grant(Some(GRANT_TYPE_PASSWORD));
+                params.scope = blank.map(str::to_owned);
+                let scopes = requested_scopes(&params, &app_row(registered))
+                    .expect("the registration is a subset of itself");
+                assert_eq!(
+                    scopes.to_string(),
+                    registered,
+                    "`{blank:?}` falls back to the registration"
+                );
+            }
         }
     }
 

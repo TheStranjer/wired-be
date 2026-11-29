@@ -12,8 +12,8 @@
 //! It validates the request — `response_type` must name the code flow,
 //! `client_id` must belong to a registered application, `redirect_uri`
 //! must match one of that application's registered URIs exactly, and the
-//! requested scopes (default `read`) must fit inside its registration —
-//! and on success answers `302` to the frontend's own
+//! requested scopes (default: its registered scopes) must fit inside its
+//! registration — and on success answers `302` to the frontend's own
 //! `/oauth/authorize` with the original query string, re-encoded. A
 //! request that fails validation is the JSON 400 and never a redirect, so
 //! nothing is ever bounced to an unvalidated `redirect_uri`.
@@ -178,7 +178,7 @@ async fn redirect_to_frontend(
     require_code_response(query.response_type.as_deref())?;
     let app = load_app(&state.db, query.client_id.as_deref()).await?;
     require_registered_redirect(&app, query.redirect_uri.as_deref().unwrap_or_default())?;
-    check_scopes_subset(&requested_scopes(query.scope.as_deref()), &app)?;
+    check_scopes_subset(&requested_scopes(query.scope.as_deref(), &app), &app)?;
     query.require_valid_pkce()?;
     let location = frontend_location(
         &state.config.frontend_base_url,
@@ -228,7 +228,7 @@ struct AuthorizeQuery {
     #[serde(default)]
     redirect_uri: Option<String>,
     /// Requested scopes, space- or `+`-separated; absent or blank means
-    /// [`Scopes::default`] (`read`).
+    /// the application's registered scopes.
     #[serde(default)]
     scope: Option<String>,
     /// Opaque client value, echoed by the JSON description.
@@ -339,14 +339,18 @@ pub(crate) fn require_registered_redirect(app: &OauthApp, redirect_uri: &str) ->
     Err(AppError::BadRequest(INVALID_REDIRECT_URI.to_owned()))
 }
 
-/// The scopes a request asks for: parsed from `scope`,
-/// [`Scopes::default`] (`read`) when the field is absent or blank — the
-/// token endpoint's rule, applied to the authorize request.
-pub(crate) fn requested_scopes(scope: Option<&str>) -> Scopes {
-    scope
+/// The scopes a request asks for.
+///
+/// Parsed from `scope`; the application's registered scopes when the
+/// field is absent or blank (Pleroma's `Scopes.fetch_scopes(params,
+/// app.scopes)`, which `PleromaFE` relies on). The token endpoint applies
+/// the same rule.
+pub(crate) fn requested_scopes(scope: Option<&str>, app: &OauthApp) -> Scopes {
+    let text = scope
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .map_or_else(Scopes::default, Scopes::parse)
+        .unwrap_or(app.scopes.as_str());
+    Scopes::parse(text)
 }
 
 /// Checks the requested scopes against the registration.

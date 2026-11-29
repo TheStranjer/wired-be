@@ -74,7 +74,7 @@ async fn prepare_request_stores_the_round_trip() {
     site.provider.stop();
 }
 
-/// A missing `scope` prepares the default one, and a missing client `state`
+/// A missing `scope` prepares the app's registered one, and a missing client `state`
 /// stores none to echo.
 #[tokio::test]
 async fn prepare_request_defaults_the_optional_parameters() {

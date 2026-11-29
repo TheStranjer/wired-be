@@ -219,6 +219,54 @@ async fn json_post_approves_and_the_code_redeems() {
     );
 }
 
+/// Without a `scope` the description lists the app's registered scopes,
+/// and an approval's code redeems for a token carrying them (Pleroma's
+/// `Scopes.fetch_scopes(params, app.scopes)`).
+#[tokio::test]
+async fn an_absent_scope_defaults_to_the_apps_registered_scopes() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let (token, app) =
+        frontend_token(&pool, "dora", "read write follow push", "read write follow").await;
+    let http = common::test_app(pool.clone());
+
+    let (status, described) = get_json_status(&http, &app.client_id, REDIRECT, "").await;
+    assert_eq!(status, StatusCode::OK, "{described}");
+    assert_eq!(
+        described["scopes"],
+        json!(["read", "write", "follow"]),
+        "a blank scope describes the registration"
+    );
+
+    let mut body = verdict(&app, REDIRECT, "", true);
+    let removed = body
+        .as_object_mut()
+        .expect("the verdict is an object")
+        .remove("scope");
+    assert!(removed.is_some(), "the verdict carried a scope to drop");
+    let response = post_verdict(&http, Some(&token), &body).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let redirect = response.json_value()["redirect_uri"]
+        .as_str()
+        .expect("a redirect_uri")
+        .to_owned();
+    let code = query_param(&redirect, "code").expect("a code");
+    let grant = json!({
+        "grant_type": "authorization_code",
+        "code": code,
+        "client_id": app.client_id,
+        "client_secret": app.client_secret,
+        "redirect_uri": REDIRECT,
+    });
+    let exchanged = post_json(&http, &grant).await;
+    assert_eq!(exchanged.status, StatusCode::OK, "{}", exchanged.text());
+    assert_eq!(
+        exchanged.json_value()["scope"],
+        "read write follow",
+        "the token carries the app's scopes"
+    );
+}
+
 /// The out-of-band URI answers the bare code.
 #[tokio::test]
 async fn json_post_oob_answers_the_code() {
