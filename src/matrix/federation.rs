@@ -13,6 +13,7 @@ pub mod leaves;
 pub mod media;
 pub mod public_rooms;
 pub mod queries;
+pub mod resolve;
 pub mod transactions;
 
 use axum::Router;

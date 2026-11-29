@@ -128,6 +128,12 @@ tests/api/
   adapter's client routes are the merge of these.
 - **`federation/<area>.rs`.** The same shape for server-server endpoints. Each
   federation request is authenticated with `X-Matrix` before its handler runs.
+- **`federation/resolve.rs`.** Outbound only: turns a server name into a
+  `Destination` (host, port, `Host` header, TLS name) by the spec's
+  "Resolving server names" steps. DNS and the well-known fetch are traits so
+  tests inject answers; the fetch goes through `HttpClient`, so its SSRF guard
+  applies, and so does every address a name resolves to. Well-known outcomes
+  are cached in memory (24 h by default, 48 h at most, errors 1 h).
 - **`events/`.** The event graph: storage of PDUs and their edges, the builder
   that makes and signs a local event, and the persist pipeline every event
   goes through, local or remote (checks, auth, soft failure, storage).
