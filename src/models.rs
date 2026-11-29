@@ -66,6 +66,8 @@ pub mod matrix_room_access;
 #[cfg(feature = "matrix")]
 pub mod matrix_media;
 #[cfg(feature = "matrix")]
+pub mod matrix_filter;
+#[cfg(feature = "matrix")]
 pub mod matrix_room_state;
 #[cfg(feature = "matrix")]
 pub mod matrix_server_key;

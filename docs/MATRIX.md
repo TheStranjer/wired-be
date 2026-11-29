@@ -122,6 +122,7 @@ src/
     json.rs               # MatrixJson, the request-body extractor
     auth.rs               # MatrixUser / MaybeMatrixUser, the access-token extractors
     cors.rs               # the spec's CORS layer and 204 preflight
+    filter.rs             # client filters: parse (id or inline), match, limit, event_fields
     client.rs             # composes the client routers
     client/<area>.rs      # one router per client-API area
     federation.rs         # composes the federation routers

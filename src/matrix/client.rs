@@ -10,6 +10,7 @@ pub mod auth;
 pub mod devices;
 pub mod directory;
 pub mod ephemeral;
+pub mod filter;
 pub mod keys;
 pub mod media;
 pub mod membership;
@@ -45,6 +46,7 @@ pub fn router() -> Router<AppState> {
         .merge(directory::router())
         .merge(account_data::router())
         .merge(ephemeral::router())
+        .merge(filter::router())
         .merge(keys::router())
         .merge(devices::router())
         .merge(to_device::router())
