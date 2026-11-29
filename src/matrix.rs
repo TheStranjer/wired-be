@@ -6,6 +6,7 @@
 
 pub mod client;
 pub mod e2ee;
+pub mod error;
 pub mod events;
 pub mod federation;
 pub mod keys_server;
