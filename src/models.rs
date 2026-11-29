@@ -57,6 +57,7 @@ pub mod link_card;
 pub mod list;
 pub mod marker;
 pub mod matrix_account;
+pub mod matrix_device;
 #[cfg(feature = "matrix")]
 pub mod matrix_event;
 #[cfg(feature = "matrix")]
