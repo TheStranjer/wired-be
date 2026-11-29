@@ -7,14 +7,15 @@ use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier as _};
 use serde_json::Value;
 
 use super::super::test_support::{
-    Setup, account, captured_body, client_keys, header, mock_push_service, note_about, open_pref,
-    run, served, setup, state_with_config, subscribe,
+    Account, Setup, account, captured_body, client_keys, header, mock_push_service, note_about,
+    open_pref, run, served, setup, state_with_config, subscribe,
 };
 use super::*;
 use crate::{
     config::{Config, TEST_BASE_URL},
     entities::account::DEFAULT_AVATAR_PATH,
     http_client::HttpClient,
+    i18n::Locale,
     services::media_proxy,
 };
 
@@ -53,9 +54,19 @@ async fn remote_actor(pool: &PgPool, name: &str, avatar: Option<&str>) -> user::
 /// recipient, delivered under `config`.
 async fn follow_payload(pool: &PgPool, config: Config, actor: &user::User) -> Value {
     let recipient = account(pool, "payload-bob").await;
+    follow_payload_to(pool, config, actor, &recipient).await
+}
+
+/// The decrypted payload of one follow push from `actor` to `recipient`.
+async fn follow_payload_to(
+    pool: &PgPool,
+    config: Config,
+    actor: &user::User,
+    recipient: &Account,
+) -> Value {
     let (url, seen, server) = mock_push_service(201).await;
     let keys = client_keys();
-    let subscription = subscribe(pool, &recipient, &url, &keys, &open_pref()).await;
+    let subscription = subscribe(pool, recipient, &url, &keys, &open_pref()).await;
     let note = note_about(
         pool,
         &recipient.user,
@@ -373,4 +384,23 @@ async fn a_remote_actors_markup_never_reaches_the_title() {
         "the name leads the title: {title}"
     );
     assert!(!title.contains('<'), "no markup survives: {title}");
+}
+
+#[tokio::test]
+async fn the_recipients_stored_locale_is_the_payloads_preferred_locale() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let actor = remote_actor(&pool, "Bob", Some(STORED_AVATAR)).await;
+    let recipient = account(&pool, "payload-hans").await;
+    user::set_locale(&pool, recipient.user.id, Locale::De)
+        .await
+        .expect("the locale is stored");
+
+    let payload = follow_payload_to(&pool, Config::for_tests(), &actor, &recipient).await;
+
+    assert_eq!(payload["preferred_locale"], "de");
+    assert_eq!(
+        payload["title"], "Bob followed you",
+        "an untranslated catalog falls back to English"
+    );
 }

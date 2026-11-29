@@ -164,6 +164,7 @@ async fn send_note(
         icon: &icon,
         actor_display_name: &title_name,
         body: &body,
+        locale: recipient.preferred_locale(),
     });
     let authorization = vapid_authorization(state, &subscription.endpoint).await?;
     match web_push::send(&state.http_client, subscription, &payload, &authorization).await {

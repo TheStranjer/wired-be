@@ -1,41 +1,50 @@
 //! The delivered document: whether an alert wakes a subscription
-//! ([`alert_enabled`]), the title verb [`verb_for`] looks up, and the
-//! Mastodon-shaped JSON [`payload_json`] stitches from a [`PushPayload`].
+//! ([`alert_enabled`]), the title [`title_for`] words in the recipient's
+//! locale, and the Mastodon-shaped JSON [`payload_json`] stitches from a
+//! [`PushPayload`].
+//!
+//! Titles are whole catalog sentences (`push.title.*` in `en.json`) with the
+//! actor's display name as `{name}`, so languages that put the verb last read
+//! naturally. The payload's `preferred_locale` is the code of the locale the
+//! title is worded in.
 
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::models::notification;
+use crate::{
+    i18n::{self, Locale},
+    models::notification,
+};
 
-/// The payload's `preferred_locale`: this instance has no localized
-/// notification strings yet, so every wake reads English — the same
-/// constant [`crate::mailer`] letters in.
-const PREFERRED_LOCALE: &str = "en";
+/// The catalog key of the title for a notification type not in [`TITLE_KEYS`].
+const DEFAULT_TITLE_KEY: &str = "push.title.default";
 
-/// The verbs [`payload_json`] pairs with the actor's display name, by
-/// notification type (Mastodon's push wording; Pleroma's `format_body`
-/// clauses in spirit). [`DEFAULT_VERB`] covers a type not listed.
-const VERBS: &[(&str, &str)] = &[
-    (notification::TYPE_FOLLOW, "followed you"),
-    (notification::TYPE_FOLLOW_REQUEST, "requested to follow you"),
-    (notification::TYPE_FAVOURITE, "favourited your post"),
-    (notification::TYPE_REBLOG, "boosted your post"),
-    (notification::TYPE_MENTION, "mentioned you"),
-    (notification::TYPE_EMOJI_REACTION, "reacted to your post"),
-    ("status", "posted"),
-    ("update", "edited a post"),
-    (notification::TYPE_QUOTE, "quoted your post"),
+/// The catalog key of each notification type's title (Mastodon's push
+/// wording; Pleroma's `format_body` clauses in spirit).
+///
+/// [`DEFAULT_TITLE_KEY`] covers a type not listed.
+const TITLE_KEYS: &[(&str, &str)] = &[
+    (notification::TYPE_FOLLOW, "push.title.follow"),
     (
-        notification::TYPE_QUOTED_UPDATE,
-        "edited a post that quotes yours",
+        notification::TYPE_FOLLOW_REQUEST,
+        "push.title.follow_request",
     ),
-    ("poll", "ended a poll"),
-    ("pleroma:chat_mention", "sent you a chat message"),
-    ("admin.sign_up", "signed up"),
-    ("admin.report", "filed a report"),
+    (notification::TYPE_FAVOURITE, "push.title.favourite"),
+    (notification::TYPE_REBLOG, "push.title.reblog"),
+    (notification::TYPE_MENTION, "push.title.mention"),
+    (
+        notification::TYPE_EMOJI_REACTION,
+        "push.title.emoji_reaction",
+    ),
+    ("status", "push.title.status"),
+    ("update", "push.title.update"),
+    (notification::TYPE_QUOTE, "push.title.quote"),
+    (notification::TYPE_QUOTED_UPDATE, "push.title.quoted_update"),
+    ("poll", "push.title.poll"),
+    ("pleroma:chat_mention", "push.title.pleroma_chat_mention"),
+    ("admin.sign_up", "push.title.admin_sign_up"),
+    ("admin.report", "push.title.admin_report"),
 ];
-/// The title verb for a notification type [`VERBS`] does not name.
-const DEFAULT_VERB: &str = "sent you a notification";
 
 /// Whether `notification_type` wakes this subscription.
 ///
@@ -51,14 +60,16 @@ pub fn alert_enabled(alerts: &Value, notification_type: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// The title verb [`payload_json`] pairs with the actor's display name for
-/// `notification_type` — `DEFAULT_VERB` for a type `VERBS` does not name.
+/// The title for `notification_type`, worded in `locale` around `actor_display_name`.
+///
+/// A type the title table does not name gets the `default` sentence.
 #[must_use]
-pub fn verb_for(notification_type: &str) -> &'static str {
-    VERBS
+pub fn title_for(locale: Locale, notification_type: &str, actor_display_name: &str) -> String {
+    let key = TITLE_KEYS
         .iter()
-        .find(|(kind, _verb)| *kind == notification_type)
-        .map_or(DEFAULT_VERB, |(_kind, verb)| *verb)
+        .find(|(kind, _key)| *kind == notification_type)
+        .map_or(DEFAULT_TITLE_KEY, |(_kind, key)| *key);
+    i18n::t(locale, key, &[("name", actor_display_name)])
 }
 
 /// Everything [`payload_json`] stitches into the delivered document, read
@@ -72,31 +83,30 @@ pub struct PushPayload<'a> {
     /// The actor's avatar URL.
     pub icon: &'a str,
     /// The actor's display name (its nickname when unnamed): the title's
-    /// first half.
+    /// `{name}`.
     pub actor_display_name: &'a str,
     /// The status's plain text, or empty — hidden contents and status-less
     /// types both send `""`.
     pub body: &'a str,
+    /// The recipient's interface locale: the title's language and the
+    /// payload's `preferred_locale`.
+    pub locale: Locale,
 }
 
 /// The Mastodon-shaped push payload as compact JSON.
 ///
 /// The document: `notification_id` (hyphenated text,
-/// decision 4), `notification_type`, `icon`, the fixed
-/// `PREFERRED_LOCALE` `preferred_locale`, the `"<actor display name> <verb>"` title (the verb
-/// from [`verb_for`]) and the plain-text `body`.
+/// decision 4), `notification_type`, `icon`, the recipient's locale code as
+/// `preferred_locale`, the `title` from [`title_for`] and the plain-text
+/// `body`.
 #[must_use]
 pub fn payload_json(parts: &PushPayload<'_>) -> String {
     json!({
         "notification_id": parts.notification_id.to_string(),
         "notification_type": parts.notification_type,
         "icon": parts.icon,
-        "preferred_locale": PREFERRED_LOCALE,
-        "title": format!(
-            "{} {}",
-            parts.actor_display_name,
-            verb_for(parts.notification_type)
-        ),
+        "preferred_locale": parts.locale.code(),
+        "title": title_for(parts.locale, parts.notification_type, parts.actor_display_name),
         "body": parts.body,
     })
     .to_string()
@@ -115,6 +125,7 @@ mod tests {
             icon: "https://example.test/a.png",
             actor_display_name: "Alice",
             body: "hello",
+            locale: Locale::En,
         };
         let shown = format!("{payload:?}");
         assert!(!shown.contains("access_token"), "no token field: {shown}");
@@ -142,34 +153,92 @@ mod tests {
     }
 
     #[test]
-    fn every_wakeable_type_gets_its_verb_and_the_fallback_covers_the_rest() {
-        assert_eq!(verb_for(notification::TYPE_FOLLOW), "followed you");
+    fn every_wakeable_type_gets_its_english_title_and_the_fallback_covers_the_rest() {
+        let cases = [
+            (notification::TYPE_FOLLOW, "Alice followed you"),
+            (
+                notification::TYPE_FOLLOW_REQUEST,
+                "Alice requested to follow you",
+            ),
+            (notification::TYPE_FAVOURITE, "Alice favourited your post"),
+            (notification::TYPE_REBLOG, "Alice boosted your post"),
+            (notification::TYPE_MENTION, "Alice mentioned you"),
+            (
+                notification::TYPE_EMOJI_REACTION,
+                "Alice reacted to your post",
+            ),
+            ("status", "Alice posted"),
+            ("update", "Alice edited a post"),
+            (notification::TYPE_QUOTE, "Alice quoted your post"),
+            (
+                notification::TYPE_QUOTED_UPDATE,
+                "Alice edited a post that quotes yours",
+            ),
+            ("poll", "Alice ended a poll"),
+            ("pleroma:chat_mention", "Alice sent you a chat message"),
+            ("admin.sign_up", "Alice signed up"),
+            ("admin.report", "Alice filed a report"),
+            ("mystery.type", "Alice sent you a notification"),
+        ];
+        for (kind, expected) in cases {
+            assert_eq!(title_for(Locale::En, kind, "Alice"), expected, "{kind}");
+        }
+        assert_eq!(TITLE_KEYS.len(), 14, "every table row is exercised above");
+    }
+
+    #[test]
+    fn a_translated_title_keeps_the_name_in_place_and_the_payload_reports_the_locale() {
+        let _guard = i18n::install_test_catalog(&[
+            (
+                Locale::En,
+                r#"{"push":{"title":{"follow":"{name} followed you"}}}"#,
+            ),
+            (
+                Locale::Ja,
+                r#"{"push":{"title":{"follow":"{name}さんにフォローされました"}}}"#,
+            ),
+        ]);
         assert_eq!(
-            verb_for(notification::TYPE_FOLLOW_REQUEST),
-            "requested to follow you"
+            title_for(Locale::Ja, notification::TYPE_FOLLOW, "Alice"),
+            "Aliceさんにフォローされました"
         );
+        let text = payload_json(&PushPayload {
+            notification_id: Uuid::now_v7(),
+            notification_type: notification::TYPE_FOLLOW,
+            icon: "https://wired.example/avatar.png",
+            actor_display_name: "Alice",
+            body: "",
+            locale: Locale::Ja,
+        });
+        let value: Value = serde_json::from_str(&text).expect("the payload is JSON");
+        assert_eq!(value["preferred_locale"], "ja");
+        assert_eq!(value["title"], "Aliceさんにフォローされました");
+    }
+
+    #[test]
+    fn a_stale_translation_with_other_placeholders_falls_back_to_english() {
+        let _guard = i18n::install_test_catalog(&[
+            (
+                Locale::En,
+                r#"{"push":{"title":{"follow":"{name} followed you"}}}"#,
+            ),
+            (
+                Locale::De,
+                r#"{"push":{"title":{"follow":"{person} folgt dir"}}}"#,
+            ),
+        ]);
         assert_eq!(
-            verb_for(notification::TYPE_FAVOURITE),
-            "favourited your post"
+            title_for(Locale::De, notification::TYPE_FOLLOW, "Alice"),
+            "Alice followed you"
         );
-        assert_eq!(verb_for(notification::TYPE_REBLOG), "boosted your post");
-        assert_eq!(verb_for(notification::TYPE_MENTION), "mentioned you");
+    }
+
+    #[test]
+    fn a_display_name_containing_a_placeholder_is_kept_verbatim() {
         assert_eq!(
-            verb_for(notification::TYPE_EMOJI_REACTION),
-            "reacted to your post"
+            title_for(Locale::En, notification::TYPE_FOLLOW, "{name}"),
+            "{name} followed you"
         );
-        assert_eq!(verb_for("status"), "posted", "a followed account posted");
-        assert_eq!(verb_for("update"), "edited a post");
-        assert_eq!(verb_for(notification::TYPE_QUOTE), "quoted your post");
-        assert_eq!(
-            verb_for(notification::TYPE_QUOTED_UPDATE),
-            "edited a post that quotes yours"
-        );
-        assert_eq!(verb_for("poll"), "ended a poll");
-        assert_eq!(verb_for("pleroma:chat_mention"), "sent you a chat message");
-        assert_eq!(verb_for("admin.sign_up"), "signed up");
-        assert_eq!(verb_for("admin.report"), "filed a report");
-        assert_eq!(verb_for("mystery.type"), DEFAULT_VERB, "the fallback");
     }
 
     #[test]
@@ -180,6 +249,7 @@ mod tests {
             icon: "https://wired.example/avatar.png",
             actor_display_name: "Alice",
             body: "the liked post's plain text",
+            locale: Locale::En,
         };
         let text = payload_json(&parts);
         let value: Value = serde_json::from_str(&text).expect("the payload is JSON");
