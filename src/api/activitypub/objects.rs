@@ -267,7 +267,11 @@ pub(super) async fn nickname_owns(
 /// when `AUTHORIZED_FETCH` is off and the request is unsigned). So a blocked
 /// signer or a deactivated author is refused even for a public post.
 /// A signature that fails to verify is `fetch_signer`'s 401, not a 404:
-/// the requester claimed an identity and could not back it.
+/// the requester claimed an identity and could not back it. That holds for
+/// private and direct posts and whenever `AUTHORIZED_FETCH` is on. With the
+/// gate off, a `public` or `unlisted` read whose signature fails is the
+/// anonymous read (as Mastodon and Pleroma serve it), since an anonymous
+/// reader may see the post anyway; a reject-listed signer's 403 stays.
 pub(super) async fn read_admitted(
     state: &AppState,
     status: &Status,
@@ -277,7 +281,16 @@ pub(super) async fn read_admitted(
     if status.visibility == Visibility::Local {
         return Ok(false);
     }
-    let signer = fetch_signer(state, &Method::GET, uri, headers).await?;
+    let signer = match fetch_signer(state, &Method::GET, uri, headers).await {
+        Ok(signer) => signer,
+        Err(AppError::Unauthorized(_))
+            if !state.config.fetch.authorized_fetch.get()
+                && matches!(status.visibility, Visibility::Public | Visibility::Unlisted) =>
+        {
+            None
+        }
+        Err(err) => return Err(err),
+    };
     status_visibility::can_view(&state.db, status, signer.as_ref()).await
 }
 
