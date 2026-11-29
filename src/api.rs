@@ -57,9 +57,11 @@
 //!
 //! That fallback also carries Pleroma's `LegacyPleromaApiRerouterPlug`: an
 //! unmatched `/api/pleroma/<rest>` is re-dispatched through the whole router
-//! as `/api/v1/pleroma/<rest>` (`crate::fallback::reroute_legacy_pleroma`),
+//! as `/api/v1/pleroma/<rest>` (`crate::fallback::reroute_unmatched`),
 //! so explicit `/api/pleroma` routes keep precedence and the rewrite needs no
-//! alias list.
+//! alias list. The same fallback strips trailing slashes from an unmatched
+//! path and re-dispatches it, so `/api/v1/lists/` answers as
+//! `/api/v1/lists`; area routers do not register slash variants.
 //!
 //! [`media_files`], [`activitypub`], [`well_known`], [`nodeinfo`],
 //! [`oauth`], [`oauth_external`] and [`emoji_packs::files_router`] are the

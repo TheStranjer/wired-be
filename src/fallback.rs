@@ -5,6 +5,11 @@
 //! `x-wired-fallback` header the route-inventory conformance test reads,
 //! answering Pleroma's `api_not_implemented` below `/api` and the plain
 //! "Not found" everywhere else.
+//!
+//! Before answering, the fallback re-dispatches an unmatched request once
+//! through the same routes with two internal rewrites: trailing slashes are
+//! stripped (`/api/v1/lists/` is `/api/v1/lists`, as in Rails and Phoenix),
+//! and `/api/pleroma/` becomes `/api/v1/pleroma/`.
 
 use axum::{
     Router,
@@ -63,29 +68,46 @@ pub(crate) async fn not_found(uri: Uri) -> (HeaderMap, AppError) {
     (fallback_headers(), error)
 }
 
-/// `uri` with a leading `/api/pleroma/` swapped for `/api/v1/pleroma/`, the
-/// query kept; `None` when the path is not under that prefix or the result
-/// is not a valid URI.
-fn legacy_pleroma_target(uri: &Uri) -> Option<Uri> {
-    let rest = uri.path().strip_prefix(LEGACY_PLEROMA_PREFIX)?;
-    let rewritten = uri.query().map_or_else(
-        || format!("{V1_PLEROMA_PREFIX}{rest}"),
-        |query| format!("{V1_PLEROMA_PREFIX}{rest}?{query}"),
-    );
+/// The path an unmatched `path` is re-dispatched as, or `None` when neither
+/// rewrite applies.
+///
+/// Trailing slashes are stripped first (`/` alone is left), then a leading
+/// `/api/pleroma/` is swapped for `/api/v1/pleroma/`.
+fn rewritten_path(path: &str) -> Option<String> {
+    let trimmed = path.trim_end_matches('/');
+    let base = if trimmed.is_empty() { path } else { trimmed };
+    let stripped = base.len() != path.len();
+    base.strip_prefix(LEGACY_PLEROMA_PREFIX).map_or_else(
+        || stripped.then(|| base.to_owned()),
+        |rest| Some(format!("{V1_PLEROMA_PREFIX}{rest}")),
+    )
+}
+
+/// `uri` with its path rewritten by [`rewritten_path`], the query kept; `None`
+/// when no rewrite applies or the result is not a valid URI.
+fn rewritten_target(uri: &Uri) -> Option<Uri> {
+    let path = rewritten_path(uri.path())?;
+    let rewritten = uri
+        .query()
+        .map_or_else(|| path.clone(), |query| format!("{path}?{query}"));
     let path_and_query = rewritten.parse::<PathAndQuery>().ok()?;
     let mut parts = uri.clone().into_parts();
     parts.path_and_query = Some(path_and_query);
     Uri::from_parts(parts).ok()
 }
 
-/// The app-wide fallback: Pleroma's `LegacyPleromaApiRerouterPlug`, then [`not_found`].
+/// The app-wide fallback: the trailing-slash and legacy-Pleroma rewrites, then [`not_found`].
 ///
-/// A request under `/api/pleroma/` that no route matched is handed, with its
-/// method, headers and body, to `routes` (the whole router, whose own
-/// fallback is [`not_found`]) as the same request to `/api/v1/pleroma/`.
-/// Everything else gets [`not_found`] directly.
-pub(crate) async fn reroute_legacy_pleroma(routes: Router, mut request: Request) -> Response {
-    let Some(target) = legacy_pleroma_target(request.uri()) else {
+/// An unmatched request whose path ends in `/` (other than `/` itself) is
+/// handed, with its method, headers, body and query, to `routes` (the whole
+/// router, whose own fallback is [`not_found`]) as the same request without
+/// the slashes, the way Rails and Phoenix split a path into segments. An
+/// unmatched `/api/pleroma/<rest>` is re-dispatched the same way as
+/// `/api/v1/pleroma/<rest>` (Pleroma's `LegacyPleromaApiRerouterPlug`), after
+/// the slash strip. The re-dispatch is an internal rewrite, never a redirect,
+/// and happens at most once. Everything else gets [`not_found`] directly.
+pub(crate) async fn reroute_unmatched(routes: Router, mut request: Request) -> Response {
+    let Some(target) = rewritten_target(request.uri()) else {
         return not_found(request.uri().clone()).await.into_response();
     };
     *request.uri_mut() = target;
@@ -176,10 +198,49 @@ mod tests {
         );
     }
 
+    /// Trailing slashes are stripped, `/` alone is left, and the query survives.
+    #[test]
+    fn trailing_slashes_are_stripped() {
+        let target = |text: &str| rewritten_target(&text.parse::<Uri>().unwrap());
+        assert_eq!(
+            target("/api/v1/lists/").map(|uri| uri.to_string()),
+            Some("/api/v1/lists".to_owned()),
+            "one slash goes"
+        );
+        assert_eq!(
+            target("/api/v1/lists///").map(|uri| uri.to_string()),
+            Some("/api/v1/lists".to_owned()),
+            "every trailing slash goes"
+        );
+        assert_eq!(
+            target("/api/v1/mutes/?with_relationships=true").map(|uri| uri.to_string()),
+            Some("/api/v1/mutes?with_relationships=true".to_owned()),
+            "the query is kept"
+        );
+        assert_eq!(target("/"), None, "the root is left");
+        assert_eq!(target("/api/v1/lists"), None, "no slash, nothing to do");
+    }
+
+    /// The slash strip comes first, so the legacy prefix still applies.
+    #[test]
+    fn slash_strip_combines_with_the_legacy_prefix() {
+        let target = |text: &str| rewritten_target(&text.parse::<Uri>().unwrap());
+        assert_eq!(
+            target("/api/pleroma/x/?a=1").map(|uri| uri.to_string()),
+            Some("/api/v1/pleroma/x?a=1".to_owned()),
+            "stripped, then rewritten"
+        );
+        assert_eq!(
+            target("/api/pleroma/").map(|uri| uri.to_string()),
+            Some("/api/pleroma".to_owned()),
+            "the bare prefix loses its slash only"
+        );
+    }
+
     /// Only a path below `/api/pleroma/` is rewritten, and its query survives.
     #[test]
     fn legacy_pleroma_paths_are_rewritten_to_v1() {
-        let target = |text: &str| legacy_pleroma_target(&text.parse::<Uri>().unwrap());
+        let target = |text: &str| rewritten_target(&text.parse::<Uri>().unwrap());
         assert_eq!(
             target("/api/pleroma/captcha").map(|uri| uri.to_string()),
             Some("/api/v1/pleroma/captcha".to_owned()),

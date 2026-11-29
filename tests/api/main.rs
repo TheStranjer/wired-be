@@ -657,6 +657,10 @@ mod thread_mutes;
 /// restriction gate.
 mod timelines;
 
+/// Trailing slashes on API paths (WBE-921): the fallback re-dispatches an
+/// unmatched `…/` request as the slash-free path.
+mod trailing_slash;
+
 /// Status translation over HTTP (`POST /api/v1/statuses/{id}/translate` and
 /// the instance endpoints' translation half), against a mock provider.
 mod translate;
