@@ -112,7 +112,7 @@ async fn webfinger(
     let Some(user) = find_local_resolvable_user(&state, resource).await? else {
         return Err(AppError::NotFound);
     };
-    let finger = Finger::for_user(&user, &state.config);
+    let finger = Finger::for_user(&state, &user).await?;
     if wants_xml(&headers, query.format.as_deref()) {
         Ok(xrd_response(&finger))
     } else {
@@ -272,20 +272,24 @@ pub struct FingerLink {
 
 impl Finger {
     /// The document describing the local user `user` on the instance
-    /// `config` serves: the subject, then the contribution of each protocol
-    /// `config` enables, in registry order.
-    fn for_user(user: &User, config: &Config) -> Self {
+    /// `state` serves: the subject, then the contribution of each protocol
+    /// `state.config` enables, in registry order.
+    ///
+    /// # Errors
+    ///
+    /// Any failure of a protocol's contribution, such as a database error.
+    async fn for_user(state: &AppState, user: &User) -> AppResult<Self> {
         let mut finger = Self {
-            subject: format!("acct:{}@{}", user.nickname, config.local_domain()),
+            subject: format!("acct:{}@{}", user.nickname, state.config.local_domain()),
             aliases: Vec::new(),
             links: Vec::new(),
         };
-        for adapter in registry::enabled(config) {
-            let contribution = adapter.webfinger(config, user);
+        for adapter in registry::enabled(&state.config) {
+            let contribution = adapter.webfinger(state, user).await?;
             finger.aliases.extend(contribution.aliases);
             finger.links.extend(contribution.links);
         }
-        finger
+        Ok(finger)
     }
 }
 

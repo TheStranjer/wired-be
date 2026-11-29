@@ -57,7 +57,11 @@ new room. Any other version, on create, upgrade or federated join, gives
 event ID origin. It must never change once the server has federated: other
 servers hold signed events that name it. Delegation (serving Matrix on a host
 or port other than the server name) is through `/.well-known/matrix/server`.
-`/.well-known/matrix/client` is served as well.
+`/.well-known/matrix/client` is served as well, and `/.well-known/matrix/support`
+when the instance has an admin contact (otherwise 404). The version endpoints
+are `GET /_matrix/client/versions` and `GET /_matrix/federation/v1/version`.
+An account with a Matrix identity lists its `matrix:u/...` URI in its WebFinger
+`aliases`, and `NodeInfo` adds `matrix` to `metadata.features`.
 
 ### Sync
 

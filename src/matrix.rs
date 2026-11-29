@@ -23,6 +23,7 @@ pub mod room_version;
 pub mod signing;
 pub mod state;
 pub mod sync;
+pub mod well_known;
 
 use axum::{Router, middleware::from_fn};
 

@@ -24,6 +24,7 @@ pub mod send;
 pub mod state;
 pub mod sync;
 pub mod to_device;
+pub mod versions;
 
 use axum::Router;
 
@@ -53,4 +54,5 @@ pub fn router() -> Router<AppState> {
         .merge(media::router())
         .merge(reports::router())
         .merge(admin::router())
+        .merge(versions::router())
 }

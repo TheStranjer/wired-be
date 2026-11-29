@@ -14,6 +14,7 @@ pub mod media;
 pub mod public_rooms;
 pub mod queries;
 pub mod transactions;
+pub mod version;
 
 use axum::Router;
 
@@ -33,4 +34,5 @@ pub fn router() -> Router<AppState> {
         .merge(media::router())
         .merge(public_rooms::router())
         .merge(hierarchy::router())
+        .merge(version::router())
 }
