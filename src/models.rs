@@ -56,6 +56,7 @@ pub mod job;
 pub mod link_card;
 pub mod list;
 pub mod marker;
+pub mod matrix_account;
 pub mod media_attachment;
 pub mod media_proxy_cache;
 pub mod mention;

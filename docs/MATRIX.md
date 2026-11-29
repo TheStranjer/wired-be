@@ -170,7 +170,10 @@ Malformed or missing JSON answers `M_NOT_JSON`, a body of the wrong shape
 `users` holds local accounts only (decision 18's `users` rule). Remote Matrix
 users, remote rooms and remote servers live in `matrix_` tables and never get
 a `users` row. A Matrix user ID is the identifier of a local account on the
-protocol, `@localpart:MATRIX_SERVER_NAME`.
+protocol, `@localpart:MATRIX_SERVER_NAME`. The localpart lives in
+`matrix_accounts` (`src/models/matrix_account.rs`), with `deactivated_at` and
+`erased`; it is lowercase `a-z 0-9 . _ = - / +`, and the full ID is at most
+255 bytes. Its URI form is `matrix:u/<localpart>:<server_name>`.
 
 ### Jobs
 

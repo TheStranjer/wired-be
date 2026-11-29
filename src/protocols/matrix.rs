@@ -1,10 +1,11 @@
 //! Matrix's adapter: the façade the protocol layer sees it through.
 //!
-//! The adapter mounts the Matrix routers and declares the Matrix job queues
-//! but holds no identity yet: the identity methods of [`ProtocolAdapter`] are
-//! the smallest correct stubs, modelled on the fixture protocol. The Matrix
-//! code, as it lands, lives in `src/matrix/`; this file only delegates to it.
-//! The reference is `docs/MATRIX.md`.
+//! The adapter mounts the Matrix routers, declares the Matrix job queues and
+//! holds the identity scheme. An account's Matrix ID is
+//! `@localpart:<MATRIX_SERVER_NAME>`; the adapter's identifier is the
+//! localpart, kept in `matrix_accounts` ([`matrix_account`]). The Matrix code
+//! as it lands lives in `src/matrix/`; this file only delegates to it. The
+//! reference is `docs/MATRIX.md`.
 //!
 //! The protocol is compiled in by the `matrix` Cargo feature, which is not in
 //! `default`, and an instance runs it when `PROTOCOLS` names `matrix`.
@@ -14,14 +15,17 @@ use futures::future::BoxFuture;
 use sqlx::PgConnection;
 
 use crate::{
-    config::Config,
+    config::{Config, MatrixConfig},
     error::AppResult,
     jobs::{QUEUE_MATRIX_BACKGROUND, QUEUE_MATRIX_FEDERATION_OUT},
-    models::user::User,
+    models::{
+        matrix_account::{self, MatrixAccountStatus},
+        user::User,
+    },
     protocols::{
         ProtocolId,
         adapter::ProtocolAdapter,
-        identity::{ClaimOutcome, Identity},
+        identity::{ClaimOutcome, Identity, IdentityStatus},
     },
     state::AppState,
 };
@@ -43,6 +47,36 @@ pub fn discovery_resolver_config(
 
     let parsed = ruma::OwnedServerName::try_from(server_name).ok()?;
     Some((parsed, ResolverConfig::udp_and_tcp(&GOOGLE)))
+}
+
+/// The longest Matrix user ID, in bytes, sigil and server name included.
+const USER_ID_MAX_BYTES: usize = 255;
+
+/// The characters other than `a-z` and `0-9` a localpart may hold.
+const LOCALPART_SPECIALS: &str = "._=-/+";
+
+/// Builds the Matrix user ID `@localpart:server_name` of a local account.
+///
+/// `None` when the pair does not form a valid ID, which cannot happen for a
+/// localpart that `validate_identifier` returned and a configured
+/// server name.
+#[cfg(feature = "matrix")]
+#[must_use]
+pub fn matrix_user_id(config: &MatrixConfig, localpart: &str) -> Option<ruma::OwnedUserId> {
+    let id = format!("@{localpart}:{}", config.server_name);
+    ruma::OwnedUserId::try_from(id.as_str()).ok()
+}
+
+/// The most bytes a localpart may take on `config`'s server.
+///
+/// The full ID `@localpart:server_name` is at most [`USER_ID_MAX_BYTES`].
+const fn max_localpart_bytes(config: &MatrixConfig) -> usize {
+    USER_ID_MAX_BYTES.saturating_sub(config.server_name.len().saturating_add(2))
+}
+
+/// Whether `c` may appear in a localpart: `a-z`, `0-9` or one of `. _ = - / +`.
+fn is_localpart_char(c: char) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || LOCALPART_SPECIALS.contains(c)
 }
 
 /// The queues Matrix enqueues its outbound federation and background work onto.
@@ -83,57 +117,98 @@ impl ProtocolAdapter for Matrix {
         "matrix_identifier"
     }
 
-    /// Trims and lowercases; no further rule exists until Matrix accounts do.
-    fn validate_identifier(
-        &self,
-        requested: &str,
-        _config: &Config,
-    ) -> Result<String, Vec<String>> {
-        let identifier = requested.trim().to_ascii_lowercase();
-        if identifier.is_empty() {
-            Err(vec!["should be at least 1 character".to_owned()])
+    /// Trims and lowercases, then requires `a-z 0-9 . _ = - / +` and a full ID of at most 255 bytes.
+    ///
+    /// Every failed rule is reported.
+    fn validate_identifier(&self, requested: &str, config: &Config) -> Result<String, Vec<String>> {
+        let localpart = requested.trim().to_ascii_lowercase();
+        let max = max_localpart_bytes(&config.matrix);
+        let mut errors = Vec::new();
+        if localpart.is_empty() {
+            errors.push("should be at least 1 character(s)".to_owned());
+        }
+        if localpart.len() > max {
+            errors.push(format!(
+                "should be at most {max} byte(s), so that the full Matrix ID fits in \
+                 {USER_ID_MAX_BYTES} bytes"
+            ));
+        }
+        if !localpart.chars().all(is_localpart_char) {
+            errors.push("may only contain a-z, 0-9 and . _ = - / +".to_owned());
+        }
+        if errors.is_empty() {
+            Ok(localpart)
         } else {
-            Ok(identifier)
+            Err(errors)
         }
     }
 
-    /// Lowercases the nickname.
-    fn derive_identifier(&self, nickname: &str, _config: &Config) -> String {
-        nickname.to_ascii_lowercase()
+    /// Lowercases the nickname, maps characters a localpart cannot hold to `-`, and cuts it to fit.
+    fn derive_identifier(&self, nickname: &str, config: &Config) -> String {
+        nickname
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if is_localpart_char(c) { c } else { '-' })
+            .take(max_localpart_bytes(&config.matrix))
+            .collect()
     }
 
-    /// Never taken: no table holds Matrix accounts yet.
+    /// Whether `matrix_accounts` holds the localpart.
     fn identifier_taken<'a>(
         &'a self,
-        _conn: &'a mut PgConnection,
-        _identifier: &'a str,
+        conn: &'a mut PgConnection,
+        identifier: &'a str,
     ) -> BoxFuture<'a, AppResult<bool>> {
-        Box::pin(async { Ok(false) })
+        Box::pin(async move {
+            let row = matrix_account::get_by_localpart(conn, identifier).await?;
+            Ok(row.is_some())
+        })
     }
 
-    /// `matrix:<id>`.
-    fn identifier_uri(&self, identifier: &str, _config: &Config) -> String {
-        format!("matrix:{identifier}")
+    /// `matrix:u/<localpart>:<server_name>`, with `/` in the localpart as `%2F`.
+    fn identifier_uri(&self, identifier: &str, config: &Config) -> String {
+        format!(
+            "matrix:u/{}:{}",
+            identifier.replace('/', "%2F"),
+            config.matrix.server_name
+        )
     }
 
-    /// Always `None`: no account is enrolled on Matrix yet.
+    /// The account's `matrix_accounts` row as an identity, or `None` when it has none.
     fn identity<'a>(
         &'a self,
-        _state: &'a AppState,
-        _user: &'a User,
+        state: &'a AppState,
+        user: &'a User,
     ) -> BoxFuture<'a, AppResult<Option<Identity>>> {
-        Box::pin(async { Ok(None) })
+        Box::pin(async move {
+            let row = matrix_account::get(&state.db, user.id).await?;
+            Ok(row.map(|account| Identity {
+                uri: self.identifier_uri(&account.localpart, &state.config),
+                identifier: account.localpart,
+                status: match account.status {
+                    MatrixAccountStatus::Pending => IdentityStatus::Pending,
+                    MatrixAccountStatus::Active => IdentityStatus::Active,
+                },
+            }))
+        })
     }
 
-    /// Writes nothing and reports the ID as [`ClaimOutcome::Taken`].
+    /// Inserts the account's `matrix_accounts` row, or answers `Taken` when it wrote nothing.
     fn claim<'a>(
         &'a self,
-        _conn: &'a mut PgConnection,
-        _user: &'a User,
-        _identifier: &'a str,
+        conn: &'a mut PgConnection,
+        user: &'a User,
+        identifier: &'a str,
         _state: &'a AppState,
     ) -> BoxFuture<'a, AppResult<ClaimOutcome>> {
-        Box::pin(async { Ok(ClaimOutcome::Taken) })
+        Box::pin(async move {
+            let inserted = matrix_account::insert_new(conn, user.id, identifier).await?;
+            Ok(if inserted {
+                ClaimOutcome::Claimed
+            } else {
+                ClaimOutcome::Taken
+            })
+        })
     }
 }
 
@@ -148,53 +223,159 @@ mod tests {
         assert_eq!(Matrix.id(), ProtocolId::Matrix);
     }
 
-    /// Validation trims, lowercases and refuses a blank ID.
-    #[test]
-    fn validation_normalises_and_refuses_blank() {
-        let config = Config::for_tests();
-        assert_eq!(
-            Matrix.validate_identifier("  Alice ", &config),
-            Ok("alice".to_owned())
-        );
-        assert_eq!(
-            Matrix.validate_identifier("   ", &config),
-            Err(vec!["should be at least 1 character".to_owned()])
-        );
+    /// Validates `requested` with the test config.
+    fn validate(requested: &str) -> Result<String, Vec<String>> {
+        Matrix.validate_identifier(requested, &Config::for_tests())
     }
 
-    /// A derived ID passes validation.
+    /// Validation trims and lowercases, and keeps every allowed special.
+    #[test]
+    fn validation_normalises() {
+        assert_eq!(validate("  Alice "), Ok("alice".to_owned()));
+        assert_eq!(validate("a.b_c=d-e/f+g9"), Ok("a.b_c=d-e/f+g9".to_owned()));
+    }
+
+    /// Validation rejects a blank localpart, a bad character and an over-long ID.
+    #[test]
+    fn validation_rejects_bad_identifiers() {
+        let config = Config::for_tests();
+        let max = max_localpart_bytes(&config.matrix);
+        assert_eq!(
+            validate("   "),
+            Err(vec!["should be at least 1 character(s)".to_owned()]),
+            "blank"
+        );
+        assert_eq!(
+            validate("al:ice"),
+            Err(vec!["may only contain a-z, 0-9 and . _ = - / +".to_owned()]),
+            "colon"
+        );
+        assert!(validate("al ice").is_err(), "space");
+        assert!(validate("ålice").is_err(), "non-ASCII");
+        assert!(validate(&"a".repeat(max)).is_ok(), "the longest fits");
+        assert!(validate(&"a".repeat(max + 1)).is_err(), "one byte over");
+    }
+
+    /// Every failed rule is reported at once.
+    #[test]
+    fn validation_reports_every_failed_rule() {
+        let max = max_localpart_bytes(&Config::for_tests().matrix);
+        let too_long_and_bad = format!("{}!", "a".repeat(max));
+
+        let errors = validate(&too_long_and_bad).expect_err("two rules fail");
+
+        assert_eq!(errors.len(), 2, "length and characters: {errors:?}");
+    }
+
+    /// The full ID is measured in bytes with the server name, at most 255.
+    #[test]
+    fn the_full_id_fits_in_255_bytes() {
+        let config = Config::for_tests();
+        let max = max_localpart_bytes(&config.matrix);
+        let full = format!("@{}:{}", "a".repeat(max), config.matrix.server_name);
+        assert_eq!(full.len(), USER_ID_MAX_BYTES, "the longest ID is 255 bytes");
+    }
+
+    /// A derived ID passes the validator, whatever the nickname.
     #[test]
     fn derived_identifiers_validate() {
         let config = Config::for_tests();
-        let derived = Matrix.derive_identifier("Cool_Guy", &config);
+        let longest = "Z_".repeat(15);
+        for nickname in [
+            "A",
+            "Cool_Guy",
+            "dash-ed",
+            "remote@host.example",
+            longest.as_str(),
+        ] {
+            let derived = Matrix.derive_identifier(nickname, &config);
+            assert_eq!(validate(&derived), Ok(derived), "derived from {nickname}");
+        }
+    }
+
+    /// Derivation cuts a nickname that would overflow a long server name.
+    #[test]
+    fn derivation_fits_a_long_server_name() {
+        let mut config = Config::for_tests();
+        config.matrix.server_name = format!("{}.example", "s".repeat(240));
+        let derived = Matrix.derive_identifier(&"n".repeat(30), &config);
+        assert_eq!(derived.len(), 5, "cut to the room left: {derived}");
         assert_eq!(Matrix.validate_identifier(&derived, &config), Ok(derived));
     }
 
     /// The error key and the URI are Matrix's own.
     #[test]
     fn field_and_uri() {
+        let config = Config::for_tests();
         assert_eq!(Matrix.identifier_field(), "matrix_identifier");
         assert_eq!(
-            Matrix.identifier_uri("alice", &Config::for_tests()),
-            "matrix:alice"
+            Matrix.identifier_uri("alice", &config),
+            format!("matrix:u/alice:{}", config.matrix.server_name)
+        );
+        assert_eq!(
+            Matrix.identifier_uri("a/b", &config),
+            format!("matrix:u/a%2Fb:{}", config.matrix.server_name)
         );
     }
 
-    /// The stub holds no accounts: nothing is taken, nothing enrolled, nothing claimable.
+    /// The user ID helper joins the localpart and the configured server name.
+    #[cfg(feature = "matrix")]
+    #[test]
+    fn user_id_joins_localpart_and_server_name() {
+        let mut config = Config::for_tests();
+        config.matrix.server_name = "example.org:8448".to_owned();
+
+        let id = matrix_user_id(&config.matrix, "alice").expect("a valid ID");
+
+        assert_eq!(id.as_str(), "@alice:example.org:8448");
+        assert_eq!(matrix_user_id(&config.matrix, "bad:local"), None);
+    }
+
+    /// Claiming twice gives `Taken`, and the localpart then reads as taken.
     #[tokio::test]
-    async fn stub_identity_methods_hold_nothing() {
+    async fn claiming_twice_gives_taken() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let state = app_state(db.pool());
+        let user = crate::test_fixtures::local_user(db.pool(), "matrix_claimer").await;
+        let other = crate::test_fixtures::local_user(db.pool(), "matrix_rival").await;
+        let mut conn = db.pool().acquire().await.expect("a connection");
+        let before = Matrix.identifier_taken(&mut conn, "claimed").await;
+
+        let first = Matrix.claim(&mut conn, &user, "claimed", &state).await;
+        let again = Matrix.claim(&mut conn, &user, "claimed", &state).await;
+        let rival = Matrix.claim(&mut conn, &other, "claimed", &state).await;
+        let after = Matrix.identifier_taken(&mut conn, "claimed").await;
+
+        assert!(!before.expect("lookup"), "free before the claim");
+        assert_eq!(first.expect("claim"), ClaimOutcome::Claimed, "first");
+        assert_eq!(again.expect("claim"), ClaimOutcome::Taken, "same account");
+        assert_eq!(rival.expect("claim"), ClaimOutcome::Taken, "other account");
+        assert!(after.expect("lookup"), "taken after the claim");
+    }
+
+    /// `identity` is `None` until the account claims, then the active claim.
+    #[tokio::test]
+    async fn identity_is_none_until_claimed() {
         let db = crate::test_db::test_db().await.expect("test database slot");
         let state = app_state(db.pool());
         let user = crate::test_fixtures::local_user(db.pool(), "matrix_user").await;
         let mut conn = db.pool().acquire().await.expect("a connection");
 
-        let taken = Matrix.identifier_taken(&mut conn, "alice").await;
-        let identity = Matrix.identity(&state, &user).await;
-        let claim = Matrix.claim(&mut conn, &user, "alice", &state).await;
+        let before = Matrix.identity(&state, &user).await;
+        let claimed = Matrix.claim(&mut conn, &user, "matrix-user", &state).await;
+        let after = Matrix.identity(&state, &user).await;
 
-        assert!(!taken.expect("lookup"), "not taken");
-        assert_eq!(identity.expect("lookup"), None, "not enrolled");
-        assert_eq!(claim.expect("claim"), ClaimOutcome::Taken, "no claim");
+        assert_eq!(before.expect("lookup"), None, "not enrolled");
+        assert_eq!(claimed.expect("claim"), ClaimOutcome::Claimed, "claimed");
+        assert_eq!(
+            after.expect("lookup"),
+            Some(Identity {
+                identifier: "matrix-user".to_owned(),
+                uri: format!("matrix:u/matrix-user:{}", state.config.matrix.server_name),
+                status: IdentityStatus::Active,
+            }),
+            "enrolled under the claimed localpart"
+        );
     }
 
     /// A valid server name parses and comes with a resolver config that has name servers.
