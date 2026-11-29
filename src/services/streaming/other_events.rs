@@ -65,9 +65,12 @@ pub async fn notification_created(state: &AppState, row: &Notification) {
 
 /// Publish Pleroma's `pleroma:chat_update` for `owner_id`'s chat `chat_id`.
 ///
-/// The event rides the owner's one chat stream — `user:pleroma_chat:{owner}`,
-/// the hub name a client's `user:pleroma_chat` subscription expands to (see
-/// [`crate::api::streaming`]) — with the owner as the whole
+/// The event rides the owner's two streams — `user:{owner}` and
+/// `user:pleroma_chat:{owner}`, the hub names a client's `user` and
+/// `user:pleroma_chat` subscriptions expand to (see
+/// [`crate::api::streaming`]); Pleroma streams a chat update to both topics
+/// and Soapbox listens on `user` alone. A socket holding both receives one
+/// frame, not two (see `Connection::frames_for`). The owner is the whole
 /// [`Audience::Users`] and a [`RenderSpec::Chat`] hint rather than a payload,
 /// so each socket renders the entity for its own reader as the status and
 /// notification emitters do. The hint must name the reader's OWN chat row:
@@ -88,7 +91,10 @@ pub async fn notification_created(state: &AppState, row: &Notification) {
 /// [`chat::get_owned`]: crate::models::chat::get_owned
 pub fn chat_updated(state: &AppState, owner_id: Uuid, chat_id: Uuid) {
     state.hub.publish(StreamEvent {
-        streams: vec![format!("user:pleroma_chat:{owner_id}")],
+        streams: vec![
+            format!("user:{owner_id}"),
+            format!("user:pleroma_chat:{owner_id}"),
+        ],
         event: "pleroma:chat_update".to_owned(),
         payload: None,
         audience: Audience::Users(vec![owner_id]),
@@ -329,8 +335,11 @@ mod tests {
         );
         assert_eq!(
             event.streams,
-            vec![format!("user:pleroma_chat:{}", alice.id)],
-            "the event rides exactly the owner's pleroma_chat stream"
+            vec![
+                user_stream(alice.id),
+                format!("user:pleroma_chat:{}", alice.id),
+            ],
+            "the event rides exactly the owner's user and pleroma_chat streams"
         );
         assert_eq!(
             event.audience,

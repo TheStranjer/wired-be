@@ -30,7 +30,7 @@ use crate::{
     models::{list, user::User},
     oauth::scopes::{READ_LISTS, Scopes},
     state::AppState,
-    streaming::hub::{StreamEvent, matched_streams, public_stream_name},
+    streaming::hub::{RenderSpec, StreamEvent, matched_streams, public_stream_name},
 };
 
 use super::{
@@ -312,13 +312,23 @@ impl Connection {
     /// payload as it weighs any other, and the reader's phrase filters
     /// (`services::filter`) judge the rendered status in the context of
     /// the stream it arrived on — an irreversible match is dropped, a warn
-    /// match rides the entity's `filtered` array.
+    /// match rides the entity's `filtered` array. Phrase filters never touch
+    /// a chat hint, whatever stream it arrived on.
+    ///
+    /// A chat hint ([`RenderSpec::Chat`]) is the exception to "one frame per
+    /// subscription": it rides both `user` and `user:pleroma_chat`, and a
+    /// socket holding both gets a single frame, named by the subscription it
+    /// opened first.
     ///
     /// [`status_created`]: crate::services::streaming::status_created
     /// [`status_edited`]: crate::services::streaming::status_edited
-    /// [`RenderSpec`]: crate::streaming::hub::RenderSpec
     pub(super) async fn frames_for(&self, event: &StreamEvent) -> Vec<String> {
-        let matched = matched_streams(&self.subscriptions, event);
+        let mut matched = matched_streams(&self.subscriptions, event);
+        if matches!(event.render, Some(RenderSpec::Chat(_))) {
+            // A chat update rides `user` and `user:pleroma_chat` so either
+            // subscription hears it, but a socket holding both is told once.
+            matched.truncate(1);
+        }
         if matched.is_empty() || !audience_allows(self, event) || !local_allows(self, event) {
             return Vec::new();
         }

@@ -27,8 +27,10 @@
 //! recipient mutes the actor, the same mute the rendered entity reports
 //! as `pleroma.is_muted`. [`chat_updated`] is the third: Pleroma's
 //! `pleroma:chat_update` for one participant's chat row, riding only their
-//! `user:pleroma_chat:{id}` stream with a [`RenderSpec::Chat`] hint, fired
-//! from the chat hooks of [`crate::api::chats`]. [`conversation_updated`] is
+//! `user:{id}` and `user:pleroma_chat:{id}` streams (Pleroma streams a chat
+//! update to both topics; Soapbox listens on `user`) with a
+//! [`RenderSpec::Chat`] hint, fired from the chat hooks of
+//! [`crate::api::chats`]. A socket holding both names still gets one frame. [`conversation_updated`] is
 //! the fourth: Mastodon's `conversation` for one local participant's side of
 //! a direct thread, riding only their `direct:{id}` stream with a
 //! [`RenderSpec::Conversation`] hint, fired from the create hook's

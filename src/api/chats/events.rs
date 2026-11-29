@@ -147,7 +147,7 @@ async fn local_chat_id(
 /// has connected, so their other clients clear the badge too. This instance
 /// serves that transport over the Mastodon hub ([`crate::api::streaming`]),
 /// where the push is Pleroma's `pleroma:chat_update` on the reader's own
-/// `user:pleroma_chat` stream carrying the reader's own chat row: both read
+/// `user` and `user:pleroma_chat` streams carrying the reader's own chat row: both read
 /// handlers call this hook after the marker is stored (`chat_id` always,
 /// and `last_read_id` as the chat-wide marker or the single reference
 /// marked, neither of which the rendered chat entity shows). The reader is
@@ -198,8 +198,11 @@ mod tests {
         assert_eq!(event.event, "pleroma:chat_update", "Pleroma's chat event");
         assert_eq!(
             event.streams,
-            vec![format!("user:pleroma_chat:{}", owner.id)],
-            "the event rides the owner's own chat stream"
+            vec![
+                format!("user:{}", owner.id),
+                format!("user:pleroma_chat:{}", owner.id),
+            ],
+            "the event rides the owner's own user and chat streams"
         );
         assert_eq!(
             event.audience,
