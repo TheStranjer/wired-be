@@ -3,7 +3,7 @@
 
 use crate::{
     config::Config,
-    protocols::{ProtocolId, activitypub::ActivityPub, adapter::ProtocolAdapter},
+    protocols::{ProtocolId, activitypub::ActivityPub, adapter::ProtocolAdapter, matrix::Matrix},
 };
 
 #[cfg(any(test, feature = "integration-tests"))]
@@ -17,6 +17,7 @@ use crate::protocols::fixture::Fixture;
 pub fn adapter(id: ProtocolId) -> &'static dyn ProtocolAdapter {
     match id {
         ProtocolId::ActivityPub => &ActivityPub,
+        ProtocolId::Matrix => &Matrix,
         #[cfg(any(test, feature = "integration-tests"))]
         ProtocolId::Fixture => &Fixture,
     }
@@ -85,6 +86,21 @@ mod tests {
     #[test]
     fn enabled_follows_registry_order() {
         let config = config_with(Some("fixture, activitypub"));
-        assert_eq!(enabled_ids(&config), ProtocolId::ALL.to_vec());
+        let expected: Vec<ProtocolId> = ProtocolId::ALL
+            .iter()
+            .copied()
+            .filter(|id| *id != ProtocolId::Matrix)
+            .collect();
+        assert_eq!(enabled_ids(&config), expected);
+    }
+
+    /// `matrix` maps to the Matrix adapter when the binary has the feature.
+    #[test]
+    #[cfg(feature = "matrix")]
+    fn enabled_includes_matrix_when_compiled() {
+        assert_eq!(
+            enabled_ids(&config_with(Some("matrix"))),
+            vec![ProtocolId::Matrix]
+        );
     }
 }

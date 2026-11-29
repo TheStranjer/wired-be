@@ -1,7 +1,7 @@
 //! The protocol layer: the map of how `WiredBE` speaks more than one wire protocol.
 //!
 //! A *protocol* is one federation or messaging protocol this codebase
-//! implements (today only `ActivityPub`). Each protocol is named by [`ProtocolId`]
+//! implements (`ActivityPub`, and Matrix behind its feature). Each protocol is named by [`ProtocolId`]
 //! and compiled in by one Cargo feature.
 //!
 //! # Naming rule
@@ -33,6 +33,8 @@
 //!   ([`registry::enabled`]); [`crate::app`] mounts exactly those.
 //! - [`activitypub`] is `ActivityPub`'s adapter, a thin façade over the code in
 //!   `src/federation/` and `src/api/activitypub*`.
+//! - [`matrix`] is Matrix's adapter, a façade with no routes yet (see
+//!   `docs/MATRIX.md`).
 //! - `fixture` (test builds only) is the minimal adapter, the template to copy
 //!   for a new protocol.
 //!
@@ -52,10 +54,11 @@ pub mod events;
 #[cfg(any(test, feature = "integration-tests"))]
 pub mod fixture;
 pub mod identity;
+pub mod matrix;
 pub mod registry;
 
-#[cfg(not(any(feature = "activitypub")))]
-compile_error!("WiredBE needs at least one protocol feature: activitypub");
+#[cfg(not(any(feature = "activitypub", feature = "matrix")))]
+compile_error!("WiredBE needs at least one protocol feature: activitypub, matrix");
 // Whoever adds a protocol adds its feature to the `any(...)` list above and to
 // the message. The fixture protocol never counts: it exists only in test
 // builds, so it must not satisfy this check.
@@ -68,6 +71,8 @@ compile_error!("WiredBE needs at least one protocol feature: activitypub");
 pub enum ProtocolId {
     /// `ActivityPub`, the fediverse protocol; id `activitypub`.
     ActivityPub,
+    /// Matrix, the homeserver protocol; id `matrix`. Compiled by the `matrix` feature.
+    Matrix,
     /// The test-only fixture protocol; id `fixture`. Never in a release build.
     #[cfg(any(test, feature = "integration-tests"))]
     Fixture,
@@ -77,6 +82,7 @@ impl ProtocolId {
     /// Every protocol in this build, in registry order, `ActivityPub` first.
     pub const ALL: &'static [Self] = &[
         Self::ActivityPub,
+        Self::Matrix,
         #[cfg(any(test, feature = "integration-tests"))]
         Self::Fixture,
     ];
@@ -89,6 +95,7 @@ impl ProtocolId {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ActivityPub => "activitypub",
+            Self::Matrix => "matrix",
             #[cfg(any(test, feature = "integration-tests"))]
             Self::Fixture => "fixture",
         }
@@ -108,12 +115,13 @@ impl ProtocolId {
 
     /// Whether this build includes the protocol's code.
     ///
-    /// `ActivityPub` follows its Cargo feature; the fixture is compiled wherever
-    /// it exists.
+    /// `ActivityPub` and Matrix follow their Cargo features; the fixture is
+    /// compiled wherever it exists.
     #[must_use]
     pub const fn is_compiled(self) -> bool {
         match self {
             Self::ActivityPub => cfg!(feature = "activitypub"),
+            Self::Matrix => cfg!(feature = "matrix"),
             #[cfg(any(test, feature = "integration-tests"))]
             Self::Fixture => true,
         }
@@ -146,6 +154,13 @@ mod tests {
             Some(ProtocolId::ActivityPub)
         );
         assert_eq!(ProtocolId::parse("FIXTURE"), Some(ProtocolId::Fixture));
+        assert_eq!(ProtocolId::parse("Matrix"), Some(ProtocolId::Matrix));
+    }
+
+    /// `parse` finds `matrix`, trimmed.
+    #[test]
+    fn parse_finds_matrix() {
+        assert_eq!(ProtocolId::parse(" matrix "), Some(ProtocolId::Matrix));
     }
 
     /// `parse` trims surrounding whitespace.
@@ -160,7 +175,7 @@ mod tests {
     /// `parse` rejects unknown, empty and padded-inside names.
     #[test]
     fn parse_rejects_unknown_names() {
-        assert_eq!(ProtocolId::parse("matrix"), None);
+        assert_eq!(ProtocolId::parse("matrix2"), None);
         assert_eq!(ProtocolId::parse(""), None);
         assert_eq!(ProtocolId::parse("   "), None);
         assert_eq!(ProtocolId::parse("activity pub"), None);
@@ -171,6 +186,12 @@ mod tests {
     #[test]
     fn activitypub_is_first() {
         assert_eq!(ProtocolId::ALL.first(), Some(&ProtocolId::ActivityPub));
+    }
+
+    /// Matrix follows `ActivityPub` and precedes the fixture.
+    #[test]
+    fn matrix_is_second() {
+        assert_eq!(ProtocolId::ALL.get(1), Some(&ProtocolId::Matrix));
     }
 
     /// No two protocols share an id string, and no variant is listed twice.
@@ -190,14 +211,21 @@ mod tests {
     #[test]
     fn as_str_gives_the_documented_ids() {
         assert_eq!(ProtocolId::ActivityPub.as_str(), "activitypub");
+        assert_eq!(ProtocolId::Matrix.as_str(), "matrix");
         assert_eq!(ProtocolId::Fixture.as_str(), "fixture");
     }
 
-    /// Every protocol of a default test build is compiled in.
+    /// The fixture and `ActivityPub` are compiled in a default test build.
     #[test]
-    fn every_listed_protocol_is_compiled_in_default_builds() {
+    fn default_protocols_are_compiled_in_default_builds() {
         assert!(ProtocolId::ActivityPub.is_compiled());
         assert!(ProtocolId::Fixture.is_compiled());
+    }
+
+    /// Matrix is compiled exactly when the `matrix` feature is on.
+    #[test]
+    fn matrix_follows_its_feature() {
+        assert_eq!(ProtocolId::Matrix.is_compiled(), cfg!(feature = "matrix"));
     }
 
     /// The derived order follows `ALL`.
