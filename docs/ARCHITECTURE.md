@@ -238,6 +238,17 @@ cite these decisions by number.
       tests a protocol needs. `src/protocols/activitypub.rs` is the worked
       example of a façade over a large existing implementation.
 
+19. **Matrix is a protocol adapter with its own homeserver core**: Matrix is
+    the second protocol under decision 18, not a feature of ActivityPub and
+    not a bridge. `src/protocols/matrix.rs` is the adapter façade; the
+    homeserver (client-server and server-server APIs, event graph, state
+    resolution, E2EE key relay, sync, media) lives in `src/matrix/` and is
+    compiled only with the `matrix` feature. It shares accounts, OAuth and the
+    job queues with the rest of the app, keeps its data in `matrix_` tables
+    (decision 7), answers Matrix errors through `MatrixError`, and exchanges
+    nothing with ActivityPub. `docs/MATRIX.md` is the reference for its
+    behaviour, module map and conventions; this decision is the why.
+
 ## Writing tests
 
 `tests/api/common.rs` holds the HTTP test harness (decision 13). It is

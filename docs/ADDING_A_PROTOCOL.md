@@ -6,7 +6,8 @@ ticket. `<id>` is the protocol's one id string (`matrix`), `<Variant>` its
 `ProtocolId` variant (`Matrix`), `<noun>` what its main table holds
 (`matrix_accounts`). Copy from `src/protocols/fixture.rs` (the minimal
 adapter, test builds only); `src/protocols/activitypub.rs` shows a protocol
-that wraps a large existing implementation.
+that wraps a large existing implementation. Matrix, the second protocol, has
+its own reference: `docs/MATRIX.md`.
 
 ## 1. Register the id
 

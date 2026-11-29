@@ -1,0 +1,215 @@
+# Matrix
+
+The reference for the Matrix homeserver code in this repository. Later Matrix
+work cites it for layout and conventions. Read `docs/ARCHITECTURE.md`
+decision 18 and `docs/ADDING_A_PROTOCOL.md` first: Matrix is a protocol
+adapter, and this file says what is specific to it.
+
+## 1. What it is
+
+A Matrix homeserver core that plugs into WiredBE as a second protocol beside
+ActivityPub. It is compiled only with the `matrix` cargo feature, which is not
+in `default`, and enabled at runtime with `PROTOCOLS=...,matrix`. A build
+without the feature contains no Matrix code; an instance without `matrix` in
+`PROTOCOLS` serves no Matrix route.
+
+A Matrix web client (WiredFE) and Element both talk to it. Nothing is bridged
+between ActivityPub and Matrix: a Matrix room is not a Mastodon timeline, and
+an ActivityPub status never becomes a Matrix event or the reverse.
+
+## 2. Behaviour
+
+### Client API
+
+Clients use the spec client-server API under `/_matrix/client`. Every
+endpoint follows the spec's request and response shapes, status codes and
+error codes. Federation is the spec server-server API under
+`/_matrix/federation`, key queries are under `/_matrix/key`, and media is
+under `/_matrix/media` and `/_matrix/client/v1/media`.
+
+### Login
+
+Login is the Matrix 1.15 OAuth 2.0 API, served by the existing `/oauth`
+endpoints. The Matrix scopes are:
+
+- `urn:matrix:client:api:*` and `urn:matrix:client:device:<id>`;
+- the older `urn:matrix:org.matrix.msc2967.client:api:*` and
+  `urn:matrix:org.matrix.msc2967.client:device:<id>` spellings, which Element
+  still sends.
+
+Both spellings are accepted and mean the same. The device id in a
+`device:<id>` scope names the Matrix device the access token belongs to.
+Password `POST /_matrix/client/v3/login` and `POST /_matrix/client/v3/register`
+also exist.
+
+### Libraries and room versions
+
+`ruma` supplies IDs, event types, canonical JSON, signatures and state
+resolution (`ruma::state_res`). The server does not reimplement them.
+
+Room versions 10, 11 and 12 are supported. Version 11 is the default for a
+new room. Any other version, on create, upgrade or federated join, gives
+`M_UNSUPPORTED_ROOM_VERSION`.
+
+### Server name
+
+`MATRIX_SERVER_NAME` is the domain in every local user ID, room alias and
+event ID origin. It must never change once the server has federated: other
+servers hold signed events that name it. Delegation (serving Matrix on a host
+or port other than the server name) is through `/.well-known/matrix/server`.
+`/.well-known/matrix/client` is served as well.
+
+### Sync
+
+Sync is the spec `GET /_matrix/client/v3/sync`: `since` tokens, filters, long
+polling with `timeout`, `full_state`, `set_presence`, and the room, account
+data, to-device, device-list and one-time-key sections.
+
+### End-to-end encryption
+
+The server stores and relays keys and never decrypts. It holds device keys,
+one-time and fallback keys, cross-signing keys, key backups and to-device
+messages, and tracks device-list changes for `/sync` and federation. Message
+content of an encrypted room is opaque to it.
+
+### Typing, receipts and presence
+
+Typing notifications, read receipts and presence are implemented, locally and
+over federation. `MATRIX_PRESENCE` turns presence off: the server then
+neither stores nor sends presence and `/sync` carries no `presence` section.
+Typing and receipts are unaffected.
+
+### Big rooms
+
+Large rooms are a normal case:
+
+- Joins can be partial-state: a server joining a big room asks for
+  `omit_members` and completes the member state afterwards.
+- `MATRIX_MAX_JOIN_MEMBERS` caps the member count of a room a local user may
+  join; a join above the cap is refused.
+- State resolution and backfill run as jobs with limited concurrency, never
+  inside a request or a persist transaction.
+
+## 3. Module map
+
+`src/protocols/matrix.rs` is the adapter façade (decision 18): the
+`ProtocolAdapter` implementation, the identity scheme and the claim. It holds
+no Matrix logic; that lives in `src/matrix/`.
+
+```text
+src/
+  protocols/matrix.rs     # adapter façade
+  matrix.rs               # declares the submodules below
+  matrix/
+    client.rs             # composes the client routers
+    client/<area>.rs      # one router per client-API area
+    federation.rs         # composes the federation routers
+    federation/<area>.rs  # one router per federation area
+    keys_server.rs        # /_matrix/key: this server's signing keys
+    media/                # upload, download, thumbnails, remote media
+    events/               # graph storage, builder, persist pipeline
+    state/                # state groups, auth, resolution
+    e2ee/                 # device keys, one-time keys, cross-signing, backup
+    push/                 # push rules, pushers, push evaluation
+    sync/                 # /sync assembly and tokens
+  models/matrix_*.rs      # database access, one file per table family
+tests/api/
+  matrix.rs               # test root: declares the area modules
+  matrix/<area>.rs        # one module per area
+```
+
+- **`client/<area>.rs`.** One file and one `router() -> Router<AppState>` per
+  client-API area (login, rooms, profile, account data, and so on). The
+  adapter's client routes are the merge of these.
+- **`federation/<area>.rs`.** The same shape for server-server endpoints. Each
+  federation request is authenticated with `X-Matrix` before its handler runs.
+- **`events/`.** The event graph: storage of PDUs and their edges, the builder
+  that makes and signs a local event, and the persist pipeline every event
+  goes through, local or remote (checks, auth, soft failure, storage).
+- **`state/`.** State groups (the state of a room at an event, stored as
+  deltas), authorization of an event against state, and the calls into
+  `ruma::state_res`.
+- **`e2ee/`, `push/`, `sync/`.** As named. `sync/` reads what the others
+  store.
+- **Tables** are prefixed `matrix_` (decision 18). The main table is
+  `matrix_accounts`, one row per local account on the protocol. Models live in
+  `src/models/matrix_*.rs`, one file per table family, and are the only code
+  that writes SQL against those tables.
+- **Integration tests** live in `tests/api/matrix.rs` with one module per area
+  in `tests/api/matrix/<area>.rs`. Unit tests sit at the bottom of the file
+  they test, as everywhere else.
+
+## 4. Conventions
+
+### Errors
+
+Matrix endpoints answer Matrix errors, `{"errcode": "M_...", "error": "..."}`,
+through `MatrixError`. They never use `AppError`'s shape. A handler under
+`/_matrix` returns `Result<T, MatrixError>`, and anything that fails inside it
+is converted to a `MatrixError` with the spec's errcode (`M_FORBIDDEN`,
+`M_NOT_FOUND`, `M_UNKNOWN`, `M_LIMIT_EXCEEDED` with `retry_after_ms`, and so
+on). The app-wide fallback for an unknown route under `/_matrix` answers
+`M_UNRECOGNIZED` with status 404.
+
+### CORS
+
+Every `/_matrix` route carries the spec's CORS headers
+(`Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods`,
+`Access-Control-Allow-Headers`), and answers `OPTIONS`, on success and on
+error alike. The layer is applied once to the whole `/_matrix` tree, so a new
+route cannot miss it.
+
+### Request bodies
+
+Request bodies go through the `MatrixJson` extractor, never `axum::Json`.
+Malformed or missing JSON answers `M_NOT_JSON`, a body of the wrong shape
+`M_BAD_JSON`, in the Matrix error shape.
+
+### Users and tables
+
+`users` holds local accounts only (decision 18's `users` rule). Remote Matrix
+users, remote rooms and remote servers live in `matrix_` tables and never get
+a `users` row. A Matrix user ID is the identifier of a local account on the
+protocol, `@localpart:MATRIX_SERVER_NAME`.
+
+### Jobs
+
+Network work runs as jobs, never in a request handler or a persist
+transaction. Two queues carry it:
+
+- `matrix_federation_out`: sending transactions, EDUs and invites to other
+  servers, with per-destination ordering and backoff;
+- `matrix_background`: everything else that talks to the network or is heavy:
+  state resolution, backfill, partial-state completion, remote key and media
+  fetches.
+
+A job's concurrency is limited by its queue. A job is idempotent: it can run
+twice and the second run changes nothing.
+
+### Logging
+
+Federation and persist decisions log structured `tracing` fields, not
+formatted strings. The fields are `room_id`, `event_id`, `origin`,
+`destination`, `outcome` and `reason`; use the ones that apply. An event that
+is rejected, soft-failed or dropped logs `outcome` and `reason`. Access
+tokens, signing keys and the content of encrypted events are never logged.
+
+### References
+
+Spec citations in code and docs are paths into `../matrix-spec` (the checked
+out specification), for example
+`../matrix-spec/content/client-server-api/_index.md`. Synapse (`../synapse`)
+is a read-only behavioural reference: read it to learn what the spec leaves
+open, never copy its code.
+
+### Adding to it
+
+- A new client or federation endpoint goes in the `<area>.rs` file it
+  belongs to, or in a new area file merged into `client.rs` or
+  `federation.rs`, with a test in the matching `tests/api/matrix/<area>.rs`.
+- A new table is `matrix_<name>`, with a model in `src/models/matrix_*.rs`
+  and a migration from `sqlx migrate add`.
+- A new setting is a `MATRIX_*` variable parsed in `src/config.rs` and
+  documented in `.env.example` and the `README.md` table.
+- A new event type or room-version rule goes through `events/` and `state/`,
+  never around them.
