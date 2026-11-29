@@ -25,6 +25,25 @@ use crate::{
     state::AppState,
 };
 
+/// Parses a Matrix server name and builds the resolver config for its discovery.
+///
+/// Returns `None` when `server_name` is not a valid Matrix server name (a host
+/// or IP literal with an optional port). The config queries Google Public DNS
+/// over UDP and TCP.
+#[cfg(feature = "matrix")]
+#[must_use]
+pub fn discovery_resolver_config(
+    server_name: &str,
+) -> Option<(
+    ruma::OwnedServerName,
+    hickory_resolver::config::ResolverConfig,
+)> {
+    use hickory_resolver::config::{GOOGLE, ResolverConfig};
+
+    let parsed = ruma::OwnedServerName::try_from(server_name).ok()?;
+    Some((parsed, ResolverConfig::udp_and_tcp(&GOOGLE)))
+}
+
 /// The Matrix adapter.
 #[derive(Debug, Clone, Copy)]
 pub struct Matrix;
@@ -157,6 +176,25 @@ mod tests {
         assert!(!taken.expect("lookup"), "not taken");
         assert_eq!(identity.expect("lookup"), None, "not enrolled");
         assert_eq!(claim.expect("claim"), ClaimOutcome::Taken, "no claim");
+    }
+
+    /// A valid server name parses and comes with a resolver config that has name servers.
+    #[cfg(feature = "matrix")]
+    #[test]
+    fn discovery_config_parses_a_server_name() {
+        let (name, config) =
+            discovery_resolver_config("example.org:8448").expect("a valid server name");
+        assert_eq!(name.host(), "example.org");
+        assert_eq!(name.port(), Some(8448));
+        assert!(!config.name_servers().is_empty(), "has name servers");
+    }
+
+    /// An invalid server name is refused.
+    #[cfg(feature = "matrix")]
+    #[test]
+    fn discovery_config_refuses_an_invalid_name() {
+        assert!(discovery_resolver_config("not a server name").is_none());
+        assert!(discovery_resolver_config("").is_none());
     }
 
     /// The adapter mounts no job kinds, queues or well-known paths.

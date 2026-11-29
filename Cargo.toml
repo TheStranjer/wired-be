@@ -12,7 +12,9 @@ publish = false
 default = ["activitypub"]
 activitypub = []
 # Matrix homeserver support; not in `default`, so a default build omits it.
-matrix = []
+# Pulls in the optional `ruma` and `hickory-resolver` dependencies below, so a
+# build without it compiles neither.
+matrix = ["dep:ruma", "dep:hickory-resolver"]
 # Compiles the test-only constructors (`Config::for_tests`) into the library
 # so the integration tests in `tests/` can use them. Enabled by the
 # dev-dependency below; never enabled in a normal build. (Named
@@ -60,6 +62,12 @@ dotenvy = "0.15.7"
 # same time under one shared `tokio::time::timeout` budget. The default
 # features (`std`, `async-await`) are all the combinator needs.
 futures = "0.3.34"
+# DNS client for Matrix server discovery (`src/protocols/matrix.rs`): the SRV
+# lookup of the federation spec's `_matrix-fed._tcp` step. Optional, pulled in
+# by the `matrix` feature. Default features off, only `tokio`: the async
+# runtime the crate uses; DNSSEC, DoT/DoH/DoQ and the system-config reader
+# stay off.
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio"], optional = true }
 # HKDF-SHA256 (`src/services/web_push.rs`): the key derivation of RFC 8291
 # web push encryption (the ECDH+auth-secret combine and the record key/nonce
 # steps). Its `hmac` 0.13 / digest 0.11 line is the one `sha2_011` below
@@ -129,6 +137,15 @@ regex = "1.13.1"
 # feature (rustls + platform trust store; it is also 0.13's `default-tls`).
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
 rsa = { version = "0.9.10", features = ["sha2", "pem"] }
+# Matrix types and protocol (`src/protocols/matrix.rs`): optional, pulled in by
+# the `matrix` feature. `events` is the event types, `signatures` event and
+# request signing plus Ed25519 key generation (so no direct `ed25519-dalek`),
+# `state-res` state resolution v2, `client-api-s` and `federation-api-s` the
+# server-side request/response types of both APIs, `rand` random IDs and
+# tokens. Canonical JSON needs no feature in 0.18. `compat-optional` and
+# `compat-arbitrary-length-ids` are the two `compat-*` features that let it
+# accept what real homeservers send (missing fields, long IDs).
+ruma = { version = "0.18.0", features = ["client-api-s", "compat-arbitrary-length-ids", "compat-optional", "events", "federation-api-s", "rand", "signatures", "state-res"], optional = true }
 # HTML parsing for rich media cards (`src/services/rich_media.rs`): the
 # html5ever-backed tree and CSS selector engine `parse_card` reads the
 # `og:*`/`twitter:*` meta tags and the `<title>` with (the crate already
