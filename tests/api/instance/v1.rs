@@ -393,7 +393,8 @@ async fn stats_are_cached_while_their_window_is_open() {
 }
 
 /// The endpoint is merged under `/api/v1`, and the trailing-slash
-/// spelling is no second mount: it takes the app-wide API fallback.
+/// spelling is no second mount: the fallback re-dispatches it (WBE-921) to
+/// the same route, so it answers as the bare path.
 #[tokio::test]
 async fn the_route_lives_at_api_v1_instance() {
     let db = common::test_db().await;
@@ -404,13 +405,19 @@ async fn the_route_lives_at_api_v1_instance() {
         .await;
     assert_eq!(
         response.status,
-        StatusCode::NOT_FOUND,
-        "the slash spelling is not a second mount"
+        StatusCode::OK,
+        "the slash spelling is handled as the bare path"
     );
     assert_eq!(
-        response.json_value(),
-        json!({"error": "Not implemented"}),
-        "Pleroma's api_not_implemented fallback"
+        response.header("x-wired-fallback"),
+        None,
+        "a handler answered, not the fallback"
     );
-    let _document = get_instance(&app).await;
+    let document = get_instance(&app).await;
+    let slashed = response.json_value();
+    assert_eq!(
+        keys_of(&slashed),
+        keys_of(&document),
+        "the slash spelling answers the same document shape"
+    );
 }

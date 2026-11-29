@@ -47,7 +47,7 @@ use axum::{Router, extract::Request, routing::get};
 
 use crate::{
     api::media_files,
-    fallback::{health, not_found, reroute_legacy_pleroma},
+    fallback::{health, not_found, reroute_unmatched},
     services::media_proxy,
     state::AppState,
 };
@@ -110,10 +110,11 @@ pub fn app(state: AppState) -> Router {
         .merge(media_proxy::router())
         .merge(api::emoji_packs::files_router())
         .with_state(state);
-    // Unmatched `/api/pleroma/*` is re-dispatched through this copy, which
-    // answers what still matches nothing with `not_found`.
+    // Unmatched paths with a trailing slash or under `/api/pleroma/` are
+    // re-dispatched once through this copy, which answers what still matches
+    // nothing with `not_found`.
     let rerouted = routes.clone().fallback(not_found);
     middleware::apply(
-        routes.fallback(move |request: Request| reroute_legacy_pleroma(rerouted.clone(), request)),
+        routes.fallback(move |request: Request| reroute_unmatched(rerouted.clone(), request)),
     )
 }

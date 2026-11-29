@@ -276,7 +276,8 @@ async fn a_reblog_is_translated_as_its_own_row() {
 }
 
 /// The route is mounted at the status id and nowhere else: the trailing-slash
-/// spelling is the app-wide fallback, not a second mount.
+/// spelling is no second mount, the fallback re-dispatches it (WBE-921) to
+/// the same route.
 #[tokio::test]
 async fn the_route_is_keyed_on_the_status_id() {
     let db = common::test_db().await;
@@ -288,14 +289,15 @@ async fn the_route_is_keyed_on_the_status_id() {
         .send(&app)
         .await;
 
+    assert_eq!(slashed.status, StatusCode::OK, "{}", slashed.text());
     assert_eq!(
-        slashed.status,
-        StatusCode::NOT_FOUND,
-        "the slash spelling is not a second mount"
+        slashed.header("x-wired-fallback"),
+        None,
+        "a handler answered, not the fallback"
     );
     assert_eq!(
-        slashed.json_value(),
-        json!({"error": "Not implemented"}),
-        "Pleroma's api_not_implemented fallback"
+        slashed.json_value()["content"],
+        json!("<p>Hallo</p>"),
+        "the translate handler ran"
     );
 }
