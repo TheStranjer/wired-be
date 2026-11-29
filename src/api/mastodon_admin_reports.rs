@@ -179,7 +179,7 @@ async fn list_reports(
 ) -> AppResult<(HeaderMap, Json<Vec<MastodonAdminReport>>)> {
     staff.require(CLASS_READ, AREA_REPORTS)?;
     let params = list_params(&QueryPairs::parse(uri.query()))?;
-    let page = PageParams::from_query_with_default(uri.query(), DEFAULT_LIMIT, MAX_LIMIT)?;
+    let page = PageParams::from_query_with_default(uri.query(), DEFAULT_LIMIT, MAX_LIMIT);
     let rows = report::mastodon_list(&state.db, &params, page).await?;
     debug!(listed = rows.len(), "admin mastodon reports listed");
     let entities = entities(&state, &staff.0, &rows).await?;
@@ -538,28 +538,27 @@ mod tests {
     /// back to the default — the same readings the account listings pin.
     #[test]
     fn the_page_window_defaults_to_a_hundred_and_caps_at_two() {
-        let absent = PageParams::from_query_with_default(None, DEFAULT_LIMIT, MAX_LIMIT)
-            .expect("an absent query is a first page");
+        let absent = PageParams::from_query_with_default(None, DEFAULT_LIMIT, MAX_LIMIT);
         assert_eq!(absent.limit, DEFAULT_LIMIT, "the default page");
         for (query, want) in [("limit=7", 7), ("limit=150", 150), ("limit=999", MAX_LIMIT)] {
-            let params = PageParams::from_query_with_default(Some(query), DEFAULT_LIMIT, MAX_LIMIT)
-                .expect("a limit is parsable");
+            let params = PageParams::from_query_with_default(Some(query), DEFAULT_LIMIT, MAX_LIMIT);
             assert_eq!(params.limit, want, "`{query}` sizes the page");
         }
         let junk =
-            PageParams::from_query_with_default(Some("limit=nonsense"), DEFAULT_LIMIT, MAX_LIMIT)
-                .expect("an unusable limit is no limit");
+            PageParams::from_query_with_default(Some("limit=nonsense"), DEFAULT_LIMIT, MAX_LIMIT);
         assert_eq!(junk.limit, DEFAULT_LIMIT, "and falls back to the default");
     }
 
-    /// The cursor half of the request still refuses a malformed id: an
-    /// ignored *filter* may be lenient, an unreadable *cursor* is a bad
-    /// request.
+    /// The cursor half of the request reads a malformed id as the lowest id,
+    /// the way every other keyset listing does.
     #[test]
-    fn a_malformed_cursor_is_still_a_bad_request() {
-        let err =
-            PageParams::from_query_with_default(Some("max_id=nope"), DEFAULT_LIMIT, MAX_LIMIT)
-                .expect_err("a broken cursor cannot page");
-        assert_eq!(err.to_string(), INVALID_ID, "the shared wording");
+    fn a_malformed_cursor_is_read_as_the_lowest_id() {
+        let page =
+            PageParams::from_query_with_default(Some("max_id=nope"), DEFAULT_LIMIT, MAX_LIMIT);
+        assert_eq!(
+            page.max_id,
+            Some(crate::pagination::LOWEST_ID),
+            "the lowest id"
+        );
     }
 }

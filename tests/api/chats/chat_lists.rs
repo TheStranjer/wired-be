@@ -145,13 +145,13 @@ async fn the_v1_list_orders_by_activity_and_pages_by_id() {
     let junk = get_as(&app, &token, &format!("{ROOT}?max_id=not-a-uuid")).await;
     assert_eq!(
         junk.status,
-        StatusCode::BAD_REQUEST,
-        "a malformed cursor is a 400"
+        StatusCode::OK,
+        "a malformed cursor is read as the lowest id"
     );
     assert_eq!(
-        junk.error_field().as_deref(),
-        Some("Invalid id"),
-        "with the pagination module's wording"
+        junk.json_value(),
+        json!([]),
+        "and a max_id of the lowest id matches nothing"
     );
 }
 

@@ -113,8 +113,8 @@ pub fn router() -> Router<AppState> {
 /// # Errors
 ///
 /// [`AppError::Unauthorized`] / [`AppError::Forbidden`] from [`AuthUser`] and
-/// the `read:statuses` check; [`AppError::BadRequest`] from [`PageParams`] for
-/// a malformed cursor. Any database failure arrives through `?` as
+/// the `read:statuses` check. A malformed cursor is no error ([`PageParams`]
+/// reads it as the lowest id). Any database failure arrives through `?` as
 /// [`AppError::Database`], and [`set_link_header`] reports a `Link` value that
 /// is not header-safe as [`AppError::Internal`].
 ///

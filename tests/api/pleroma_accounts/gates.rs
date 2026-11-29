@@ -209,10 +209,11 @@ async fn every_unknown_account_is_the_same_404() {
     );
 }
 
-/// A malformed cursor is the page parser's 400 with its message, and auth
-/// still runs first: a bad token alongside a bad cursor is the 401.
+/// A malformed cursor is read as the lowest id by the page parser and
+/// refused with nothing, and auth still runs first: a bad token alongside a
+/// bad cursor is the 401.
 #[tokio::test]
-async fn a_malformed_cursor_is_a_bad_request() {
+async fn a_malformed_cursor_is_read_as_the_lowest_id() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let alice = common::create_local_user(&pool, "alice").await;
@@ -223,13 +224,13 @@ async fn a_malformed_cursor_is_a_bad_request() {
         let response = outgoing(&app, Some(&token), query).await;
         assert_eq!(
             response.status,
-            StatusCode::BAD_REQUEST,
-            "`{query}` is refused before any listing"
+            StatusCode::OK,
+            "`{query}` is no refusal, the listing is read"
         );
         assert_eq!(
             response.json_value(),
-            json!({"error": "Invalid id"}),
-            "with the page parser's message"
+            json!([]),
+            "and alice follows no one, so it is the empty page"
         );
     }
 
@@ -237,6 +238,6 @@ async fn a_malformed_cursor_is_a_bad_request() {
     assert_eq!(
         denied.status,
         StatusCode::UNAUTHORIZED,
-        "the 401 comes before the 400"
+        "a bad token is still the 401"
     );
 }

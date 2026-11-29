@@ -126,11 +126,11 @@ async fn the_user_lookup_takes_handles_and_refuses_strangers() {
         &format!("{}?max_id=nope", user_chats_path("alice")),
     )
     .await;
-    common::assert_answer(&junk, StatusCode::BAD_REQUEST, "a broken cursor");
+    common::assert_answer(&junk, StatusCode::OK, "a broken cursor is no 400");
     assert_eq!(
-        junk.error_field().as_deref(),
-        Some("Invalid id"),
-        "in the pagination module's wording"
+        junk.json_value(),
+        json!([]),
+        "it is the lowest id, and a max_id of it matches nothing"
     );
 }
 
@@ -202,8 +202,8 @@ async fn the_admin_shows_any_chat_whatever_its_owner() {
 /// The message listing answers the chat owner's references newest first
 /// under the reference-id `Link` header, walks by cursor, and leaves a
 /// withdrawn message out of every read — the model's live filter, the same
-/// one the participants' clients see through. A malformed cursor is the 400
-/// `Invalid id`, an unknown chat the 404.
+/// one the participants' clients see through. A malformed cursor is read as
+/// the lowest id, an unknown chat is the 404.
 #[tokio::test]
 async fn the_admin_lists_a_chats_messages_newest_first_without_the_withdrawn() {
     let db = common::test_db().await;
@@ -248,8 +248,12 @@ async fn the_admin_lists_a_chats_messages_newest_first_without_the_withdrawn() {
         "max_id pages back through the chat"
     );
     let junk = get(&app, &token, &format!("{path}?since_id=nope")).await;
-    common::assert_answer(&junk, StatusCode::BAD_REQUEST, "a broken cursor");
-    assert_eq!(junk.error_field().as_deref(), Some("Invalid id"));
+    common::assert_answer(&junk, StatusCode::OK, "a broken cursor is no 400");
+    assert_eq!(
+        common::ids_of(&junk.json_value()),
+        newest_first,
+        "a since_id of the lowest id bounds nothing"
+    );
 
     // Withdraw the middle message through the admin delete and every read
     // of this chat — this one included — loses it.

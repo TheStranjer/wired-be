@@ -164,7 +164,7 @@ mod tests {
     /// The page parameters of a query string, parsed the way the endpoint
     /// would.
     fn page(query: &str) -> PageParams {
-        PageParams::from_query(Some(query), 40).expect("the fixed test page parses")
+        PageParams::from_query(Some(query), 40)
     }
 
     /// The search as the endpoint runs it, with `extra` pagination keys.

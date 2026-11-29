@@ -55,8 +55,6 @@ const UNKNOWN: &str = "Unknown conversation id";
 const NO_TOKEN: &str = "Invalid credentials";
 /// The 403 body `AuthUser` renders for a token bound to no user.
 const NO_USER: &str = "This API requires an authenticated user";
-/// The 400 body for a cursor that is not id text.
-const INVALID_ID: &str = "Invalid id";
 /// An id of a participation nobody holds, for the miss probes.
 const UNKNOWN_ID: &str = "01934567-89ab-7cde-f012-3456789abcde";
 
@@ -237,7 +235,7 @@ async fn the_listing_orders_newest_activity_first_and_renders_the_entity() {
 /// The listing caps at `limit`, keys its `Link` header on the page's
 /// participation ids, and walks older pages on `max_id`. A page past the
 /// last thread answers `[]` with no `Link` header, and a cursor that is
-/// not id text is the pagination 400.
+/// not id text is read as the lowest id.
 #[tokio::test]
 async fn the_listing_pages_by_participation_id_under_a_link_header() {
     let db = common::test_db().await;
@@ -289,11 +287,15 @@ async fn the_listing_pages_by_participation_id_under_a_link_header() {
     );
 
     let bad = list(&app, &bob_token, "?max_id=nope").await;
-    common::assert_all_refused(
-        &[bad],
-        StatusCode::BAD_REQUEST,
-        INVALID_ID,
-        "a malformed cursor",
+    common::assert_answer(
+        &bad,
+        StatusCode::OK,
+        "a malformed cursor is read as the lowest id",
+    );
+    assert_eq!(
+        bad.json_value(),
+        json!([]),
+        "and a max_id of the lowest id matches nothing"
     );
 }
 

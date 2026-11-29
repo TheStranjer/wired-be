@@ -103,7 +103,7 @@ async fn list_follow_requests(
 ) -> AppResult<(HeaderMap, Json<Vec<Account>>)> {
     auth.require(READ_FOLLOWS)?;
     let page =
-        PageParams::from_query_with_default(uri.query(), DEFAULT_LIMIT, ACCOUNT_LIST_MAX_LIMIT)?;
+        PageParams::from_query_with_default(uri.query(), DEFAULT_LIMIT, ACCOUNT_LIST_MAX_LIMIT);
     let entries = follow::pending_requests_for(&state.db, auth.0.id, page).await?;
     debug!(
         count = entries.len(),

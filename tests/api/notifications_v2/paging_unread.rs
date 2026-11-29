@@ -75,8 +75,16 @@ async fn group_pages_walk_the_most_recent_ids() {
         .bearer(&token)
         .send(&app)
         .await;
-    common::assert_answer(&bad, StatusCode::BAD_REQUEST, "a malformed cursor");
-    common::assert_error(&bad, "Invalid id", "a malformed cursor");
+    common::assert_answer(
+        &bad,
+        StatusCode::OK,
+        "a malformed cursor is read as the lowest id",
+    );
+    assert_eq!(
+        groups(&bad.json_value()),
+        Vec::<&Value>::new(),
+        "and a max_id of the lowest id matches nothing"
+    );
 }
 
 /// `unread_count` counts unseen undismissed notifications past the caller's

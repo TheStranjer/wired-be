@@ -150,9 +150,8 @@ fn unknown_conversation() -> AppError {
 ///
 /// [`Unauthorized`](crate::error::AppError::Unauthorized) /
 /// [`Forbidden`](crate::error::AppError::Forbidden) from [`AuthUser`] and
-/// the `read:statuses` check;
-/// [`BadRequest`](crate::error::AppError::BadRequest) from [`PageParams`]
-/// for a malformed cursor. Any database failure arrives through `?` as
+/// the `read:statuses` check. A malformed cursor is no error
+/// ([`PageParams`] reads it as the lowest id). Any database failure arrives through `?` as
 /// [`Database`](crate::error::AppError::Database), and [`set_link_header`]
 /// reports a `Link` value that is not header-safe as
 /// [`Internal`](crate::error::AppError::Internal).

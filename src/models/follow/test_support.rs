@@ -114,7 +114,7 @@ pub(super) async fn follow_count(pool: &PgPool) -> i64 {
 
 /// Page params built from a query string, the way the extractor makes them.
 pub(super) fn page(query: &str) -> PageParams {
-    PageParams::from_query(Some(query), MAX_LIMIT).unwrap()
+    PageParams::from_query(Some(query), MAX_LIMIT)
 }
 
 /// The ids of `users`, in the order they came back.

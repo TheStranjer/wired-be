@@ -249,7 +249,7 @@ async fn inbox_page(
     collection: &str,
     query: Option<&str>,
 ) -> AppResult<Value> {
-    let page = collections::keyset_page(query, INBOX_PAGE_SIZE)?;
+    let page = collections::keyset_page(query, INBOX_PAGE_SIZE);
     let ids = mention::mentioned_status_ids(&state.db, owner_id, page).await?;
     let items = inbox_creates(state, &ids).await?;
     let links = collections::descending_page_links(

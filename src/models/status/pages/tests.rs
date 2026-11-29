@@ -48,7 +48,7 @@ async fn outbox_page_reads_the_author_s_ap_visible_rows() {
 
     let first_page = PageParams {
         limit: 4,
-        ..PageParams::from_query(None, 40).expect("no query is the default page")
+        ..PageParams::from_query(None, 40)
     };
     assert_eq!(
         ids(&outbox_page(&pool, alice.id, &first_page).await.unwrap()),
@@ -189,7 +189,7 @@ async fn the_outbox_drops_a_reblog_of_a_deleted_original() {
         "the original is deleted"
     );
 
-    let page = PageParams::from_query(None, 40).expect("no query is the default page");
+    let page = PageParams::from_query(None, 40);
     assert_eq!(
         ids(&outbox_page(&pool, bob.id, &page).await.unwrap()),
         vec![boost_of_kept.id],
@@ -211,7 +211,7 @@ async fn the_outbox_drops_posts_of_a_deactivated_author() {
     let bob = user(&pool, "bob").await;
     let root = post(&pool, &bob, "root").await;
     let answer = reply(&pool, &alice, &root, "answer").await;
-    let page = PageParams::from_query(None, 40).expect("no query is the default page");
+    let page = PageParams::from_query(None, 40);
 
     set_activation(&pool, alice.id, false)
         .await

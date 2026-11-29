@@ -112,5 +112,4 @@ pub(super) fn mirrored(author: &User, uri: &str) -> NewStatus {
 /// The page params `query` names, the way the extractor makes them.
 pub(super) fn page(query: &str) -> PageParams {
     PageParams::from_query(Some(query), crate::pagination::MAX_LIMIT)
-        .expect("the fixture page parses")
 }

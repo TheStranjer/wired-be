@@ -9,9 +9,8 @@ use serde_json::json;
 use wired_be::models::{hashtag, status::Visibility};
 
 use super::support::{
-    ACCOUNTS_SEARCH, INVALID_ID, THROTTLED, V1_SEARCH, V2_SEARCH, accounts_of,
-    assert_all_lists_empty, assert_document, assert_list_empty, fixture, follow_pair, get, peer,
-    statuses_of,
+    ACCOUNTS_SEARCH, THROTTLED, V1_SEARCH, V2_SEARCH, accounts_of, assert_all_lists_empty,
+    assert_document, assert_list_empty, fixture, follow_pair, get, peer, statuses_of,
 };
 use crate::common;
 
@@ -155,20 +154,22 @@ async fn v2_search_matches_the_v1_document() {
     );
 }
 
-/// A malformed pagination cursor is the shared 400, on every search route.
+/// A malformed pagination cursor is read as the lowest id, not refused, on
+/// every search route.
 #[tokio::test]
-async fn a_malformed_cursor_is_a_bad_request() {
+async fn a_malformed_cursor_is_read_as_the_lowest_id() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let app = common::test_app(pool.clone());
     for path in [ACCOUNTS_SEARCH, V1_SEARCH, V2_SEARCH] {
-        let found = get(&app, None, &format!("{path}?q=bo&max_id=nope")).await;
-        common::assert_answer(
-            &found,
-            StatusCode::BAD_REQUEST,
-            &format!("{path} bad cursor"),
-        );
-        common::assert_error(&found, INVALID_ID, &format!("{path} bad cursor"));
+        for cursor in ["max_id=nope", "min_id=NaN", "since_id=0"] {
+            let found = get(&app, None, &format!("{path}?q=bo&{cursor}")).await;
+            common::assert_answer(
+                &found,
+                StatusCode::OK,
+                &format!("{path} bad cursor `{cursor}`"),
+            );
+        }
     }
 }
 

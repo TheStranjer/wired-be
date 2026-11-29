@@ -155,10 +155,14 @@ async fn the_listing_pages_by_mute_row_id() {
     let malformed = get(&app, Some(&token), &format!("{MUTES}?max_id=nope")).await;
     assert_eq!(
         malformed.status,
-        StatusCode::BAD_REQUEST,
-        "a bad cursor is Pleroma's 400"
+        StatusCode::OK,
+        "a bad cursor is read as the lowest id"
     );
-    assert_eq!(malformed.text(), INVALID_ID);
+    assert_eq!(
+        malformed.json_value(),
+        json!([]),
+        "and a max_id of the lowest id matches nothing"
+    );
 }
 
 /// The listing's cap is Mastodon's 80, not the global 40: a page of 41 mutes

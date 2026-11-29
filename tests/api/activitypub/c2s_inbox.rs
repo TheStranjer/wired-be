@@ -249,9 +249,10 @@ fn status_of_item(item: &Value) -> Uuid {
         .expect("the tail is the status id")
 }
 
-/// A malformed `max_id` cursor is the shared 400 every keyset walk gives.
+/// A malformed `max_id` cursor is read as the lowest id, as every keyset walk
+/// does: it matches nothing, and is no refusal.
 #[tokio::test]
-async fn the_c2s_inbox_refuses_a_malformed_cursor() {
+async fn the_c2s_inbox_reads_a_malformed_cursor_as_the_lowest_id() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let app = common::test_app(pool.clone());
@@ -264,6 +265,10 @@ async fn the_c2s_inbox_refuses_a_malformed_cursor() {
         "page=true&max_id=nope",
     )
     .await;
-    common::assert_answer(&response, StatusCode::BAD_REQUEST, "a bogus cursor");
-    common::assert_error(&response, "Invalid id", "a bogus cursor");
+    common::assert_answer(&response, StatusCode::OK, "a bogus cursor is no 400");
+    assert_eq!(
+        response.json_value()["orderedItems"],
+        serde_json::json!([]),
+        "and a max_id of the lowest id matches nothing"
+    );
 }

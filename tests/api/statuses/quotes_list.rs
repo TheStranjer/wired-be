@@ -299,8 +299,12 @@ async fn the_quotes_routes_walk_the_forward_cursors_and_the_link_edges() {
         );
 
         let malformed = fetch(&app, &quotes_path(mount, &id, "min_id=nope"), None).await;
-        common::assert_answer(&malformed, StatusCode::BAD_REQUEST, "a bogus cursor");
-        common::assert_error(&malformed, "Invalid id", "a bogus cursor");
+        common::assert_answer(&malformed, StatusCode::OK, "a bogus cursor is no 400");
+        assert_eq!(
+            common::ids_of(&malformed.json_value()),
+            texts(&all),
+            "{route}: a bogus min_id is the lowest id, so the oldest page"
+        );
     }
 
     deleted(&pool, &rows[2]).await;

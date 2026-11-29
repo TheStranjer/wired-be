@@ -40,8 +40,8 @@ use crate::{
 /// # Errors
 ///
 /// [`AppError::Forbidden`](crate::error::AppError::Forbidden) from [`AuthUser::require`] when the token lacks
-/// `read:statuses`; [`AppError::BadRequest`](crate::error::AppError::BadRequest) from [`PageParams`] for a
-/// malformed cursor. Any database failure arrives through `?` as
+/// `read:statuses`. A malformed cursor is no error ([`PageParams`] reads it as
+/// the lowest id). Any database failure arrives through `?` as
 /// [`AppError::Database`](crate::error::AppError::Database), and [`set_link_header`](crate::pagination::set_link_header) reports a `Link` value
 /// that is not header-safe as [`AppError::Internal`](crate::error::AppError::Internal).
 pub(super) async fn direct_timeline(
@@ -115,7 +115,7 @@ impl DirectParams {
 /// `read:lists`; [`AppError::NotFound`](crate::error::AppError::NotFound) when `list_id` is malformed, names
 /// no list or names another account's (see [`owned_list`], Pleroma
 /// answering a foreign `fetch_activities` list with its generic 404);
-/// [`AppError::BadRequest`](crate::error::AppError::BadRequest) from [`PageParams`] for a malformed cursor.
+/// A malformed cursor is no error ([`PageParams`] reads it as the lowest id).
 /// Any database failure arrives through `?` as [`AppError::Database`](crate::error::AppError::Database), and
 /// [`set_link_header`](crate::pagination::set_link_header) reports a `Link` value that is not header-safe as
 /// [`AppError::Internal`](crate::error::AppError::Internal).

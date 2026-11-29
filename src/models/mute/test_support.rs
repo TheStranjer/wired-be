@@ -99,7 +99,7 @@ pub(super) async fn mute_count(pool: &PgPool) -> i64 {
 
 /// Page params built from a query string, the way the extractor makes them.
 pub(super) fn page(query: &str) -> PageParams {
-    PageParams::from_query(Some(query), MAX_LIMIT).expect("the fixture page parses")
+    PageParams::from_query(Some(query), MAX_LIMIT)
 }
 
 /// How many seconds ahead of `now()` a stored `expires_at` lies, refusing

@@ -6,37 +6,44 @@ use uuid::Uuid;
 use wired_be::models::status::Visibility;
 
 use super::support::{
-    BAD_ID, INVALID_TOKEN, NO_FAV_SCOPE, NOT_FOUND, deactivated_user, favourites, like,
-    listed_status_ids, open_account, post, public_post_by, viewer,
+    INVALID_TOKEN, NO_FAV_SCOPE, NOT_FOUND, deactivated_user, favourites, like, listed_status_ids,
+    open_account, post, public_post_by, viewer,
 };
 use crate::common;
 
-/// A malformed favourites cursor is the page parser's 400 with its message,
-/// and the extractor still runs first: a bad token alongside a bad cursor
-/// is the 401, not a silent anonymous read.
+/// A malformed favourites cursor is read as the lowest id, not refused, and
+/// the extractor still runs first: a bad token alongside a bad cursor is the
+/// 401, not a silent anonymous read.
 #[tokio::test]
-async fn the_favourites_cursor_mistakes_answer_400_behind_the_401() {
+async fn the_favourites_cursor_mistakes_read_as_the_lowest_id_behind_the_401() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let app = common::test_app(pool.clone());
     let (bob, _) = open_account(&pool, "bob", "read").await;
     let (_alice, token) = viewer(&pool, "alice", "read:favourites").await;
+    let author = common::create_local_user(&pool, "author").await;
+    let status = post(&pool, &author, Visibility::Public, "liked").await;
+    like(&pool, &bob, status.id).await;
     let target = bob.id.to_string();
 
-    for query in ["?max_id=nope", "?min_id=01890b9a-nope"] {
-        let refused = favourites(&app, Some(&token), &target, query).await;
-        common::assert_answer(
-            &refused,
-            StatusCode::BAD_REQUEST,
-            &format!("`{query}` is refused"),
-        );
-        assert_eq!(refused.text(), BAD_ID, "the page parser's message");
-    }
+    let max = favourites(&app, Some(&token), &target, "?max_id=nope").await;
+    common::assert_answer(&max, StatusCode::OK, "a junk max_id is no refusal");
+    assert!(
+        listed_status_ids(&max.json_value()).is_empty(),
+        "and it matches nothing"
+    );
+    let min = favourites(&app, Some(&token), &target, "?min_id=01890b9a-nope").await;
+    common::assert_answer(&min, StatusCode::OK, "a junk min_id is no refusal");
+    assert_eq!(
+        listed_status_ids(&min.json_value()),
+        vec![status.id.to_string()],
+        "and it pages from the oldest favourite"
+    );
     let denied = favourites(&app, Some("bogus-token"), &target, "?max_id=nope").await;
     common::assert_answer(
         &denied,
         StatusCode::UNAUTHORIZED,
-        "the 401 comes before the 400",
+        "a bad token is still the 401",
     );
     assert_eq!(denied.text(), INVALID_TOKEN, "AuthUser's invalid body");
 }

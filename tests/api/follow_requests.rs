@@ -8,7 +8,7 @@
 //! `Relationship` with `followed_by: true`; rejecting deletes the row,
 //! moves nothing, and answers `followed_by: false`; every miss — an
 //! unknown, malformed or already-answered request, and another account's
-//! queue — is the same 404; a malformed cursor is the page's 400; and
+//! queue — is the same 404; a malformed cursor is read as the lowest id; and
 //! `AuthUser` in front of everything with `read:follows` for the listing
 //! and `write:follows | follow` for the answers.
 
@@ -720,10 +720,10 @@ async fn the_routes_gate_on_the_follow_scopes() {
     );
 }
 
-/// A malformed cursor is the page parser's 400 with its message, and auth
-/// still runs first: a bad token alongside a bad cursor is the 401.
+/// A malformed cursor is read as the lowest id, and auth still runs first: a
+/// bad token alongside a bad cursor is the 401.
 #[tokio::test]
-async fn a_malformed_cursor_is_a_bad_request() {
+async fn a_malformed_cursor_is_read_as_the_lowest_id() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let carol = locked_user(&pool, "carol").await;
@@ -734,13 +734,13 @@ async fn a_malformed_cursor_is_a_bad_request() {
         let response = queue(&app, Some(&token), query).await;
         assert_eq!(
             response.status,
-            StatusCode::BAD_REQUEST,
-            "`{query}` is refused before any listing"
+            StatusCode::OK,
+            "`{query}` is no refusal, the listing is read"
         );
         assert_eq!(
             response.json_value(),
-            json!({"error": "Invalid id"}),
-            "with the page parser's message"
+            json!([]),
+            "and carol has no requests, so it is the empty page"
         );
     }
 
@@ -748,6 +748,6 @@ async fn a_malformed_cursor_is_a_bad_request() {
     assert_eq!(
         denied.status,
         StatusCode::UNAUTHORIZED,
-        "the 401 comes before the 400"
+        "a bad token is still the 401"
     );
 }

@@ -10,8 +10,8 @@ use uuid::Uuid;
 use wired_be::util::time::mastodon_time;
 
 use super::support::{
-    ACTIVE, APPROVED, BASE, ENABLED, ENTITY_KEYS, INVALID_ID, LISTED, LOCALS, MEMBERS, NOT_FOUND,
-    V1, V2, entity, keys, listed, read, route, seed, v1_page, v2_page,
+    ACTIVE, APPROVED, BASE, ENABLED, ENTITY_KEYS, LISTED, LOCALS, MEMBERS, NOT_FOUND, V1, entity,
+    keys, listed, read, route, seed, v1_page, v2_page,
 };
 use crate::common::{self, TestRequest};
 
@@ -381,7 +381,7 @@ async fn the_page_walks_the_id_cursor_under_the_link_header() {
 
 /// The window is the admin pair the ticket pins rather than Pleroma's global
 /// one: a stated `limit` is honoured, an oversized one falls to the cap rather
-/// than refusing the request, and a malformed cursor is still the shared 400.
+/// than refusing the request, and a malformed cursor is read as the lowest id.
 #[tokio::test]
 async fn the_window_is_honoured_capped_and_refused() {
     let db = common::test_db().await;
@@ -417,16 +417,24 @@ async fn the_window_is_honoured_capped_and_refused() {
         "an oversized page is capped, not refused"
     );
 
-    let broken = TestRequest::get(&route(V1, "max_id=nope"))
-        .bearer(token)
-        .send(app)
-        .await;
-    common::assert_error(&broken, INVALID_ID, "a cursor that is no id");
-    let broken_v2 = TestRequest::get(&route(V2, "since_id=nope"))
-        .bearer(token)
-        .send(app)
-        .await;
-    common::assert_error(&broken_v2, INVALID_ID, "in v2 as well");
+    assert_eq!(
+        v1_page(app, token, "max_id=nope")
+            .await
+            .as_array()
+            .expect("an array")
+            .len(),
+        0,
+        "a cursor that is no id is the lowest id, and a max_id of it matches nothing"
+    );
+    assert_eq!(
+        v2_page(app, token, "since_id=nope")
+            .await
+            .as_array()
+            .expect("an array")
+            .len(),
+        LISTED.len(),
+        "in v2 a since_id of it bounds nothing"
+    );
 }
 
 /// The show route answers the one entity its id names — a mirror, a

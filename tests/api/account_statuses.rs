@@ -47,8 +47,6 @@ const NO_SCOPE: &str = r#"{"error":"Insufficient permissions: read:statuses."}"#
 /// The 403 a `RESTRICT_UNAUTHENTICATED` profile area answers an anonymous
 /// request with.
 const USER_REQUIRED: &str = r#"{"error":"This API requires an authenticated user"}"#;
-/// The 400 `PageParams` answers for a cursor that is not id text.
-const INVALID_ID: &str = r#"{"error":"Invalid id"}"#;
 /// A well-formed id no fixture row answers to, the cursor the `pinned` case
 /// sends to prove the pagination keys are ignored rather than refused.
 const CURSOR: &str = "01934567-89ab-7cde-f012-3456789abcde";
@@ -775,10 +773,10 @@ async fn the_remote_half_and_the_default_are_independent() {
 }
 
 /// Every account miss is the same 404 — a malformed id, an unknown one and a
-/// deactivated account — and a malformed cursor is the 400 `PageParams`
-/// gives everywhere.
+/// deactivated account — and a malformed cursor changes none of them,
+/// `PageParams` reading it as the lowest id.
 #[tokio::test]
-async fn account_misses_are_404_and_a_bad_cursor_is_400() {
+async fn account_misses_are_404_and_a_bad_cursor_changes_nothing() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let ghost = common::create_local_user_with(&pool, "ghost", |mut new| {
@@ -804,10 +802,10 @@ async fn account_misses_are_404_and_a_bad_cursor_is_400() {
     let cursor = statuses(&app, None, &ghost.id.to_string(), "?max_id=nope").await;
     assert_eq!(
         cursor.status,
-        StatusCode::BAD_REQUEST,
-        "a bad cursor is 400"
+        StatusCode::NOT_FOUND,
+        "a bad cursor no longer wins over the deactivated account's 404"
     );
-    assert_eq!(cursor.text(), INVALID_ID, "with PageParams' wording");
+    assert_eq!(cursor.text(), NOT_FOUND, "the shared body once more");
 }
 
 /// The auth gates: a user token without `read:statuses` is the scope 403, an

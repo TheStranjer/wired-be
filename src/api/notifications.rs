@@ -168,9 +168,8 @@ fn empty_body() -> Json<Value> {
 ///
 /// [`Unauthorized`](crate::error::AppError::Unauthorized) /
 /// [`Forbidden`](crate::error::AppError::Forbidden) from [`AuthUser`] and
-/// the `read:notifications` check;
-/// [`BadRequest`](crate::error::AppError::BadRequest) from [`PageParams`]
-/// for a malformed cursor;
+/// the `read:notifications` check ([`PageParams`] reads a malformed cursor
+/// as the lowest id, never refuses it);
 /// [`Unprocessable`](crate::error::AppError::Unprocessable) for a
 /// `with_muted` that is not a boolean;
 /// [`NotFound`](crate::error::AppError::NotFound) for an `account_id`

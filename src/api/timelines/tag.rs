@@ -38,8 +38,8 @@ use crate::{
 /// [`AppError::Forbidden`] from [`MaybeAuthUser::require_user_scope`] when
 /// the presented user token lacks `read:statuses`, and from [`ensure_open`]
 /// when the instance restricts this unauthenticated read; [`AppError::NotFound`]
-/// for a path tag that normalizes to nothing; [`AppError::BadRequest`] from
-/// [`PageParams`] for a malformed cursor. Any database failure arrives
+/// for a path tag that normalizes to nothing. A malformed cursor is no error
+/// ([`PageParams`] reads it as the lowest id). Any database failure arrives
 /// through `?` as [`AppError::Database`], and [`set_link_header`](crate::pagination::set_link_header) reports a
 /// `Link` value that is not header-safe as [`AppError::Internal`].
 pub(super) async fn tag_timeline(

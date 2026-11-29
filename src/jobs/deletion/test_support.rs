@@ -512,7 +512,7 @@ pub(super) async fn send_chat_own(
 
 /// The ids of the messages chat `chat_id` still lists, newest first.
 pub(super) async fn listed_messages(pool: &PgPool, chat_id: Uuid) -> Vec<Uuid> {
-    let page = PageParams::from_query(Some("limit=40"), MAX_LIMIT).expect("the page parses");
+    let page = PageParams::from_query(Some("limit=40"), MAX_LIMIT);
     chat::messages_page(pool, chat_id, page)
         .await
         .expect("the chat page reads")

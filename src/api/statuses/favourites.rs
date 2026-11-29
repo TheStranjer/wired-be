@@ -196,7 +196,7 @@ pub(super) async fn list_favourited_by(
     OriginalUri(uri): OriginalUri,
 ) -> AppResult<(HeaderMap, Json<Vec<Account>>)> {
     auth.require_user_scope(READ_STATUSES)?;
-    let page = PageParams::from_query(uri.query(), FAVOURITED_BY_MAX_LIMIT)?;
+    let page = PageParams::from_query(uri.query(), FAVOURITED_BY_MAX_LIMIT);
     let row = status_for_viewer_or_404(&state, auth.0.as_ref(), &id).await?;
     let entries = favourite::users_for_status(&state.db, row.id, page).await?;
     debug!(
@@ -239,8 +239,8 @@ pub(super) async fn list_favourited_by(
 ///
 /// [`AppError::Unauthorized`] from [`AuthUser`] without a valid user
 /// token; [`AppError::Forbidden`] when the token does not grant
-/// `read:favourites`; [`AppError::BadRequest`] from the page parameters
-/// for a malformed cursor. Any database failure arrives through `?` as
+/// `read:favourites`. A malformed cursor is no error (the page parameters
+/// read it as the lowest id). Any database failure arrives through `?` as
 /// [`AppError::Database`], and [`set_link_header`] reports a `Link` value
 /// that is not header-safe as [`AppError::Internal`].
 pub(super) async fn list_favourites(

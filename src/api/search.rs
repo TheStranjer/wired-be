@@ -279,8 +279,8 @@ fn refuse_anonymous_offset(auth: &MaybeAuthUser, params: &SearchParams) -> AppRe
 /// [`MaybeAuthUser`] for an invalid, expired or deactivated token;
 /// [`AppError::Forbidden`](crate::error::AppError) when a presented user
 /// token does not grant `read:accounts`; [`AppError::BadRequest`] from
-/// [`PageParams`] or [`account_id_param`] for a malformed cursor or
-/// author id. Any database failure arrives through `?` as
+/// [`account_id_param`] for a malformed author id ([`PageParams`] reads a
+/// malformed cursor as the lowest id). Any database failure arrives through `?` as
 /// [`AppError::Database`](crate::error::AppError).
 ///
 /// [`PageParams`]: crate::pagination::PageParams

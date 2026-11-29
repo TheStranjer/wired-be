@@ -41,9 +41,9 @@ use super::{chats_list::owned_chat, events::after_chat_message_deleted};
 ///
 /// [`AppError::Unauthorized`] / [`AppError::Forbidden`] from [`AuthUser`] and
 /// the `read:chats` check; [`AppError::NotFound`] for a malformed, unknown or
-/// foreign `id` (see [`owned_chat`]); [`AppError::BadRequest`] for a malformed
-/// pagination cursor ([`PageParams::from_query`]). Any database failure
-/// arrives through `?` as [`AppError::Database`], and [`set_link_header`]
+/// foreign `id` (see [`owned_chat`]). A malformed pagination cursor is no
+/// error ([`PageParams::from_query`] reads it as the lowest id). Any database
+/// failure arrives through `?` as [`AppError::Database`], and [`set_link_header`]
 /// reports a `Link` value that is not header-safe as [`AppError::Internal`].
 pub(super) async fn list_messages(
     State(state): State<AppState>,
@@ -53,7 +53,7 @@ pub(super) async fn list_messages(
 ) -> AppResult<(HeaderMap, Json<Vec<ChatMessage>>)> {
     auth.require(READ_CHATS)?;
     let chat_row = owned_chat(&state, auth.0.id, &id).await?;
-    let page = PageParams::from_query(uri.query(), MAX_LIMIT)?;
+    let page = PageParams::from_query(uri.query(), MAX_LIMIT);
     let references = chat::messages_page(&state.db, chat_row.id, page).await?;
     // The cursors are the first and last row's reference id, which is what
     // [`chat::messages_page`] keys its pages on.

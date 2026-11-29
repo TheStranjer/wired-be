@@ -32,8 +32,6 @@ pub(super) const USER_REQUIRED: &str = "This API requires an authenticated user"
 pub(super) const NO_ADMIN_READ: &str = "Insufficient permissions: admin:read.";
 /// The 404 body of these routes' misses.
 pub(super) const NOT_FOUND: &str = "Record not found";
-/// The 400 body of a cursor that is no id.
-pub(super) const INVALID_ID: &str = "Invalid id";
 
 /// The accounts the fixture seeds, in the order both listings answer them:
 /// newest row first (`UUIDv7` ids sort by creation, decision 4), the instance

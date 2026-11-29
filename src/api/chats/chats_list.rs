@@ -113,10 +113,10 @@ pub(super) async fn chat_refusal(
 /// # Errors
 ///
 /// [`AppError::Unauthorized`] / [`AppError::Forbidden`] from [`AuthUser`] and
-/// the `read:chats` check; [`AppError::BadRequest`] for a malformed
-/// pagination cursor ([`PageParams::from_query`]);
-/// [`AppError::Unprocessable`] for a filter that is not a boolean
-/// ([`ApiParams`]). Any database failure arrives through `?` as
+/// the `read:chats` check; [`AppError::Unprocessable`] for a filter that is
+/// not a boolean ([`ApiParams`]). A malformed pagination cursor is no error
+/// ([`PageParams::from_query`] reads it as the lowest id). Any database
+/// failure arrives through `?` as
 /// [`AppError::Database`], and [`set_link_header`] reports a `Link` value
 /// that is not header-safe as [`AppError::Internal`].
 ///
@@ -128,7 +128,7 @@ pub(super) async fn list_chats(
     ApiParams(params): ApiParams<ChatListParams>,
 ) -> AppResult<(HeaderMap, Json<Vec<Chat>>)> {
     auth.require(READ_CHATS)?;
-    let page = PageParams::from_query(uri.query(), LEGACY_MAX_LIMIT)?;
+    let page = PageParams::from_query(uri.query(), LEGACY_MAX_LIMIT);
     list_page(&state, auth.0.id, page, params.into_filter(), uri.path()).await
 }
 
@@ -147,7 +147,7 @@ pub(super) async fn list_chats_v2(
     ApiParams(params): ApiParams<ChatListParams>,
 ) -> AppResult<(HeaderMap, Json<Vec<Chat>>)> {
     auth.require(READ_CHATS)?;
-    let page = PageParams::from_query(uri.query(), MAX_LIMIT)?;
+    let page = PageParams::from_query(uri.query(), MAX_LIMIT);
     list_page(&state, auth.0.id, page, params.into_filter(), uri.path()).await
 }
 
@@ -501,18 +501,14 @@ mod tests {
 
     #[test]
     fn the_legacy_page_caps_lower_than_the_v2_page() {
-        let legacy = PageParams::from_query(Some("limit=35"), LEGACY_MAX_LIMIT)
-            .expect("a limit above the cap falls to it");
+        let legacy = PageParams::from_query(Some("limit=35"), LEGACY_MAX_LIMIT);
         assert_eq!(legacy.limit, 30, "the legacy list takes at most 30");
         assert_eq!(
-            PageParams::from_query(None, LEGACY_MAX_LIMIT)
-                .expect("no query is the default page")
-                .limit,
+            PageParams::from_query(None, LEGACY_MAX_LIMIT).limit,
             20,
             "and defaults to 20"
         );
-        let v2 = PageParams::from_query(Some("limit=35"), MAX_LIMIT)
-            .expect("the v2 page lets 35 through");
+        let v2 = PageParams::from_query(Some("limit=35"), MAX_LIMIT);
         assert_eq!(v2.limit, 35, "only MAX_LIMIT caps it");
     }
 }

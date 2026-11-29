@@ -58,7 +58,7 @@ pub(super) fn parse(text: &str) -> Uuid {
 
 /// The whole list in one page, the way the model's tests spell it.
 pub(super) fn all_page() -> PageParams {
-    PageParams::from_query(Some(ALL), MAX_LIMIT).expect("the page parses")
+    PageParams::from_query(Some(ALL), MAX_LIMIT)
 }
 
 /// A local [`User`] named `nickname` plus a bearer token granting `scopes`.

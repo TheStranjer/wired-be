@@ -194,8 +194,8 @@ pub struct FamiliarFollowers {
 /// # Errors
 ///
 /// [`AppError::Unauthorized`] from [`MaybeAuthUser`] for an invalid,
-/// expired or deactivated token; [`AppError::BadRequest`] from
-/// [`PageParams`] for a malformed pagination cursor. Any database failure
+/// expired or deactivated token. A malformed pagination cursor is no error
+/// ([`PageParams`] reads it as the lowest id). Any database failure
 /// arrives through `?` as [`AppError::Database`].
 async fn directory(
     State(state): State<AppState>,
@@ -203,7 +203,7 @@ async fn directory(
     uri: Uri,
 ) -> AppResult<Json<Vec<Account>>> {
     let filters = DirectoryFilters::parse(uri.query());
-    let page = PageParams::from_query_with_default(uri.query(), LIST_LIMIT, LIST_CAP)?;
+    let page = PageParams::from_query_with_default(uri.query(), LIST_LIMIT, LIST_CAP);
     let accounts = user::directory_page(&state.db, filters.order, filters.local_only, page).await?;
     debug!(
         count = accounts.len(),
@@ -222,8 +222,8 @@ async fn directory(
 ///
 /// [`AppError::Unauthorized`] / [`AppError::Forbidden`] from [`AuthUser`]
 /// and the `read` check. Any database failure arrives through `?` as
-/// [`AppError::Database`], and [`PageParams`] adds
-/// [`AppError::BadRequest`] for a malformed cursor.
+/// [`AppError::Database`]; [`PageParams`] reads a malformed cursor as the
+/// lowest id.
 async fn suggestions(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -268,15 +268,15 @@ async fn suggestions_v2(
 /// # Errors
 ///
 /// [`AppError::Forbidden`] when the token does not grant `read`;
-/// [`AppError::BadRequest`] from [`PageParams`] for a malformed cursor. Any
-/// database failure arrives through `?` as [`AppError::Database`].
+/// A malformed cursor is no error ([`PageParams`] reads it as the lowest id).
+/// Any database failure arrives through `?` as [`AppError::Database`].
 async fn suggested_pool(
     state: &AppState,
     auth: &AuthUser,
     query: Option<&str>,
 ) -> AppResult<Vec<User>> {
     auth.require(READ)?;
-    let page = PageParams::from_query_with_default(query, LIST_LIMIT, LIST_CAP)?;
+    let page = PageParams::from_query_with_default(query, LIST_LIMIT, LIST_CAP);
     let pool = suggestion::suggested_for(&state.db, auth.0.id, page.limit).await?;
     debug!(
         count = pool.len(),
@@ -602,7 +602,7 @@ mod tests {
         // The two listings share the ticket's page sizes, so a request with
         // nothing in it must land on them rather than on `PageParams`'
         // global default of 20.
-        let page = PageParams::from_query_with_default(None, LIST_LIMIT, LIST_CAP).unwrap();
+        let page = PageParams::from_query_with_default(None, LIST_LIMIT, LIST_CAP);
         assert_eq!(page.limit, LIST_LIMIT, "the default page");
         assert_eq!(page.offset, None, "and the first page of it");
     }
@@ -616,7 +616,7 @@ mod tests {
             (Some("limit=nope"), LIST_LIMIT),
             (Some("limit=7"), 7),
         ] {
-            let page = PageParams::from_query_with_default(query, LIST_LIMIT, LIST_CAP).unwrap();
+            let page = PageParams::from_query_with_default(query, LIST_LIMIT, LIST_CAP);
             assert_eq!(page.limit, expected, "`{query:?}` clamps to {expected}");
         }
     }

@@ -64,7 +64,6 @@ mod tests {
     /// The page parameters of `query`, on the listing's cap.
     fn page(query: &str) -> PageParams {
         PageParams::from_query(Some(query), crate::pagination::MAX_LIMIT)
-            .expect("the fixture query paginates")
     }
 
     /// The ids of `rows`, in the order they came back.

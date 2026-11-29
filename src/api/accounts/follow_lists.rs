@@ -84,7 +84,7 @@ const PROFILES_REMOTE: &str = "profiles_remote";
 /// id; [`AppError::Forbidden`] ("This API requires an authenticated user")
 /// from [`require_profile_read`] for an anonymous request while
 /// `RESTRICT_UNAUTHENTICATED` closes the account's profile half;
-/// [`AppError::BadRequest`] from [`PageParams`] for a malformed cursor. Any database failure arrives through `?` as
+/// A malformed cursor is no error ([`PageParams`] reads it as the lowest id). Any database failure arrives through `?` as
 /// [`AppError::Database`], and [`set_link_header`](crate::pagination::set_link_header) reports a `Link` value
 /// that is not header-safe as [`AppError::Internal`].
 pub(super) async fn list_followers(

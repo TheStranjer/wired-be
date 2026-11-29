@@ -361,3 +361,67 @@ async fn home_hides_muted_and_blocked_accounts_unless_with_muted() {
         "the boost of the blocked account's original stays off the page"
     );
 }
+
+/// A cursor that is no id is read as the lowest id, Mastodon's reading of
+/// the `0` and `NaN` `PleromaFE` sends: `since_id=0` is the newest page as if
+/// there were no cursor, `max_id` of junk matches nothing and sends no
+/// `Link` header, and `min_id` of junk is the oldest page. None is a 400.
+#[tokio::test]
+async fn home_reads_a_junk_cursor_as_the_lowest_id() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let alice = common::create_local_user(&pool, "alice").await;
+    let bob = common::create_local_user(&pool, "bob").await;
+    accepted_follow(&pool, &alice, &bob).await;
+    let oldest = common::create_status(&pool, &bob, "home post one", Visibility::Public).await;
+    let middle = common::create_status(&pool, &bob, "home post two", Visibility::Public).await;
+    let newest = common::create_status(&pool, &bob, "home post three", Visibility::Public).await;
+    let token = common::create_app_and_token(&pool, &alice, "read:statuses").await;
+    let app = common::test_app(pool);
+
+    let bare = get(&app, Some(&token), &format!("{HOME}?limit=2")).await;
+    for cursor in ["since_id=0", "since_id=abc", "since_id=1", "since_id="] {
+        let page = get(&app, Some(&token), &format!("{HOME}?limit=2&{cursor}")).await;
+        assert_eq!(page.status, StatusCode::OK, "`{cursor}` is no 400");
+        assert_eq!(
+            ids(&page.json_value()),
+            ids(&bare.json_value()),
+            "`{cursor}` is the page of no cursor"
+        );
+        assert_eq!(
+            ids(&page.json_value()),
+            newest_first(&[&middle, &newest]),
+            "and that is the newest page"
+        );
+    }
+
+    for cursor in ["max_id=0", "max_id=abc", "max_id=1", "max_id=NaN"] {
+        let page = get(&app, Some(&token), &format!("{HOME}?{cursor}")).await;
+        assert_eq!(page.status, StatusCode::OK, "`{cursor}` is no 400");
+        assert_eq!(
+            page.json::<Vec<Value>>(),
+            Vec::<Value>::new(),
+            "`{cursor}` matches nothing"
+        );
+        assert_eq!(
+            page.header("link"),
+            None,
+            "an empty page echoes no cursor back in a Link header"
+        );
+    }
+
+    for cursor in ["min_id=0", "min_id=NaN", "min_id=abc"] {
+        let page = get(&app, Some(&token), &format!("{HOME}?limit=2&{cursor}")).await;
+        assert_eq!(page.status, StatusCode::OK, "`{cursor}` is no 400");
+        assert_eq!(
+            ids(&page.json_value()),
+            newest_first(&[&oldest, &middle]),
+            "`{cursor}` pages from the oldest rows"
+        );
+        let link = page.header("link").expect("a full page links onward");
+        assert!(
+            !link.contains("00000000-0000-0000-0000-000000000000"),
+            "the Link header is built from the rows, never the junk cursor: {link}"
+        );
+    }
+}

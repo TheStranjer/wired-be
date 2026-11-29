@@ -181,8 +181,8 @@ async fn sweep_cursors(
 /// walk to the tail and the empty page that carries no header; `since_id`
 /// polling only the rows newer than the oldest cursor and than a
 /// mid-listing one; `min_id` reading the page just after the cursor still
-/// newest-first; `limit` honouring five; and a malformed cursor refused
-/// with the shared 400. The cursors are read from the headers themselves:
+/// newest-first; `limit` honouring five; and a malformed cursor read as the
+/// lowest id. The cursors are read from the headers themselves:
 /// decision 4 keys a listing on its row id, which for the relationship
 /// pages is documented to be the follow row rather than the account the
 /// entity carries.
@@ -239,13 +239,13 @@ async fn sweep(srv: &Server, listing: &SweepListing) {
     .await;
     expect(
         &bogus,
-        StatusCode::BAD_REQUEST,
+        StatusCode::OK,
         &format!("{} bogus cursor", listing.who),
     );
     assert_eq!(
-        bogus.json()["error"],
-        json!("Invalid id"),
-        "{}: the shared refusal wording",
+        bogus.json(),
+        json!([]),
+        "{}: a bogus max_id is the lowest id and matches nothing",
         listing.who
     );
 }

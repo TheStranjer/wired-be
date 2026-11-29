@@ -268,18 +268,18 @@ fn flag_set(query: Option<&str>, name: &str) -> bool {
 }
 
 /// The keyset page a collection-page request asks for: the cursors from
-/// the query string (a malformed one is the shared 400 `Invalid id`),
-/// with the collection's own page size — the size is the endpoint's, not
-/// the client's.
+/// the query string (a malformed one is read as the lowest id, like every
+/// other [`PageParams`]), with the collection's own page size — the size is
+/// the endpoint's, not the client's.
 ///
 /// `pub(crate)` so the C2S inbox route in [`crate::api::activitypub`]
 /// pages its 20-row collection with the same rules.
-pub(crate) fn keyset_page(query: Option<&str>, size: i64) -> AppResult<PageParams> {
-    let parsed = PageParams::from_query(query, MAX_LIMIT)?;
-    Ok(PageParams {
+pub(crate) fn keyset_page(query: Option<&str>, size: i64) -> PageParams {
+    let parsed = PageParams::from_query(query, MAX_LIMIT);
+    PageParams {
         limit: size,
         ..parsed
-    })
+    }
 }
 
 /// The page's own address: the collection with the request's query echoed
@@ -355,7 +355,7 @@ pub async fn outbox_document(
             config,
         ));
     }
-    let page = keyset_page(query, OUTBOX_PAGE_SIZE)?;
+    let page = keyset_page(query, OUTBOX_PAGE_SIZE);
     let rows = status::outbox_page(pool, user.id, &page).await?;
     let items = outbox_activities(pool, config, user, &rows).await?;
     let links = descending_page_links(
@@ -470,7 +470,7 @@ pub async fn follows_document(
             config,
         ));
     }
-    let page = keyset_page(query, FOLLOW_PAGE_SIZE)?;
+    let page = keyset_page(query, FOLLOW_PAGE_SIZE);
     let entries = if side.hidden(user) {
         Vec::new()
     } else {

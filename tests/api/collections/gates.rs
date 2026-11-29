@@ -158,9 +158,9 @@ async fn collections_negotiate_content() {
     }
 }
 
-/// A cursor that is no id is the shared 400, on every paged route.
+/// A cursor that is no id is read as the lowest id, on every paged route.
 #[tokio::test]
-async fn bad_cursors_are_the_shared_invalid_id() {
+async fn bad_cursors_are_read_as_the_lowest_id() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let alice = common::create_local_user(&pool, "alice").await;
@@ -177,12 +177,7 @@ async fn bad_cursors_are_the_shared_invalid_id() {
     for path in paged {
         let response = fetch_ap(&app, &format!("{path}?page=true&max_id=nonsense")).await;
         let who = format!("{path} with a bad cursor");
-        common::assert_answer(&response, StatusCode::BAD_REQUEST, &who);
-        assert_eq!(
-            response.json_value(),
-            json!({"error": "Invalid id"}),
-            "{who}: the shared pagination refusal"
-        );
+        common::assert_answer(&response, StatusCode::OK, &who);
     }
 }
 

@@ -946,7 +946,12 @@ async fn reblogged_by_demands_read_from_a_presented_user_token() {
     let malformed = reblogged_by(&app, None, &id, "max_id=nope").await;
     common::assert_answer(
         &malformed,
-        StatusCode::BAD_REQUEST,
-        "a malformed cursor is the page extractor's 400",
+        StatusCode::OK,
+        "a malformed cursor is read as the lowest id, not refused",
+    );
+    assert_eq!(
+        common::ids_of(&malformed.json_value()),
+        Vec::<String>::new(),
+        "and a max_id of the lowest id matches nothing"
     );
 }
