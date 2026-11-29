@@ -60,6 +60,7 @@ pub mod matrix_account;
 pub mod matrix_device;
 #[cfg(feature = "matrix")]
 pub mod matrix_event;
+pub mod matrix_push_rule;
 pub mod matrix_report;
 #[cfg(feature = "matrix")]
 pub mod matrix_room_access;
