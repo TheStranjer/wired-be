@@ -107,6 +107,7 @@ src/
   matrix/
     error.rs              # MatrixError: {"errcode", "error", ...}
     json.rs               # MatrixJson, the request-body extractor
+    auth.rs               # MatrixUser / MaybeMatrixUser, the access-token extractors
     cors.rs               # the spec's CORS layer and 204 preflight
     client.rs             # composes the client routers
     client/<area>.rs      # one router per client-API area

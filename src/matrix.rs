@@ -9,6 +9,7 @@
 //! CORS ([`cors`]), rate limiting ([`rate_limit::matrix_rate_limit`]), and the `M_UNRECOGNIZED` fallbacks for an unknown path
 //! (404) and a wrong method (405).
 
+pub mod auth;
 pub mod client;
 pub mod cors;
 pub mod e2ee;
