@@ -3,7 +3,7 @@
 //! `matrix_server_keys` holds one row per `(server_name, key_id)` with the
 //! whole signed `/_matrix/key/v2/server` response it came from, which the
 //! notary endpoints re-serve. [`upsert`] writes a row, [`latest_document`]
-//! reads the newest response that still covers a time. `matrix_old_signing_keys`
+//! reads the newest response that still covers a time, [`public_key`] one key. `matrix_old_signing_keys`
 //! (see [`crate::matrix::signing_key`]) is read by [`old_signing_keys`], for
 //! `old_verify_keys`.
 
@@ -29,6 +29,10 @@ const LATEST_SQL: &str = "SELECT key_json FROM matrix_server_keys
    AND valid_until_ts >= $3
  ORDER BY fetched_at DESC, valid_until_ts DESC, key_id
  LIMIT 1";
+
+/// [`public_key`]: one key's base64, valid long enough.
+const PUBLIC_KEY_SQL: &str = "SELECT public_key FROM matrix_server_keys
+ WHERE server_name = $1 AND key_id = $2 AND valid_until_ts >= $3";
 
 /// [`old_signing_keys`]: every retired key, oldest first.
 const OLD_KEYS_SQL: &str = "SELECT key_id, public_key, expired_ts
@@ -98,6 +102,27 @@ pub async fn latest_document(
         .fetch_optional(pool)
         .await?;
     Ok(document)
+}
+
+/// The unpadded base64 public key cached for `server_name` and `key_id`,
+/// if it is valid until at least `minimum_valid_until_ts`.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn public_key(
+    pool: &PgPool,
+    server_name: &str,
+    key_id: &str,
+    minimum_valid_until_ts: i64,
+) -> AppResult<Option<String>> {
+    let key = sqlx::query_scalar::<_, String>(PUBLIC_KEY_SQL)
+        .bind(server_name)
+        .bind(key_id)
+        .bind(minimum_valid_until_ts)
+        .fetch_optional(pool)
+        .await?;
+    Ok(key)
 }
 
 /// Every key this server has retired.
@@ -186,6 +211,29 @@ mod tests {
             .await
             .expect("lookup");
         assert_eq!(missing, None, "an unknown key id has no row");
+    }
+
+    /// The key lookup honours server, key id and validity.
+    #[tokio::test]
+    async fn public_key_filters_by_key_and_validity() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        let doc = json!({});
+        upsert(pool, &key("a.org", "ed25519:k", 1000, &doc))
+            .await
+            .expect("write");
+        let found = public_key(pool, "a.org", "ed25519:k", 1000)
+            .await
+            .expect("lookup");
+        assert_eq!(found.as_deref(), Some("cHVibGlj"), "the stored key");
+        for (server, id, min) in [
+            ("a.org", "ed25519:k", 1001),
+            ("b.org", "ed25519:k", 0),
+            ("a.org", "ed25519:z", 0),
+        ] {
+            let missing = public_key(pool, server, id, min).await.expect("lookup");
+            assert_eq!(missing, None, "{server} {id} {min} is not served");
+        }
     }
 
     /// Retired keys come back oldest first.
