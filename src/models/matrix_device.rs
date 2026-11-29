@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use rand::Rng as _;
-use sqlx::{Executor, PgPool, Postgres};
+use sqlx::{Executor, PgConnection, PgPool, Postgres};
 use uuid::Uuid;
 
 use crate::error::AppResult;
@@ -165,27 +165,46 @@ pub async fn bind_token(
     token_id: Uuid,
 ) -> AppResult<bool> {
     let mut tx = pool.begin().await?;
+    let bound = bind_token_on(&mut tx, user_id, device_id, token_id).await?;
+    if bound {
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+    }
+    Ok(bound)
+}
+
+/// [`bind_token`] on the caller's connection, for a caller that already runs
+/// a transaction and whose token is not committed yet.
+///
+/// Both statements run on `conn`; the caller commits or rolls back.
+///
+/// # Errors
+///
+/// A `token_id` that names no token fails the foreign key; any database
+/// failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn bind_token_on(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    device_id: &str,
+    token_id: Uuid,
+) -> AppResult<bool> {
     let freed = sqlx::query(UNBIND_OTHERS_SQL)
         .bind(user_id)
         .bind(device_id)
         .bind(token_id)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?
         .rows_affected();
     let bound = sqlx::query(BIND_SQL)
         .bind(user_id)
         .bind(device_id)
         .bind(token_id)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?
         .rows_affected();
-    if bound == 0 {
-        tx.rollback().await?;
-        return Ok(false);
-    }
     debug_assert!(freed <= 1, "the token column is unique");
-    tx.commit().await?;
-    Ok(true)
+    Ok(bound > 0)
 }
 
 /// The account's device `device_id`, or `None` when it has none.

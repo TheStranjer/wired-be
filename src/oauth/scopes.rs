@@ -14,8 +14,16 @@
 //! `Pleroma.Web.OAuth.Scopes`, `lib/pleroma/web/o_auth/scopes.ex`). A
 //! narrower scope never satisfies a broader one: a `read:accounts` token
 //! cannot reach anything that asks for plain `read`.
+//!
+//! The Matrix scopes (`urn:matrix:client:api:*` and
+//! `urn:matrix:client:device:<id>`, see [`super::matrix_scopes`]) sit beside
+//! that hierarchy: with Matrix enabled they validate, they match each other in
+//! both spellings, and they grant nothing on the Mastodon scopes or the other
+//! way round.
 
 use std::fmt;
+
+use super::matrix_scopes::{self, MatrixScope};
 
 /// Top-level read scope: grants `read` and every `read:*` sub-scope.
 pub const READ: &str = "read";
@@ -273,15 +281,58 @@ impl Scopes {
     /// below `admin:` must sit under `admin:read` or `admin:write`, so
     /// `admin:foo` is not a scope, and neither is anything else.
     ///
+    /// The Matrix scopes are valid exactly when this build has the `matrix`
+    /// feature; [`Scopes::validate_with`] takes that decision as an argument.
+    ///
     /// # Errors
     ///
     /// The first offending scope, named in the message; `Ok(())` for the
     /// empty list, which holds nothing to reject.
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_with(cfg!(feature = "matrix"))
+    }
+
+    /// [`Scopes::validate`] with the Matrix scopes accepted when `matrix`
+    /// is true and rejected as unknown otherwise.
+    ///
+    /// # Errors
+    ///
+    /// The first offending scope, named in the message.
+    pub fn validate_with(&self, matrix: bool) -> Result<(), String> {
         for scope in &self.0 {
-            validate_scope(scope)?;
+            validate_scope(scope, matrix)?;
         }
         Ok(())
+    }
+
+    /// Whether the list holds the Matrix API scope, in either spelling.
+    #[must_use]
+    pub fn has_matrix_api(&self) -> bool {
+        self.0
+            .iter()
+            .any(|scope| matrix_scopes::parse(scope) == Some(MatrixScope::Api))
+    }
+
+    /// The device id of the first Matrix device scope, in either spelling.
+    #[must_use]
+    pub fn matrix_device(&self) -> Option<&str> {
+        self.0
+            .iter()
+            .find_map(|scope| match matrix_scopes::parse(scope) {
+                Some(MatrixScope::Device(device_id)) => Some(device_id),
+                Some(MatrixScope::Api) | None => None,
+            })
+    }
+
+    /// Appends the device scope for `device_id`, spelled like the Matrix API
+    /// scope already in the list (stable when there is none).
+    pub fn push_matrix_device(&mut self, device_id: &str) {
+        let unstable = self
+            .0
+            .iter()
+            .any(|scope| matrix_scopes::is_unstable_spelling(scope));
+        self.0
+            .push(matrix_scopes::device_scope(device_id, unstable));
     }
 }
 
@@ -306,6 +357,16 @@ fn grants(granted: &str, required: &str) -> bool {
     if granted == required {
         return true;
     }
+    // The Matrix scopes match each other across both spellings and nothing
+    // else: they grant no Mastodon scope and no Mastodon scope grants them.
+    match (
+        matrix_scopes::parse(granted),
+        matrix_scopes::parse(required),
+    ) {
+        (Some(have), Some(need)) => return have.grants(need),
+        (Some(_), None) | (None, Some(_)) => return false,
+        (None, None) => {}
+    }
     // Mastodon's `follow` also covers the follow actions of the other trees.
     if granted == FOLLOW && (required == READ_FOLLOWS || required == WRITE_FOLLOWS) {
         return true;
@@ -320,11 +381,26 @@ fn grants(granted: &str, required: &str) -> bool {
 
 /// Validates a single scope name against the known trees and the sub-scope
 /// grammar.
-fn validate_scope(scope: &str) -> Result<(), String> {
+fn validate_scope(scope: &str, matrix: bool) -> Result<(), String> {
+    if matrix_scopes::is_matrix(scope) {
+        return validate_matrix_scope(scope, matrix);
+    }
     if !in_known_tree(scope) {
         return Err(format!("unknown top-level scope: {scope}"));
     }
     if !scope.split(':').all(is_valid_segment) {
+        return Err(format!("malformed scope: {scope}"));
+    }
+    Ok(())
+}
+
+/// Validates a scope in the Matrix namespace: unknown while `matrix` is off,
+/// otherwise it must be the API scope or a device scope with a valid id.
+fn validate_matrix_scope(scope: &str, matrix: bool) -> Result<(), String> {
+    if !matrix {
+        return Err(format!("unknown top-level scope: {scope}"));
+    }
+    if matrix_scopes::parse(scope).is_none() {
         return Err(format!("malformed scope: {scope}"));
     }
     Ok(())
@@ -714,5 +790,145 @@ mod tests {
         if let Err(reason) = Scopes::parse("").validate() {
             panic!("an empty list must validate, got: {reason}");
         }
+    }
+
+    /// Every spelling of the two Matrix scopes.
+    const MATRIX_SCOPES: [&str; 4] = [
+        "urn:matrix:client:api:*",
+        "urn:matrix:org.matrix.msc2967.client:api:*",
+        "urn:matrix:client:device:ABCDEF",
+        "urn:matrix:org.matrix.msc2967.client:device:ABCDEF",
+    ];
+
+    #[test]
+    fn matrix_scopes_parse_and_validate_with_matrix_enabled() {
+        for scope in MATRIX_SCOPES {
+            let parsed = Scopes::parse(scope);
+            assert_eq!(parsed.names().len(), 1, "{scope} parses whole");
+            if let Err(reason) = parsed.validate_with(true) {
+                panic!("`{scope}` must validate, got: {reason}");
+            }
+        }
+        let mixed = Scopes::parse("urn:matrix:client:api:*+urn:matrix:client:device:D1 read");
+        assert!(mixed.validate_with(true).is_ok(), "mixed with Mastodon");
+        assert_eq!(mixed.matrix_device(), Some("D1"), "device id read back");
+        assert!(mixed.has_matrix_api(), "api scope found");
+    }
+
+    #[test]
+    fn matrix_scopes_are_rejected_with_matrix_disabled() {
+        for scope in MATRIX_SCOPES {
+            let reason = Scopes::parse(scope)
+                .validate_with(false)
+                .expect_err(&format!("`{scope}` must not validate"));
+            assert!(reason.contains(scope), "the error names {scope}");
+        }
+        assert!(
+            Scopes::parse("read urn:matrix:client:api:*")
+                .validate_with(false)
+                .is_err(),
+            "one Matrix scope spoils the list"
+        );
+        assert_eq!(
+            Scopes::parse(MATRIX_SCOPES[0]).validate().is_ok(),
+            cfg!(feature = "matrix"),
+            "`validate` follows the cargo feature"
+        );
+    }
+
+    #[test]
+    fn malformed_matrix_scopes_are_rejected_even_when_enabled() {
+        let too_long = format!("urn:matrix:client:device:{}", "A".repeat(256));
+        for scope in [
+            "urn:matrix:client:device:",
+            "urn:matrix:client:device:bad/id!",
+            "urn:matrix:client:api:read",
+            "urn:matrix:client:other",
+            "urn:matrix:",
+            too_long.as_str(),
+        ] {
+            let reason = Scopes::parse(scope)
+                .validate_with(true)
+                .expect_err(&format!("`{scope}` must not validate"));
+            assert!(reason.contains("malformed"), "{scope}: {reason}");
+        }
+        assert!(
+            Scopes::parse("urn:other:thing")
+                .validate_with(true)
+                .is_err(),
+            "other urn scopes stay unknown"
+        );
+    }
+
+    #[test]
+    fn matrix_scopes_match_across_spellings() {
+        let stable = Scopes::parse("urn:matrix:client:api:*");
+        let unstable = Scopes::parse("urn:matrix:org.matrix.msc2967.client:api:*");
+        for required in MATRIX_SCOPES {
+            assert!(stable.contains(required), "stable api grants {required}");
+            assert!(
+                unstable.contains(required),
+                "unstable api grants {required}"
+            );
+        }
+        let device = Scopes::parse("urn:matrix:org.matrix.msc2967.client:device:ABCDEF");
+        assert!(
+            device.contains("urn:matrix:client:device:ABCDEF"),
+            "same device"
+        );
+        assert!(
+            !device.contains("urn:matrix:client:device:OTHER"),
+            "other device"
+        );
+        assert!(
+            !device.contains("urn:matrix:client:api:*"),
+            "a device is not the api"
+        );
+        assert!(
+            Scopes::parse("urn:matrix:client:device:A").is_subset_of(&unstable),
+            "an api registration covers a device request"
+        );
+    }
+
+    #[test]
+    fn matrix_and_mastodon_scopes_grant_nothing_to_each_other() {
+        let matrix = Scopes::parse("urn:matrix:client:api:*");
+        for required in [READ, WRITE, FOLLOW, PUSH, ADMIN, "read:accounts"] {
+            assert!(
+                !matrix.contains(required),
+                "matrix does not grant {required}"
+            );
+        }
+        let mastodon = Scopes::parse("read write follow push admin");
+        for required in MATRIX_SCOPES {
+            assert!(
+                !mastodon.contains(required),
+                "mastodon does not grant {required}"
+            );
+        }
+        assert!(
+            !Scopes::parse("urn:matrix:client:api:*").is_subset_of(&Scopes::parse("read")),
+            "a Matrix request is not covered by a Mastodon registration"
+        );
+    }
+
+    #[test]
+    fn push_matrix_device_follows_the_api_spelling() {
+        let mut stable = Scopes::parse("urn:matrix:client:api:*");
+        stable.push_matrix_device("D1");
+        assert_eq!(
+            stable.to_string(),
+            "urn:matrix:client:api:* urn:matrix:client:device:D1"
+        );
+        let mut unstable = Scopes::parse("urn:matrix:org.matrix.msc2967.client:api:*");
+        unstable.push_matrix_device("D2");
+        assert_eq!(
+            unstable.to_string(),
+            "urn:matrix:org.matrix.msc2967.client:api:* \
+             urn:matrix:org.matrix.msc2967.client:device:D2"
+        );
+        assert_eq!(unstable.matrix_device(), Some("D2"), "read back");
+        assert!(!Scopes::parse("read").has_matrix_api(), "no api scope");
+        assert_eq!(Scopes::parse("read").matrix_device(), None, "no device");
     }
 }

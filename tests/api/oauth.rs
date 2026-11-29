@@ -60,6 +60,9 @@ mod code_grant;
 mod digest_lifecycle;
 /// The JSON `GET`/`POST /oauth/authorize` a trusted frontend drives.
 mod json_authorize;
+/// The Matrix scopes: the device a token belongs to, created on every grant,
+/// kept by a refresh and left behind by a revocation.
+mod matrix_device;
 /// The `password` grant over JSON, form and Basic: successes and the
 /// shared credential refusals.
 mod password_grant;

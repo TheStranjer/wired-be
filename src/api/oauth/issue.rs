@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use chrono::Utc;
 use serde::Serialize;
-use sqlx::{Executor, PgPool, Postgres};
+use sqlx::{Executor, PgConnection, PgPool, Postgres};
+use uuid::Uuid;
 
 use super::{
     ACCOUNT_DISABLED, ACCOUNT_IS_DISABLED, TOKEN_TYPE_BEARER,
@@ -22,6 +23,7 @@ use crate::{
     config::TokenTier,
     error::{AppError, AppResult},
     models::{
+        matrix_device,
         oauth_app::OauthApp,
         oauth_token::{self, NewToken, OauthToken},
         user::{AccountStatus, User, register},
@@ -151,28 +153,35 @@ pub(crate) async fn issue_token(
     scopes: Scopes,
 ) -> AppResult<OauthToken> {
     let ttl = token_ttl(&state.db, state, user).await?;
-    issue_token_on(&state.db, user, app, scopes, ttl).await
+    let mut tx = state.db.begin().await?;
+    let token = issue_token_on(&mut tx, user, app, scopes, ttl).await?;
+    tx.commit().await?;
+    Ok(token)
 }
 
-/// [`issue_token`] on the caller's executor, for the `ttl` the caller got
+/// [`issue_token`] on the caller's connection, for the `ttl` the caller got
 /// from [`token_ttl`]: the refresh grant mints the replacement pair in the
 /// transaction that consumed the old one.
+///
+/// A user-bound token whose scopes include the Matrix API scope also gets
+/// its Matrix device, see [`bind_matrix_device`]; the device row and the
+/// binding are written on `conn` too, so the caller's transaction covers them.
 ///
 /// # Errors
 ///
 /// Any database failure arrives as [`AppError::Database`].
-pub(super) async fn issue_token_on<'e, E>(
-    executor: E,
+pub(super) async fn issue_token_on(
+    conn: &mut PgConnection,
     user: Option<&User>,
     app: &OauthApp,
-    scopes: Scopes,
+    mut scopes: Scopes,
     ttl: Duration,
-) -> AppResult<OauthToken>
-where
-    E: Executor<'e, Database = Postgres>,
-{
-    oauth_token::create_token(
-        executor,
+) -> AppResult<OauthToken> {
+    let device = user
+        .filter(|_| scopes.has_matrix_api())
+        .map(|owner| (owner.id, device_id_for(&mut scopes)));
+    let token = oauth_token::create_token(
+        &mut *conn,
         &NewToken {
             user_id: user.map(|user| user.id),
             app_id: app.id,
@@ -180,7 +189,45 @@ where
             ttl: Some(ttl),
         },
     )
-    .await
+    .await?;
+    if let Some((user_id, device_id)) = device {
+        bind_matrix_device(conn, user_id, &device_id, token.id).await?;
+    }
+    Ok(token)
+}
+
+/// The Matrix device id a token with `scopes` belongs to.
+///
+/// That is the id of the device scope the client asked for. A client that
+/// named none gets a generated id, and `scopes` gains the matching device
+/// scope so the token carries it (and a refresh keeps the device).
+fn device_id_for(scopes: &mut Scopes) -> String {
+    if let Some(requested) = scopes.matrix_device() {
+        return requested.to_owned();
+    }
+    let generated = matrix_device::generate_device_id();
+    scopes.push_matrix_device(&generated);
+    generated
+}
+
+/// Creates (or keeps) the Matrix device `device_id` of `user_id` and binds
+/// the new token `token_id` to it, moving the binding off any older token.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`].
+async fn bind_matrix_device(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    device_id: &str,
+    token_id: Uuid,
+) -> AppResult<()> {
+    matrix_device::upsert(&mut *conn, user_id, device_id, None)
+        .await
+        .map(drop)?;
+    matrix_device::bind_token_on(conn, user_id, device_id, token_id)
+        .await
+        .map(drop)
 }
 
 /// The 200 body of a successful exchange: Pleroma's "token.json"

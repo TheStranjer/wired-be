@@ -13,5 +13,6 @@
 //! extractors build on top of them.
 
 pub mod frontend_trust;
+pub mod matrix_scopes;
 pub mod pkce;
 pub mod scopes;
