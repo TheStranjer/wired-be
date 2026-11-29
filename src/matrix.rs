@@ -16,6 +16,7 @@ pub mod e2ee;
 pub mod error;
 pub mod events;
 pub mod federation;
+pub mod filter;
 pub mod json;
 pub mod keys_server;
 pub mod media;

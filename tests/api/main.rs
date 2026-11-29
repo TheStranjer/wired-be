@@ -411,6 +411,11 @@ mod markers;
 #[cfg(feature = "matrix")]
 mod matrix;
 
+/// `POST` and `GET` of `/_matrix/client/v3/user/{userId}/filter`: uploading
+/// and reading client filters, the own-user rule and the error shapes.
+#[cfg(feature = "matrix")]
+mod matrix_filters;
+
 /// `POST /oauth/register`, RFC 7591 dynamic client registration for Matrix
 /// clients: the metadata and redirect URI rules, storage, the app info the
 /// authorize flow hands the frontend, the rate limit and the feature gate.
