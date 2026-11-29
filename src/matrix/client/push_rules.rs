@@ -1,7 +1,7 @@
-//! Client API push rule and pusher endpoints.
+//! Client API push rule endpoints.
 //!
-//! Will hold `/pushrules`, `/pushers` and `/notifications`; evaluation lives
-//! in [`crate::matrix::push`].
+//! Will hold `/pushrules` and `/notifications`; evaluation lives in
+//! [`crate::matrix::push`]. Pushers are in [`super::pushers`].
 
 use axum::Router;
 
