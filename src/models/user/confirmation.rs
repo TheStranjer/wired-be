@@ -113,7 +113,12 @@ pub async fn send(state: &AppState, user: &User) -> AppResult<()> {
         .bind(&token)
         .execute(&state.db)
         .await?;
-    let letter = registration_confirmation(&state.config, email, &link(user.id, &token));
+    let letter = registration_confirmation(
+        &state.config,
+        user.preferred_locale(),
+        email,
+        &link(user.id, &token),
+    );
     mailer::deliver_later(state, letter).await
 }
 

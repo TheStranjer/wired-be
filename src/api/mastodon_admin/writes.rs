@@ -214,7 +214,8 @@ pub(super) async fn reject_account(
         return Err(AppError::NotFound);
     }
     if let Some(email) = account.email.as_deref() {
-        mailer::deliver_later(&state, templates::account_rejected(&state.config, email)).await?;
+        let letter = templates::account_rejected(&state.config, account.preferred_locale(), email);
+        mailer::deliver_later(&state, letter).await?;
     }
     let logged = moderation_log::reject(&state.db, &admin.0, slice::from_ref(&account)).await?;
     debug!(

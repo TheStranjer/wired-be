@@ -1,1 +1,28 @@
-{}
+{
+  "mail": {
+    "account_approved": {
+      "body": "Your account at {instance} has been approved by the instance staff.\n\nYou can sign in and start posting now.\n",
+      "subject": "Your account on {instance} is approved"
+    },
+    "account_rejected": {
+      "body": "Your registration at {instance} has been reviewed and rejected by\nthe instance staff.\n\nIf you believe this is a mistake, contact the instance\nadministrators and explain.\n",
+      "subject": "Your account on {instance} has been rejected"
+    },
+    "password_reset": {
+      "body": "Someone has requested a password change for your account at {instance}.\n\nIf it was you, open the following link to proceed:\n\n{link}\n\nIf it was someone else, nothing to worry about: your data is\nsecure and your password has not been changed.\n",
+      "subject": "Password reset"
+    },
+    "registration_confirmation": {
+      "body": "Thank you for registering on {instance}.\n\nEmail confirmation is required to activate the account.\nPlease open the following link to activate your account:\n\n{link}\n",
+      "subject": "{instance} account confirmation"
+    },
+    "report_to_admin": {
+      "body": "A report was filed on {instance}.\n\nReported by: @{reporter}\nReported account: @{account}\nComment: {comment}\n",
+      "subject": "{instance} Report"
+    },
+    "user_invitation": {
+      "body": "You are invited to {instance}.\n\nOpen the following link to register:\n\n{link}\n",
+      "subject": "Invitation to {instance}"
+    }
+  }
+}

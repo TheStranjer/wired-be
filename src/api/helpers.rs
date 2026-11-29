@@ -568,7 +568,8 @@ pub async fn approve_account(state: &AppState, pending: User) -> AppResult<User>
         return Ok(pending);
     };
     if let Some(email) = updated.email.as_deref() {
-        mailer::deliver_later(state, templates::account_approved(&state.config, email)).await?;
+        let letter = templates::account_approved(&state.config, updated.preferred_locale(), email);
+        mailer::deliver_later(state, letter).await?;
     }
     Ok(updated)
 }

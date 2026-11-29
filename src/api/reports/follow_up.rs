@@ -84,12 +84,16 @@ async fn email_staff(state: &AppState, row: &ReportRow) {
         let Some(address) = staffer.email.as_deref() else {
             continue;
         };
+        let facts = mailer::templates::ReportFacts {
+            reporter: &parties.reporter,
+            account: &parties.target,
+            comment: &row.comment,
+        };
         let letter = mailer::templates::report_to_admin(
             &state.config,
+            staffer.preferred_locale(),
             address,
-            &parties.reporter,
-            &parties.target,
-            &row.comment,
+            &facts,
         );
         if let Err(err) = mailer::deliver_later(state, letter).await {
             warn!(%err, report = %row.id, "a staff report letter could not be queued");
