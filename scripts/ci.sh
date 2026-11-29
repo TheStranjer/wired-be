@@ -225,6 +225,16 @@ step 'migration versions' check_migration_versions
 step 'rustfmt' check_formatting
 step 'Clippy' without_lint_boilerplate \
   cargo clippy --quiet --locked --keep-going --all-targets --all-features
+
+# Each protocol must build on its own: Clippy once per protocol feature with
+# the defaults off, so code that silently needs another protocol's feature
+# fails here. Add a protocol's id to this list (docs/ADDING_A_PROTOCOL.md).
+for protocol in activitypub matrix; do
+  step "Clippy ($protocol only)" without_lint_boilerplate \
+    cargo clippy --quiet --locked --keep-going --all-targets \
+    --no-default-features --features "$protocol"
+done
+
 step 'tests' run_tests
 step 'rustdoc' without_lint_boilerplate env RUSTDOCFLAGS='-D warnings' \
   cargo doc --quiet --locked --keep-going --no-deps --all-features
