@@ -135,6 +135,8 @@ tests/api/
 - **`events/`.** The event graph: storage of PDUs and their edges, the builder
   that makes and signs a local event, and the persist pipeline every event
   goes through, local or remote (checks, auth, soft failure, storage).
+  `events/client_format.rs` turns a stored PDU into the client forms (client
+  event, sync event, stripped state), applying the room version's redaction.
 - **`state/`.** State groups (the state of a room at an event, stored as
   deltas), authorization of an event against state, and the calls into
   `ruma::state_res`.
