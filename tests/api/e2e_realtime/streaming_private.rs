@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 
 use super::server::{SCOPES, Server, Verb, action_ok, write_ok};
 use super::sockets::{
-    account, assert_absent, direct_stream, favourite, follow, frame_payload, notification_stream,
-    open, open_with_protocol, post_status, read_until, read_until_json, settled, streams_of,
-    user_stream,
+    Client, account, assert_absent, direct_stream, favourite, follow, frame_payload,
+    notification_stream, open, open_with_protocol, post_status, read_until, read_until_json, send,
+    settled, streams_of, user_stream,
 };
 use crate::common;
 
@@ -337,5 +337,123 @@ async fn tokens_in_the_query_and_in_the_subprotocol_open_their_sockets() {
         protocol_payload["account"]["pleroma"]["relationship"]["following"],
         json!(true),
         "the same hub event rendered Bob's own view of Alice's account: {protocol_payload}"
+    );
+}
+
+/// Alice's three chat-hearing sockets: one on `user`, one on
+/// `user:pleroma_chat`, and one that opened `user` and subscribed to
+/// `user:pleroma_chat` afterwards.
+struct ChatSockets {
+    /// The socket on `user` alone.
+    user: Client,
+    /// The socket on `user:pleroma_chat` alone.
+    chat: Client,
+    /// The socket holding both.
+    both: Client,
+}
+
+/// Opens [`ChatSockets`] for the token's owner and waits for them to settle.
+async fn open_chat_sockets(srv: &Server, token: &str) -> ChatSockets {
+    let mut user = open(&srv.ws_url(&format!("stream=user&access_token={token}"))).await;
+    let mut chat =
+        open(&srv.ws_url(&format!("stream=user:pleroma_chat&access_token={token}"))).await;
+    let mut both = open(&srv.ws_url(&format!("stream=user&access_token={token}"))).await;
+    send(
+        &mut both,
+        r#"{"type":"subscribe","stream":"user:pleroma_chat"}"#,
+    )
+    .await;
+    settled(&mut user).await;
+    settled(&mut chat).await;
+    settled(&mut both).await;
+    ChatSockets { user, chat, both }
+}
+
+/// The `pleroma:chat_update` frames among `frames`, parsed.
+fn chat_updates(frames: &[String]) -> Vec<Value> {
+    frames
+        .iter()
+        .filter(|frame| frame.contains(CHAT_UPDATE))
+        .map(|frame| serde_json::from_str(frame).expect("every streaming frame is JSON"))
+        .collect()
+}
+
+/// The marker of a `pleroma:chat_update` envelope.
+const CHAT_UPDATE: &str = r#""event":"pleroma:chat_update""#;
+
+/// The control marker that bounds the wait on a `user` socket.
+const CHAT_CONTROL: &str = "wbe925-chat-control";
+
+/// Pleroma streams a chat update to `user` as well as `user:pleroma_chat`
+/// (Soapbox listens on `user` alone): Bob's chat message over HTTP reaches
+/// Alice's `user` socket, her `user:pleroma_chat` socket, and a socket
+/// holding both exactly once, under the name each subscribed — and a home
+/// phrase filter matching the message text drops none of them.
+#[tokio::test]
+async fn a_chat_message_streams_to_the_user_and_the_chat_stream_once() {
+    let srv = Server::start().await;
+    let (alice, alice_token) = account(&srv, "wbe925-chat-alice", SCOPES).await;
+    let (bob, bob_token) = account(&srv, "wbe925-chat-bob", SCOPES).await;
+    let _filter = write_ok(
+        &srv,
+        Verb::Post,
+        "/api/v1/filters",
+        &alice_token,
+        &json!({ "phrase": "tidings", "context": ["home"], "irreversible": true }),
+    )
+    .await;
+    let alice_chat = action_ok(
+        &srv,
+        &format!("/api/v1/pleroma/chats/by-account-id/{}", bob.id),
+        &alice_token,
+    )
+    .await;
+    let alice_chat_id = common::id_of(&alice_chat);
+    let bob_chat = action_ok(
+        &srv,
+        &format!("/api/v1/pleroma/chats/by-account-id/{}", alice.id),
+        &bob_token,
+    )
+    .await;
+    let bob_chat_id = common::id_of(&bob_chat);
+    let mut sockets = open_chat_sockets(&srv, &alice_token).await;
+
+    let _message = write_ok(
+        &srv,
+        Verb::Post,
+        &format!("/api/v1/pleroma/chats/{bob_chat_id}/messages"),
+        &bob_token,
+        &json!({ "content": "glad tidings from Bob" }),
+    )
+    .await;
+    srv.publish_control(&user_stream(alice.id), alice.id, CHAT_CONTROL);
+
+    let on_user = read_until(&mut sockets.user, CHAT_CONTROL).await;
+    let user_updates = chat_updates(&on_user);
+    assert_eq!(
+        user_updates.len(),
+        1,
+        "the `user` socket hears the chat update despite the home filter: {on_user:?}"
+    );
+    assert_eq!(streams_of(&user_updates[0]), ["user"], "named `user`");
+    assert_eq!(
+        frame_payload(&user_updates[0])["id"],
+        json!(alice_chat_id),
+        "rendering Alice's own chat row"
+    );
+
+    let on_chat = read_until_json(&mut sockets.chat, CHAT_UPDATE).await;
+    assert_eq!(
+        streams_of(&on_chat),
+        ["user:pleroma_chat"],
+        "the chat socket still hears it under its own name: {on_chat}"
+    );
+    assert_eq!(frame_payload(&on_chat)["id"], json!(alice_chat_id));
+
+    let on_both = read_until(&mut sockets.both, CHAT_CONTROL).await;
+    assert_eq!(
+        chat_updates(&on_both).len(),
+        1,
+        "a socket holding both is told once, not twice: {on_both:?}"
     );
 }

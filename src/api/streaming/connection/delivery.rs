@@ -145,12 +145,15 @@ mod tests {
             filters::Filters,
             names::{DIRECT, PUBLIC, USER, USER_NOTIFICATION},
             test_support::{
-                FrameFor as _, account, event, for_reader, hinted_update, mute_author, state,
-                status_payload, watching,
+                FrameFor as _, account, event, for_reader, frame_payload, hinted_update,
+                mute_author, phrase_filter, state, status_payload, watching,
             },
         },
         config::TEST_BASE_URL,
-        models::status::{self, NewStatus},
+        models::{
+            chat,
+            status::{self, NewStatus},
+        },
         streaming::hub::{Audience, RenderSpec, StreamEvent},
     };
 
@@ -604,5 +607,81 @@ mod tests {
             connection.frame_for(&hinted_update(row.id)).await.is_none(),
             "the rendered payload carries the authorship the filters read"
         );
+    }
+
+    /// The `pleroma:chat_update` event `services::streaming::chat_updated`
+    /// publishes for `owner`'s chat `chat_id`.
+    fn chat_update(owner: Uuid, chat_id: Uuid) -> StreamEvent {
+        StreamEvent {
+            streams: vec![
+                format!("{USER}:{owner}"),
+                format!("{USER_PLEROMA_CHAT}:{owner}"),
+            ],
+            event: "pleroma:chat_update".to_owned(),
+            payload: None,
+            audience: Audience::Users(vec![owner]),
+            render: Some(RenderSpec::Chat(chat_id)),
+            local_only: false,
+        }
+    }
+
+    /// A chat update reaches a `user` socket, a `user:pleroma_chat` socket
+    /// and a socket holding both once each, under a name each recognises;
+    /// a home phrase filter matching the message text changes nothing.
+    #[tokio::test]
+    async fn a_chat_update_is_one_frame_whatever_the_socket_holds() {
+        let (_db, state) = state().await;
+        let reader = phrase_filter(&state, "chat-frames-reader", "secret", true, "home").await;
+        let sender = account(&state, "chat-frames-sender").await;
+        let chat_row = chat::get_or_create(&state.db, &reader, &sender)
+            .await
+            .expect("the chat fixture opens");
+        let mut tx = state.db.begin().await.expect("the fixture transaction");
+        let _sent = chat::add_message(
+            &mut tx,
+            &state.config.base_url,
+            &sender,
+            &reader,
+            &chat::NewChatMessage::text("a secret message"),
+        )
+        .await
+        .expect("the message fixture sends");
+        tx.commit().await.expect("the message fixture commits");
+        let home = format!("{USER}:{}", reader.id);
+        let chats = format!("{USER_PLEROMA_CHAT}:{}", reader.id);
+        let hint = chat_update(reader.id, chat_row.id);
+
+        let cases: [(&[&str], &str); 4] = [
+            (&[&home], "user"),
+            (&[&chats], "user:pleroma_chat"),
+            (&[&home, &chats], "user"),
+            (&[&chats, &home], "user:pleroma_chat"),
+        ];
+        for (held, expected) in cases {
+            let socket = for_reader(&state, &reader, held).await;
+
+            let frames = socket.frames_for(&hint).await;
+
+            assert_eq!(
+                frames.len(),
+                1,
+                "one frame for a socket holding {held:?}: {frames:?}"
+            );
+            let frame = frames.first().expect("one frame was just asserted");
+            assert_eq!(
+                streams_of(frame),
+                vec![expected.to_owned()],
+                "named by the subscription opened first among {held:?}"
+            );
+            assert!(
+                frame.contains("pleroma:chat_update"),
+                "the chat event itself: {frame}"
+            );
+            assert_eq!(
+                frame_payload(frame)["id"],
+                chat_row.id.to_string(),
+                "the home phrase filter never touches the chat entity"
+            );
+        }
     }
 }
