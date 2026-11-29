@@ -107,10 +107,37 @@ where
     Ok(deleted.rows_affected())
 }
 
+/// The `DELETE` behind [`delete_matrix_for_user`]: the user's tokens whose
+/// space-separated scopes hold the Matrix API scope in either spelling.
+const DELETE_MATRIX_FOR_USER_SQL: &str = r"DELETE FROM oauth_tokens
+  WHERE user_id = $1
+    AND scopes ~ '(^| )urn:matrix:(org\.matrix\.msc2967\.)?client:api:\*( |$)'";
+
+/// Deletes every token of user `user_id` that carries the Matrix API scope,
+/// reporting how many went.
+///
+/// This is the revocation behind `POST /_matrix/client/v3/logout/all`: the
+/// user's Mastodon-only tokens, and every other user's, are left alone.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn delete_matrix_for_user<'e, E>(executor: E, user_id: Uuid) -> AppResult<u64>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let deleted = sqlx::query(DELETE_MATRIX_FOR_USER_SQL)
+        .bind(user_id)
+        .execute(executor)
+        .await?;
+    Ok(deleted.rows_affected())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_support::*;
-    use super::super::{create_authorization, create_token, get_with_app};
+    use super::super::{NewToken, create_authorization, create_token, get_with_app};
     use super::*;
     use crate::util::id::new_id;
 
@@ -252,6 +279,54 @@ mod tests {
             token_rows(&pool, keeper.id).await,
             0,
             "and the whole set goes"
+        );
+    }
+
+    /// `delete_matrix_for_user`: both spellings of the Matrix API scope go,
+    /// a lookalike, a Mastodon-only token and another user's token stay.
+    #[tokio::test]
+    async fn delete_matrix_for_user_removes_matrix_tokens_only() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let judy = insert_user(&pool, "judy").await;
+        let mallory = insert_user(&pool, "mallory").await;
+        let app = insert_app(&pool, "Matrix").await;
+        let mut ids = Vec::new();
+        for (owner, scopes) in [
+            (
+                judy.id,
+                "urn:matrix:client:api:* urn:matrix:client:device:AAA",
+            ),
+            (judy.id, "urn:matrix:org.matrix.msc2967.client:api:*"),
+            (judy.id, "read urn:matrix:client:api:*"),
+            (judy.id, "read write"),
+            (judy.id, "urn:matrix:client:device:AAA"),
+            (judy.id, "xurn:matrix:client:api:*"),
+            (mallory.id, "urn:matrix:client:api:*"),
+        ] {
+            let token = create_token(
+                &pool,
+                &NewToken {
+                    scopes: scopes.to_owned(),
+                    ..new_token(Some(owner), app.id)
+                },
+            )
+            .await
+            .unwrap();
+            ids.push(token.id);
+        }
+
+        let revoked = delete_matrix_for_user(&pool, judy.id).await.unwrap();
+
+        assert_eq!(revoked, 3, "the three tokens with the API scope went");
+        let mut remaining = Vec::new();
+        for id in &ids {
+            remaining.push(token_rows(&pool, *id).await);
+        }
+        assert_eq!(
+            remaining,
+            vec![0, 0, 0, 1, 1, 1, 1],
+            "only the Matrix-API tokens of judy are gone"
         );
     }
 }

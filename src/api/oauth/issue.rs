@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use super::{
     ACCOUNT_DISABLED, ACCOUNT_IS_DISABLED, TOKEN_TYPE_BEARER,
+    grants::rotate_pair,
     params::{TokenParams, invalid_credentials},
 };
 use crate::{
@@ -194,6 +195,36 @@ pub(super) async fn issue_token_on(
         bind_matrix_device(conn, user_id, &device_id, token.id).await?;
     }
     Ok(token)
+}
+
+/// Rotates the pair holding `refresh_token` of the already authenticated
+/// `app`, in one transaction: the body of the `refresh_token` grant.
+///
+/// Returns the replacement pair and its owner. The Matrix `POST /refresh`
+/// takes the pair of its own internal application through here too. A
+/// refusal rolls the transaction back, so the old pair survives it.
+///
+/// # Errors
+///
+/// As the grant's `rotate_pair`: 400 for a refresh token that does not
+/// redeem, 403 for an account not ready to log in, and
+/// [`AppError::Database`] for a database failure.
+pub(crate) async fn refresh_pair(
+    state: &AppState,
+    app: &OauthApp,
+    refresh_token: &str,
+) -> AppResult<(OauthToken, User)> {
+    let mut tx = state.db.begin().await?;
+    match rotate_pair(state, &mut tx, app, refresh_token).await {
+        Ok(rotated) => {
+            tx.commit().await?;
+            Ok(rotated)
+        }
+        Err(refusal) => {
+            tx.rollback().await?;
+            Err(refusal)
+        }
+    }
 }
 
 /// The Matrix device id a token with `scopes` belongs to.
