@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{
     AREA_REPORTS, CLASS_READ, DEFAULT_WINDOW, INVALID_ID, UNSUPPORTED_STATE,
-    render::{entities, entity},
+    render::{entities, entity, matrix_page},
 };
 use crate::{
     auth::admin::StaffUser,
@@ -27,6 +27,10 @@ use crate::{
 /// `GET /api/v1/pleroma/admin/reports` — Pleroma's
 /// `index`: the filtered page of [`AdminReport`] entities beside the total
 /// the filters select.
+///
+/// Matrix reports (WBE-1020) come beside them under `matrix_reports`, in the
+/// same window and under the same `state` filter, and add to `total`; a
+/// `rule_id` or `assigned_account` filter selects none of them.
 ///
 /// # Errors
 ///
@@ -48,9 +52,11 @@ pub(super) async fn list_reports(
         "admin reports listed"
     );
     let reports = entities(&state, &staff.0, &page.reports).await?;
+    let (matrix_reports, matrix_total) = matrix_page(&state, &params).await?;
     Ok(Json(AdminReportPage {
-        total: page.total,
+        total: page.total.saturating_add(matrix_total),
         reports,
+        matrix_reports,
     }))
 }
 

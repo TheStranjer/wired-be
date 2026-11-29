@@ -83,6 +83,19 @@ over federation. `MATRIX_PRESENCE` turns presence off: the server then
 neither stores nor sends presence and `/sync` carries no `presence` section.
 Typing and receipts are unaffected.
 
+### Reports
+
+Users report an event (`POST /_matrix/client/v3/rooms/{roomId}/report/{eventId}`),
+a room (`.../rooms/{roomId}/report`) or a user (`.../users/{userId}/report`).
+The reports are stored in `matrix_reports`, beside the fedi `reports` (whose
+target must be a local account row, which a Matrix event, room or user need not
+have), together with a snapshot of the reported event's PDU, and appear in the
+admin report listing under `matrix_reports`, labelled "Matrix", with the
+event's body unless it is encrypted. An event that is unknown, redacted or not
+visible to the reporter is a 404, as is a room that is private and one the
+reporter was never in. Reports are limited per user by the `matrix_report`
+rate-limit bucket.
+
 ### Big rooms
 
 Large rooms are a normal case:
