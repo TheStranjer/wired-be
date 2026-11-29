@@ -32,9 +32,11 @@ use axum::Router;
 use crate::state::AppState;
 
 /// The client-server API: every area's router, merged.
-pub fn router() -> Router<AppState> {
+///
+/// `state` is handed to the areas whose routes carry a rate limiter.
+pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
-        .merge(auth::router())
+        .merge(auth::router(state))
         .merge(account::router())
         .merge(rooms::router())
         .merge(membership::router())

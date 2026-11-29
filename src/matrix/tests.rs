@@ -48,9 +48,9 @@ fn prefixes_are_the_spec_families() {
 }
 
 /// Composing the router must not panic (overlapping or empty nests would).
-#[test]
-fn the_router_builds() {
-    let _router: Router<AppState> = router();
+#[tokio::test]
+async fn the_router_builds() {
+    let _router: Router<AppState> = router(&crate::test_support::lazy_state());
 }
 
 /// A route that exists answers 200 with the CORS origin header.
