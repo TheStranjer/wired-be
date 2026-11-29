@@ -18,6 +18,7 @@ pub mod fallback;
 pub mod favicon;
 pub mod federation;
 pub mod http_client;
+pub mod i18n;
 pub mod jobs;
 pub mod mailer;
 pub mod middleware;

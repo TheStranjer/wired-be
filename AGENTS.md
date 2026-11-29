@@ -195,6 +195,7 @@ Older Axum examples, and much model training data, use v0.6/0.7 syntax. Check `C
 - Target files lag the source until Prism runs. No test may require a target file to have every key the source has, because a source change must never turn CI red.
 - Catalog shape: nested objects, no root locale key, `lower_snake` keys, alphabetical within each object, one top-level namespace per area (for example `mail`, `push`).
 - Messages are whole sentences with named placeholders written `{lower_snake}`. Never build a sentence by joining several translated fragments, because word order differs between languages. There is no plural or select syntax.
+- Code words a message with `crate::i18n::t(locale, "area.key", &[("name", value)])`.
 
 ### Errors, docs, misc
 
