@@ -183,6 +183,12 @@ const ROOMS_SOURCE: Source = Source {
     max_sql: "SELECT COALESCE(MAX(stream_ordering), 0)::bigint FROM matrix_events",
 };
 
+/// The receipts stream: the highest `matrix_receipts.stream_id`.
+const RECEIPTS_SOURCE: Source = Source {
+    table: "matrix_receipts",
+    max_sql: "SELECT COALESCE(MAX(stream_id), 0)::bigint FROM matrix_receipts",
+};
+
 /// The highest position in `source`.
 ///
 /// It is 0 without a source, or before the source's table exists.
@@ -250,9 +256,9 @@ impl StreamPositions {
         max_position(conn, None).await
     }
 
-    /// Receipts: no source yet, so 0.
+    /// The highest `matrix_receipts.stream_id`; 0 before that table exists.
     async fn receipts(conn: &mut PgConnection) -> Result<u64, sqlx::Error> {
-        max_position(conn, None).await
+        max_position(conn, Some(RECEIPTS_SOURCE)).await
     }
 
     /// Typing: no source yet, so 0.

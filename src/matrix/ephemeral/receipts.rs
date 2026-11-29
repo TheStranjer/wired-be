@@ -1,0 +1,263 @@
+//! Read receipts and the fully-read marker.
+//!
+//! A receipt says how far a user has read a room: `m.read` is shared with the
+//! room, `m.read.private` is kept for its owner, and either can be scoped to
+//! a thread. Sync delivers them as one `m.receipt` ephemeral event per room
+//! ([`receipts_since`]); a receipt never moves backwards. The fully-read
+//! marker `m.fully_read` is room account data, set through the same
+//! endpoints ([`set_receipt`], [`set_read_markers`]).
+//!
+//! Room account data has no storage of its own yet, so the marker is kept by
+//! [`matrix_receipt::set_marker`] in the receipts table. When account data
+//! lands, store it with `set_account_data` instead and drop that helper.
+//!
+//! Reference: client-server spec, "Receipts" and "Fully read markers".
+
+use std::collections::BTreeMap;
+
+use chrono::Utc;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use crate::{
+    error::AppResult,
+    matrix::{error::MatrixError, sync::notifier::Wakeup},
+    models::{
+        matrix_event,
+        matrix_receipt::{self, FULLY_READ, MatrixReceipt, NewReceipt, READ, READ_PRIVATE},
+        matrix_room_state,
+    },
+    state::AppState,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// The message of the `M_FORBIDDEN` answer for a caller outside the room.
+const NOT_IN_ROOM_MESSAGE: &str = "You are not in this room";
+/// The message of the `M_NOT_FOUND` answer for an event the room does not have.
+const UNKNOWN_EVENT_MESSAGE: &str = "Event not found in this room";
+
+/// The `ts` (and `thread_id`) of each reader of one event, by user ID.
+type Readers<'a> = BTreeMap<&'a str, Value>;
+/// The readers of one event, by receipt type.
+type ByType<'a> = BTreeMap<&'a str, Readers<'a>>;
+/// The content of an `m.receipt` event: receipt types by event ID.
+type ByEvent<'a> = BTreeMap<&'a str, ByType<'a>>;
+
+/// A receipt (or marker) to record for a user.
+#[derive(Clone, Copy, Debug)]
+pub struct ReceiptRequest<'a> {
+    /// The room.
+    pub room_id: &'a str,
+    /// The reader's user ID.
+    pub user_id: &'a str,
+    /// `m.read`, `m.read.private` or `m.fully_read`.
+    pub receipt_type: &'a str,
+    /// The event read.
+    pub event_id: &'a str,
+    /// The thread the receipt is for; `None` for an unthreaded one.
+    pub thread_id: Option<&'a str>,
+}
+
+/// The body of `POST /rooms/{roomId}/read_markers`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct ReadMarkers {
+    /// The event the fully-read marker moves to.
+    #[serde(default, rename = "m.fully_read")]
+    pub fully_read: Option<String>,
+    /// The event of a public read receipt.
+    #[serde(default, rename = "m.read")]
+    pub read: Option<String>,
+    /// The event of a private read receipt.
+    #[serde(default, rename = "m.read.private")]
+    pub read_private: Option<String>,
+}
+
+/// Federation hook: a local user's public read receipt changed.
+///
+/// A no-op until receipts are sent to other servers; it is not called for
+/// private receipts or the fully-read marker, which never leave this server.
+pub const fn on_receipt(_room_id: &str, _user_id: &str, _event_id: &str) {}
+
+/// The `m.receipt` events `viewer` has not seen, per room, and the new position.
+///
+/// `rooms` are the rooms to read and `since` is the receipts position the
+/// client has. A room with news gets one `m.receipt` event holding every
+/// receipt written after `since` in the spec's shape,
+/// `{event_id: {receipt_type: {user_id: {ts, thread_id?}}}}`. Private
+/// receipts of other users are left out. The position is that of the newest
+/// receipt returned, or `since` when there is none.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn receipts_since(
+    db: &PgPool,
+    viewer: &str,
+    rooms: &[String],
+    since: u64,
+) -> AppResult<(BTreeMap<String, Vec<Value>>, u64)> {
+    let after = i64::try_from(since).unwrap_or(i64::MAX);
+    let rows = matrix_receipt::since(db, viewer, rooms, after).await?;
+    let position = rows
+        .iter()
+        .map(|row| u64::try_from(row.stream_id).unwrap_or(0))
+        .fold(since, u64::max);
+    let mut by_room: BTreeMap<&str, Vec<&MatrixReceipt>> = BTreeMap::new();
+    for row in &rows {
+        by_room.entry(row.room_id.as_str()).or_default().push(row);
+    }
+    let events = by_room
+        .into_iter()
+        .map(|(room_id, receipts)| (room_id.to_owned(), vec![receipt_event(&receipts)]))
+        .collect();
+    Ok((events, position))
+}
+
+/// The `m.receipt` event for `receipts`, which all belong to one room.
+fn receipt_event(receipts: &[&MatrixReceipt]) -> Value {
+    let mut content: ByEvent<'_> = BTreeMap::new();
+    for receipt in receipts {
+        let mut data = json!({ "ts": receipt.ts });
+        if !receipt.thread_id.is_empty()
+            && let Some(fields) = data.as_object_mut()
+        {
+            let _previous: Option<Value> =
+                fields.insert("thread_id".to_owned(), json!(receipt.thread_id));
+        }
+        let _replaced: Option<Value> = content
+            .entry(receipt.event_id.as_str())
+            .or_default()
+            .entry(receipt.receipt_type.as_str())
+            .or_default()
+            .insert(receipt.user_id.as_str(), data);
+    }
+    json!({ "type": "m.receipt", "content": content })
+}
+
+/// Records one receipt or marker for a user.
+///
+/// # Errors
+///
+/// - 400 `M_INVALID_PARAM` for an unknown receipt type;
+/// - 403 `M_FORBIDDEN` when the user is not joined to the room;
+/// - 404 `M_NOT_FOUND` when the room has no such event;
+/// - 500 `M_UNKNOWN` for a database failure.
+pub async fn set_receipt(
+    state: &AppState,
+    request: &ReceiptRequest<'_>,
+) -> Result<(), MatrixError> {
+    if ![READ, READ_PRIVATE, FULLY_READ].contains(&request.receipt_type) {
+        return Err(MatrixError::invalid_param(&format!(
+            "Receipt type must be {READ}, {READ_PRIVATE} or {FULLY_READ}"
+        )));
+    }
+    authorize(state, request.room_id, request.user_id, &[request.event_id]).await?;
+    apply(state, request).await
+}
+
+/// Records the receipts and the marker of a `read_markers` request.
+///
+/// Everything is checked before anything is stored, so a request naming an
+/// unknown event changes nothing.
+///
+/// # Errors
+///
+/// As [`set_receipt`], minus the invalid type.
+pub async fn set_read_markers(
+    state: &AppState,
+    room_id: &str,
+    user_id: &str,
+    markers: &ReadMarkers,
+) -> Result<(), MatrixError> {
+    let requested = [
+        (FULLY_READ, markers.fully_read.as_deref()),
+        (READ, markers.read.as_deref()),
+        (READ_PRIVATE, markers.read_private.as_deref()),
+    ];
+    let events: Vec<&str> = requested.iter().filter_map(|(_, event)| *event).collect();
+    authorize(state, room_id, user_id, &events).await?;
+    for (receipt_type, event) in requested {
+        if let Some(event_id) = event {
+            let request = ReceiptRequest {
+                room_id,
+                user_id,
+                receipt_type,
+                event_id,
+                thread_id: None,
+            };
+            apply(state, &request).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Checks that `user_id` is joined to the room and the room has every one of `event_ids`.
+async fn authorize(
+    state: &AppState,
+    room_id: &str,
+    user_id: &str,
+    event_ids: &[&str],
+) -> Result<(), MatrixError> {
+    if !matrix_room_state::is_joined(&state.db, room_id, user_id).await? {
+        return Err(MatrixError::forbidden(NOT_IN_ROOM_MESSAGE));
+    }
+    for event_id in event_ids {
+        let in_room = matrix_event::get(&state.db, event_id)
+            .await?
+            .is_some_and(|event| event.room_id == room_id);
+        if !in_room {
+            return Err(MatrixError::not_found(UNKNOWN_EVENT_MESSAGE));
+        }
+    }
+    Ok(())
+}
+
+/// Stores a checked receipt, then runs the federation hook and wakes the waiting syncs.
+///
+/// A receipt that would move backwards changes nothing and wakes nobody.
+async fn apply(state: &AppState, request: &ReceiptRequest<'_>) -> Result<(), MatrixError> {
+    let marker = request.receipt_type == FULLY_READ;
+    let new = NewReceipt {
+        room_id: request.room_id,
+        user_id: request.user_id,
+        receipt_type: request.receipt_type,
+        thread_id: if marker {
+            ""
+        } else {
+            request.thread_id.unwrap_or("")
+        },
+        event_id: request.event_id,
+        ts: Utc::now().timestamp_millis(),
+    };
+    let stored = if marker {
+        matrix_receipt::set_marker(&state.db, &new)
+            .await
+            .map(Some)?
+    } else {
+        matrix_receipt::advance(&state.db, &new).await?
+    };
+    if stored.is_none() {
+        return Ok(());
+    }
+    let public = request.receipt_type == READ;
+    if public {
+        on_receipt(request.room_id, request.user_id, request.event_id);
+    }
+    if let Some(matrix) = &state.matrix {
+        matrix.notifier.notify(if public {
+            Wakeup {
+                users: Vec::new(),
+                rooms: vec![request.room_id.to_owned()],
+            }
+        } else {
+            Wakeup {
+                users: vec![request.user_id.to_owned()],
+                rooms: Vec::new(),
+            }
+        });
+    }
+    Ok(())
+}

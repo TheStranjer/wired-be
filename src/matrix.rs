@@ -13,6 +13,7 @@ pub mod auth;
 pub mod client;
 pub mod cors;
 pub mod e2ee;
+pub mod ephemeral;
 pub mod error;
 pub mod events;
 pub mod federation;
