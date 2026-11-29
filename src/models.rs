@@ -61,6 +61,8 @@ pub mod matrix_device;
 #[cfg(feature = "matrix")]
 pub mod matrix_event;
 #[cfg(feature = "matrix")]
+pub mod matrix_room_state;
+#[cfg(feature = "matrix")]
 pub mod matrix_state_group;
 pub mod media_attachment;
 pub mod media_proxy_cache;
