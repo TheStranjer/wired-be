@@ -42,6 +42,18 @@
 //!   `POST /api/v1/accounts` is the endpoint that asks for this rather
 //!   than a user).
 //!
+//! Whenever an extractor resolves a request to a user ([`AuthUser`],
+//! [`MaybeAuthUser`] with a user, [`AuthContext`] with a user, and the admin
+//! pair through [`AuthUser`]'s resolution), the user's stored interface
+//! locale (`users.locale`) follows the request's `Accept-Language` header:
+//! when it names a language and the best supported match differs from the
+//! stored code, the row is updated and the `User` the handler receives
+//! carries the new value (a header naming only unsupported languages stores
+//! English). An absent, non-ASCII or language-less header (empty, `*`) leaves
+//! it alone, and so does a match equal to the stored code, with no database
+//! write. A failed write is logged and the request carries on. App-only
+//! tokens and the streaming upgrade ([`credential`]) never touch it.
+//!
 //! [`require_scope`] and the [`AuthUser::require`] /
 //! [`AuthUser::require_any`] helpers enforce Mastodon scopes through
 //! [`Scopes::contains`], answering 403 with Pleroma's
@@ -53,6 +65,7 @@
 //! endpoints' `admin:read` / `admin:write` scope gate is even asked.
 
 pub mod admin;
+mod locale;
 
 use axum::{
     extract::FromRequestParts,
@@ -61,6 +74,7 @@ use axum::{
 use chrono::Utc;
 use url::form_urlencoded;
 
+use self::locale::sync_locale;
 use crate::{
     error::{AppError, AppResult},
     models::{
@@ -177,7 +191,11 @@ impl FromRequestParts<AppState> for AuthContext {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        require_valid(parts, state).await
+        let mut ctx = require_valid(parts, state).await?;
+        if let Some(user) = ctx.user.as_mut() {
+            sync_locale(state, &parts.headers, user).await;
+        }
+        Ok(ctx)
     }
 }
 
@@ -205,7 +223,12 @@ impl FromRequestParts<AppState> for MaybeAuthUser {
         };
         match resolve(state, &raw).await? {
             Auth::Valid(ctx) => {
-                let AuthContext { token, user, .. } = *ctx;
+                let AuthContext {
+                    token, mut user, ..
+                } = *ctx;
+                if let Some(found) = user.as_mut() {
+                    sync_locale(state, &parts.headers, found).await;
+                }
                 Ok(Self(user, Some(token)))
             }
             Auth::Deactivated | Auth::ApprovalPending | Auth::Invalid => {
@@ -292,10 +315,11 @@ pub(crate) async fn user_identity(
     match resolve(state, &raw).await? {
         Auth::Valid(ctx) => {
             let AuthContext { token, user, .. } = *ctx;
-            user.map_or_else(
-                || Err(AppError::Forbidden(USER_REQUIRED.to_owned())),
-                |user| Ok((user, token)),
-            )
+            let Some(mut user) = user else {
+                return Err(AppError::Forbidden(USER_REQUIRED.to_owned()));
+            };
+            sync_locale(state, &parts.headers, &mut user).await;
+            Ok((user, token))
         }
         Auth::Deactivated => Err(AppError::Forbidden(DISABLED.to_owned())),
         Auth::ApprovalPending => Err(AppError::forbidden_with_identifier(
