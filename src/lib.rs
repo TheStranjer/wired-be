@@ -20,6 +20,8 @@ pub mod federation;
 pub mod http_client;
 pub mod jobs;
 pub mod mailer;
+#[cfg(feature = "matrix")]
+pub mod matrix;
 pub mod middleware;
 pub mod models;
 pub mod oauth;

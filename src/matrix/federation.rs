@@ -1,0 +1,36 @@
+//! The Matrix server-server API, mounted under `/_matrix/federation`.
+//!
+//! One submodule per API area, each with its own `router()`; this file merges
+//! them all into the one [`router`] the Matrix root nests.
+
+pub mod backfill;
+pub mod events;
+pub mod hierarchy;
+pub mod invites;
+pub mod joins;
+pub mod keys;
+pub mod leaves;
+pub mod media;
+pub mod public_rooms;
+pub mod queries;
+pub mod transactions;
+
+use axum::Router;
+
+use crate::state::AppState;
+
+/// The server-server API: every area's router, merged.
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .merge(transactions::router())
+        .merge(events::router())
+        .merge(joins::router())
+        .merge(invites::router())
+        .merge(leaves::router())
+        .merge(backfill::router())
+        .merge(queries::router())
+        .merge(keys::router())
+        .merge(media::router())
+        .merge(public_rooms::router())
+        .merge(hierarchy::router())
+}

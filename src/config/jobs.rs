@@ -196,6 +196,8 @@ mod tests {
                 "mailer".to_owned(),
                 "scheduled".to_owned(),
                 "background".to_owned(),
+                "matrix_federation_out".to_owned(),
+                "matrix_background".to_owned(),
             ],
             "default job_queues"
         );

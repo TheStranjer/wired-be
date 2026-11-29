@@ -1,0 +1,56 @@
+//! The Matrix client-server API, mounted under `/_matrix/client`.
+//!
+//! One submodule per API area, each with its own `router()`; this file merges
+//! them all into the one [`router`] the Matrix root nests.
+
+pub mod account;
+pub mod account_data;
+pub mod admin;
+pub mod auth;
+pub mod devices;
+pub mod directory;
+pub mod ephemeral;
+pub mod keys;
+pub mod media;
+pub mod membership;
+pub mod messages;
+pub mod profile;
+pub mod push_rules;
+pub mod relations;
+pub mod reports;
+pub mod room_keys;
+pub mod rooms;
+pub mod send;
+pub mod state;
+pub mod sync;
+pub mod to_device;
+
+use axum::Router;
+
+use crate::state::AppState;
+
+/// The client-server API: every area's router, merged.
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .merge(auth::router())
+        .merge(account::router())
+        .merge(rooms::router())
+        .merge(membership::router())
+        .merge(send::router())
+        .merge(state::router())
+        .merge(messages::router())
+        .merge(sync::router())
+        .merge(profile::router())
+        .merge(directory::router())
+        .merge(account_data::router())
+        .merge(ephemeral::router())
+        .merge(keys::router())
+        .merge(devices::router())
+        .merge(to_device::router())
+        .merge(room_keys::router())
+        .merge(push_rules::router())
+        .merge(relations::router())
+        .merge(media::router())
+        .merge(reports::router())
+        .merge(admin::router())
+}

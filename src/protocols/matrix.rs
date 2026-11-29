@@ -1,10 +1,10 @@
 //! Matrix's adapter: the façade the protocol layer sees it through.
 //!
-//! Matrix is registered but empty so far. The adapter mounts no routes,
-//! registers no jobs and holds no identity: every required method of
-//! [`ProtocolAdapter`] is the smallest correct stub, modelled on the fixture
-//! protocol. The Matrix code, as it lands, lives in `src/matrix/`; this file
-//! only delegates to it. The reference is `docs/MATRIX.md`.
+//! The adapter mounts the Matrix routers and declares the Matrix job queues
+//! but holds no identity yet: the identity methods of [`ProtocolAdapter`] are
+//! the smallest correct stubs, modelled on the fixture protocol. The Matrix
+//! code, as it lands, lives in `src/matrix/`; this file only delegates to it.
+//! The reference is `docs/MATRIX.md`.
 //!
 //! The protocol is compiled in by the `matrix` Cargo feature, which is not in
 //! `default`, and an instance runs it when `PROTOCOLS` names `matrix`.
@@ -16,6 +16,7 @@ use sqlx::PgConnection;
 use crate::{
     config::Config,
     error::AppResult,
+    jobs::{QUEUE_MATRIX_BACKGROUND, QUEUE_MATRIX_FEDERATION_OUT},
     models::user::User,
     protocols::{
         ProtocolId,
@@ -44,6 +45,9 @@ pub fn discovery_resolver_config(
     Some((parsed, ResolverConfig::udp_and_tcp(&GOOGLE)))
 }
 
+/// The queues Matrix enqueues its outbound federation and background work onto.
+const MATRIX_JOB_QUEUES: &[&str] = &[QUEUE_MATRIX_FEDERATION_OUT, QUEUE_MATRIX_BACKGROUND];
+
 /// The Matrix adapter.
 #[derive(Debug, Clone, Copy)]
 pub struct Matrix;
@@ -54,9 +58,24 @@ impl ProtocolAdapter for Matrix {
         ProtocolId::Matrix
     }
 
-    /// No routes yet.
+    /// The `/_matrix/client`, `/_matrix/federation`, `/_matrix/key` and `/_matrix/media` routes.
+    ///
+    /// Without the `matrix` feature the adapter exists but is never mounted,
+    /// and this is empty.
     fn router(&self, _state: &AppState) -> Router<AppState> {
-        Router::new()
+        #[cfg(feature = "matrix")]
+        {
+            crate::matrix::router()
+        }
+        #[cfg(not(feature = "matrix"))]
+        {
+            Router::new()
+        }
+    }
+
+    /// The Matrix outbound federation and background queues.
+    fn job_queues(&self) -> &'static [&'static str] {
+        MATRIX_JOB_QUEUES
     }
 
     /// `matrix_identifier`.
@@ -197,11 +216,14 @@ mod tests {
         assert!(discovery_resolver_config("").is_none());
     }
 
-    /// The adapter mounts no job kinds, queues or well-known paths.
+    /// The adapter declares the two Matrix queues and no job kinds or well-known paths.
     #[test]
-    fn mounts_nothing_else() {
+    fn declares_its_queues_and_mounts_nothing_else() {
         assert_eq!(Matrix.job_handlers().len(), 0);
-        assert_eq!(Matrix.job_queues().len(), 0);
+        assert_eq!(
+            Matrix.job_queues(),
+            ["matrix_federation_out", "matrix_background"]
+        );
         assert!(Matrix.well_known_routes().is_empty());
         assert_eq!(Matrix.nodeinfo_protocol(), None);
     }
