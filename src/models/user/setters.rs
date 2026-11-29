@@ -7,7 +7,7 @@ use sqlx::{Executor, PgPool, Postgres};
 use uuid::Uuid;
 
 use super::{CountDelta, User};
-use crate::error::AppResult;
+use crate::{error::AppResult, i18n::Locale};
 
 /// Adds `delta` to the denormalised counters of user `id` atomically,
 /// clamping every count at zero, and refreshes `updated_at`.
@@ -45,6 +45,23 @@ where
     .execute(executor)
     .await
     .map(drop)?;
+    Ok(())
+}
+
+/// Stores `locale` as user `id`'s interface locale and refreshes
+/// `updated_at`. An unknown `id` matches no row and changes nothing.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn set_locale(pool: &PgPool, id: Uuid, locale: Locale) -> AppResult<()> {
+    sqlx::query("UPDATE users SET locale = $2, updated_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(locale.code())
+        .execute(pool)
+        .await
+        .map(drop)?;
     Ok(())
 }
 
@@ -225,6 +242,21 @@ mod tests {
         models::user::{insert, local_ap_id, test_support::*},
         util::id::new_id,
     };
+
+    #[tokio::test]
+    async fn set_locale_stores_the_code_and_ignores_unknown_ids() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let user = insert(&pool, &local_new("polyglot")).await.unwrap();
+        set_locale(&pool, user.id, Locale::ZhHans).await.unwrap();
+        assert_eq!(fetch(&pool, user.id).await.locale, "zh-Hans", "stored");
+        set_locale(&pool, new_id(), Locale::De).await.unwrap();
+        assert_eq!(
+            fetch(&pool, user.id).await.locale,
+            "zh-Hans",
+            "another id changes nothing"
+        );
+    }
 
     #[tokio::test]
     async fn update_counts_adds_atomically_and_clamps_at_zero() {

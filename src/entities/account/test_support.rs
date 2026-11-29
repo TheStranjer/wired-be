@@ -224,6 +224,7 @@ pub(super) fn base_user(nickname: &str, ap_id: &str) -> User {
         suspended_at: None,
         disabled_at: None,
         remote_suspended: Flag::new(false),
+        locale: "en".to_owned(),
     }
 }
 

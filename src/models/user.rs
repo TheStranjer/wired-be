@@ -67,7 +67,7 @@ pub use new_user::NewUser;
 pub use profile::{PleromaPrefs, ProfileFields, update_profile};
 pub use record::User;
 pub use setters::{
-    mark_moved, set_also_known_as, set_email_notifications, set_moved_to, set_nickname,
+    mark_moved, set_also_known_as, set_email_notifications, set_locale, set_moved_to, set_nickname,
     set_settings_store, update_counts,
 };
 

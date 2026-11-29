@@ -9,7 +9,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{AccountStatus, Flag};
-use crate::util::password::verify_password;
+use crate::{i18n::Locale, util::password::verify_password};
 
 /// One row of `users`: a local account or a mirror of a remote actor
 /// (decision 7).
@@ -191,6 +191,9 @@ pub struct User {
     /// Whether the account's origin server marks its actor `suspended`
     /// (WBE-873); only the remote actor upsert writes it.
     pub remote_suspended: Flag,
+    /// The stored interface locale code, `en` unless the account said
+    /// otherwise; read it back with [`preferred_locale`](Self::preferred_locale).
+    pub locale: String,
 }
 
 /// [`password_hash`](Self::password_hash) and [`mfa_settings`](Self::mfa_settings)
@@ -262,6 +265,7 @@ impl fmt::Debug for User {
             .field("suspended_at", &self.suspended_at)
             .field("disabled_at", &self.disabled_at)
             .field("remote_suspended", &self.remote_suspended)
+            .field("locale", &self.locale)
             .finish()
     }
 }
@@ -344,6 +348,14 @@ impl User {
             .is_some_and(|hash| verify_password(password, hash))
     }
 
+    /// The interface language this account's email and push text is worded
+    /// in: the stored [`locale`](Self::locale), English for a code no longer
+    /// supported.
+    #[must_use]
+    pub fn preferred_locale(&self) -> Locale {
+        Locale::from_code_or_default(&self.locale)
+    }
+
     /// The URL a profile links to: the stored
     /// [`profile_url`](User::profile_url) when set (what Pleroma's
     /// `Formatter.mention_from_user` prefers as `user.uri`), else the actor
@@ -360,6 +372,29 @@ mod tests {
 
     use super::*;
     use crate::models::user::{NewUser, get_by_nickname, insert, test_support::*};
+
+    #[tokio::test]
+    async fn preferred_locale_reads_the_stored_code_back() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let mut user = insert(&pool, &local_new("polyglot")).await.unwrap();
+        assert_eq!(user.locale, "en", "the column default");
+        assert_eq!(
+            user.preferred_locale(),
+            Locale::En,
+            "a fresh row is English"
+        );
+        for locale in Locale::ALL {
+            user.locale = locale.code().to_owned();
+            assert_eq!(user.preferred_locale(), locale, "{}", locale.code());
+        }
+        user.locale = "tlh".to_owned();
+        assert_eq!(
+            user.preferred_locale(),
+            Locale::En,
+            "an unknown stored code is English"
+        );
+    }
 
     #[tokio::test]
     async fn password_matches_accepts_only_the_stored_password() {
