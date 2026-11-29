@@ -1,1 +1,28 @@
-{}
+{
+  "mail": {
+    "account_approved": {
+      "body": "あなたの {instance} のアカウントはインスタンスのスタッフによって承認されました。\n\nサインインしてすぐに投稿を始めることができます。",
+      "subject": "あなたの {instance} のアカウントは承認されました。"
+    },
+    "account_rejected": {
+      "body": "{instance}でのあなたの登録はインスタンスのスタッフによって審査され、却下されました。\n\nもしこれが誤りだと思われる場合は、インスタンスの管理者に連絡してご説明ください。",
+      "subject": "{instance} でのアカウントは拒否されました"
+    },
+    "password_reset": {
+      "body": "誰かが {instance} のあなたのアカウントのパスワード変更をリクエストしました。\n\nもしあなた自身が行った場合は、次のリンクを開いて手続きを進めてください:\n\n{link}\n\nもし他の誰かが行った場合でも心配はいりません。あなたのデータは安全で、パスワードは変更されていません。",
+      "subject": "パスワードのリセット"
+    },
+    "registration_confirmation": {
+      "body": "{instance} への登録ありがとうございます。\n\nアカウントを有効化するにはメールの確認が必要です。\nアカウントを有効化するには、以下のリンクを開いてください:\n\n{link}",
+      "subject": "{instance} アカウントの確認"
+    },
+    "report_to_admin": {
+      "body": "{instance} に対して報告が提出されました。\n\n報告者: @{reporter}\n報告されたアカウント: @{account}\nコメント: {comment}",
+      "subject": "{instance}のレポート"
+    },
+    "user_invitation": {
+      "body": "{instance} に招待されています。\n\n登録するには次のリンクを開いてください:\n\n{link}",
+      "subject": "{instance}への招待"
+    }
+  }
+}

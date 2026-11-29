@@ -1,1 +1,28 @@
-{}
+{
+  "mail": {
+    "account_approved": {
+      "body": "Ihr Konto bei {instance} wurde vom Personal der Instanz genehmigt.\n\nSie können sich jetzt anmelden und mit dem Posten beginnen.",
+      "subject": "Ihr Konto auf {instance} wurde genehmigt."
+    },
+    "account_rejected": {
+      "body": "Ihre Registrierung bei {instance} wurde von den Betreibern der Instanz überprüft und abgelehnt.\n\nWenn Sie glauben, dass dies ein Fehler ist, kontaktieren Sie die Administratoren der Instanz und erklären Sie den Sachverhalt.",
+      "subject": "Ihr Konto auf {instance} wurde abgelehnt"
+    },
+    "password_reset": {
+      "body": "Jemand hat eine Passwortänderung für Ihr Konto auf {instance} angefordert.\n\nWenn Sie es waren, öffnen Sie den folgenden Link, um fortzufahren:\n\n{link}\n\nWenn es jemand anderes war, müssen Sie sich keine Sorgen machen: Ihre Daten sind sicher und Ihr Passwort wurde nicht geändert.",
+      "subject": "Passwort zurücksetzen"
+    },
+    "registration_confirmation": {
+      "body": "Vielen Dank für Ihre Registrierung auf {instance}.\n\nZur Aktivierung des Kontos ist eine Bestätigung per E-Mail erforderlich.\nBitte öffnen Sie den folgenden Link, um Ihr Konto zu aktivieren:\n\n{link}",
+      "subject": "Bestätigung des Kontos bei {instance}"
+    },
+    "report_to_admin": {
+      "body": "Es wurde ein Bericht über {instance} eingereicht.\n\nGemeldet von: @{reporter}\nGemeldetes Konto: @{account}\nKommentar: {comment}",
+      "subject": "{instance}-Bericht"
+    },
+    "user_invitation": {
+      "body": "Sie sind zu {instance} eingeladen.\n\nÖffnen Sie den folgenden Link, um sich zu registrieren:\n\n{link}",
+      "subject": "Einladung zu {instance}"
+    }
+  }
+}

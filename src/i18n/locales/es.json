@@ -1,1 +1,28 @@
-{}
+{
+  "mail": {
+    "account_approved": {
+      "body": "Tu cuenta en {instance} ha sido aprobada por el personal de la instancia.\n\nPuedes iniciar sesión y empezar a publicar ahora.",
+      "subject": "Tu cuenta en {instance} ha sido aprobada"
+    },
+    "account_rejected": {
+      "body": "Su registro en {instance} ha sido revisado y rechazado por el personal de la instancia.\n\nSi cree que esto es un error, contacte a los administradores de la instancia y explíqueles.",
+      "subject": "Su cuenta en {instance} ha sido rechazada"
+    },
+    "password_reset": {
+      "body": "Alguien ha solicitado un cambio de contraseña para tu cuenta en {instance}.\n\nSi fuiste tú, abre el siguiente enlace para continuar:\n\n{link}\n\nSi fue otra persona, no te preocupes: tus datos están seguros y tu contraseña no ha sido cambiada.",
+      "subject": "Restablecimiento de la contraseña"
+    },
+    "registration_confirmation": {
+      "body": "Gracias por registrarte en {instance}.\n\nSe requiere confirmación por correo electrónico para activar la cuenta.\nPor favor, abre el siguiente enlace para activar tu cuenta:\n\n{link}",
+      "subject": "Confirmación de cuenta de {instance}"
+    },
+    "report_to_admin": {
+      "body": "Se presentó un informe en {instance}.\n\nReportado por: @{reporter}\nCuenta reportada: @{account}\nComentario: {comment}",
+      "subject": "Informe de {instance}"
+    },
+    "user_invitation": {
+      "body": "Estás invitado a {instance}.\n\nAbre el siguiente enlace para registrarte:\n\n{link}",
+      "subject": "Invitación a {instance}"
+    }
+  }
+}

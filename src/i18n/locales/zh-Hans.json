@@ -1,1 +1,28 @@
-{}
+{
+  "mail": {
+    "account_approved": {
+      "body": "您在 {instance} 的账户已被实例工作人员批准。\n\n您现在可以登录并开始发帖。",
+      "subject": "您在 {instance} 的账号已获批准。"
+    },
+    "account_rejected": {
+      "body": "您在 {instance} 的注册已由实例工作人员审核并被拒绝。\n\n如果您认为这是个错误，请联系实例管理员并说明情况。",
+      "subject": "您在 {instance} 的帐户已被拒绝"
+    },
+    "password_reset": {
+      "body": "有人请求更改您在 {instance} 的账户密码。\n\n如果是您本人，请打开以下链接继续：\n\n{link}\n\n如果是其他人发起的请求，请不用担心：您的数据是安全的，密码未被更改。",
+      "subject": "重置密码"
+    },
+    "registration_confirmation": {
+      "body": "感谢您在 {instance} 注册。\n\n需要通过电子邮件确认以激活账户。\n请打开以下链接以激活您的账户：\n\n{link}",
+      "subject": "{instance} 账户确认"
+    },
+    "report_to_admin": {
+      "body": "已对 {instance} 提交报告。\n\n举报人: @{reporter}\n被举报账号: @{account}\n评论: {comment}",
+      "subject": "{instance} 报告"
+    },
+    "user_invitation": {
+      "body": "您被邀请加入 {instance}。\n\n打开以下链接以注册：\n\n{link}",
+      "subject": "邀请加入 {instance}"
+    }
+  }
+}
