@@ -188,7 +188,7 @@ fn pdu_of(event: &MatrixEvent) -> Result<CanonicalJsonObject, AppError> {
 }
 
 /// The version of the room `room_id`.
-async fn room_version_of(
+pub(in crate::matrix::client) async fn room_version_of(
     state: &AppState,
     room_id: &str,
 ) -> Result<SupportedRoomVersion, MatrixError> {
@@ -202,7 +202,7 @@ async fn room_version_of(
 }
 
 /// The client form of the stored member `event`, with its redaction if it has one.
-async fn client_event(
+pub(in crate::matrix::client) async fn client_event(
     state: &AppState,
     caller: &MatrixUser,
     event: &MatrixEvent,
