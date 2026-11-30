@@ -15,9 +15,14 @@
 //! The content type is the one the client sent; when it sent none, or only
 //! `application/octet-stream`, the bytes are sniffed with `infer`.
 //!
-//! What a download is served with is in [`headers`]; remote media is not
-//! cached yet, so another server's id is 404 `M_NOT_FOUND`. An image upload
-//! queues the job that makes its thumbnails, and [`thumbnails`] serves them.
+//! What a download is served with is in [`headers`]. Another server's file is
+//! fetched over federation and cached by [`remote`] when a client asks for it
+//! on an authenticated route; the legacy unauthenticated path serves local
+//! media only (the spec froze it), so another server's id is 404
+//! `M_NOT_FOUND` there. An image upload queues the job that makes its
+//! thumbnails, and [`thumbnails`] serves them. [`multipart`] writes and reads
+//! the `multipart/mixed` bodies of the federation media endpoints
+//! ([`crate::matrix::federation::media`]).
 
 use axum::{
     Json, Router,
@@ -50,8 +55,14 @@ use crate::{
 };
 
 pub mod headers;
+pub mod multipart;
+pub mod remote;
 pub mod thumbnails;
 
+#[cfg(test)]
+mod inbound_tests;
+#[cfg(test)]
+pub mod test_rig;
 #[cfg(test)]
 mod tests;
 
@@ -233,17 +244,45 @@ pub async fn store_upload(
 /// # Errors
 ///
 /// 404 `M_NOT_FOUND` for another server's file or an unknown id.
-async fn local_file(
+pub async fn local_file(
     state: &AppState,
     server_name: &str,
     media_id: &str,
 ) -> Result<MatrixMedia, MatrixError> {
-    if server_name != state.config.matrix.server_name {
+    if !is_local(state, server_name) {
         return Err(MatrixError::not_found(NOT_FOUND_MESSAGE));
     }
     matrix_media::get(&state.db, server_name, media_id)
         .await?
         .ok_or_else(|| MatrixError::not_found(NOT_FOUND_MESSAGE))
+}
+
+/// Whether `server_name` is this server's own name.
+fn is_local(state: &AppState, server_name: &str) -> bool {
+    server_name == state.config.matrix.server_name
+}
+
+/// Serves the file `mxc://{server_name}/{media_id}`, this server's or another's.
+///
+/// Another server's file is fetched and cached on first use, see [`remote`].
+/// `file_name` is the name a client asked for in the path; it wins over the
+/// name the uploader gave.
+///
+/// # Errors
+///
+/// As [`download_local`] for this server's files, as [`remote::download`] for
+/// another's.
+pub async fn download(
+    state: &AppState,
+    server_name: &str,
+    media_id: &str,
+    file_name: Option<&str>,
+) -> Result<Response, MatrixError> {
+    if is_local(state, server_name) {
+        download_local(state, server_name, media_id, file_name).await
+    } else {
+        remote::download(state, server_name, media_id, file_name).await
+    }
 }
 
 /// Serves the local file `mxc://{server_name}/{media_id}`.
@@ -255,7 +294,7 @@ async fn local_file(
 ///
 /// 404 `M_NOT_FOUND` for another server's file, an unknown id, or bytes the
 /// uploader backend no longer holds.
-pub async fn download(
+pub async fn download_local(
     state: &AppState,
     server_name: &str,
     media_id: &str,
@@ -273,7 +312,7 @@ async fn legacy_download(
     State(state): State<AppState>,
     Path((server_name, media_id)): Path<(String, String)>,
 ) -> Result<Response, MatrixError> {
-    download(&state, &server_name, &media_id, None).await
+    download_local(&state, &server_name, &media_id, None).await
 }
 
 /// `GET /_matrix/media/v3/download/{serverName}/{mediaId}/{fileName}`.
@@ -281,5 +320,5 @@ async fn legacy_download_named(
     State(state): State<AppState>,
     Path((server_name, media_id, file_name)): Path<(String, String, String)>,
 ) -> Result<Response, MatrixError> {
-    download(&state, &server_name, &media_id, Some(&file_name)).await
+    download_local(&state, &server_name, &media_id, Some(&file_name)).await
 }

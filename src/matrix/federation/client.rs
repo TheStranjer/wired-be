@@ -38,6 +38,7 @@
 
 pub mod backoff;
 pub mod error;
+pub mod flight;
 
 #[cfg(test)]
 mod tests;
@@ -52,7 +53,10 @@ use serde_json::Value;
 use sqlx::PgPool;
 use tracing::warn;
 
-use self::backoff::{next_interval, random_jitter};
+use self::{
+    backoff::{next_interval, random_jitter},
+    flight::Flights,
+};
 use super::{
     auth::sign_request,
     resolve::{Destination, Resolver},
@@ -60,7 +64,7 @@ use super::{
 use crate::{
     config::MatrixConfig,
     http_client::{HttpClient, HttpResponse, RequestSpec},
-    matrix::signing_key::ServerSigningKey,
+    matrix::{media::remote::FetchOutcome, signing_key::ServerSigningKey},
     models::matrix_destination::{self, Failure},
     rate_limit::{Clock, SystemClock},
 };
@@ -73,6 +77,10 @@ pub const DEFAULT_MAX_BYTES: usize = 10 * 1024 * 1024;
 pub const LARGE_MAX_BYTES: usize = 50 * 1024 * 1024;
 /// The total time an ordinary call may take: 60 seconds.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+/// The `Accept` of a JSON call.
+const JSON_ACCEPT: &str = "application/json";
+/// The `Accept` of a media call: the answer is `multipart/mixed`.
+const MEDIA_ACCEPT: &str = "multipart/mixed, */*;q=0.5";
 
 /// How one call is limited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +135,8 @@ struct Call<'a> {
     body: Option<&'a Value>,
     /// The limits of the call.
     options: &'a CallOptions,
+    /// The `Accept` header to send.
+    accept: &'a str,
 }
 
 /// A point on the clock paired with the wall time it stood at.
@@ -159,6 +169,8 @@ pub struct FederationClient {
     clock: Arc<dyn Clock>,
     /// Turns the clock into Unix time.
     epoch: Epoch,
+    /// The remote-media fetches running now, see [`crate::matrix::media::remote`].
+    media_flights: Flights<FetchOutcome>,
 }
 
 impl FederationClient {
@@ -185,7 +197,14 @@ impl FederationClient {
             scheme: "https",
             epoch: Epoch::at(clock.as_ref()),
             clock,
+            media_flights: Flights::default(),
         }
+    }
+
+    /// The remote-media fetches running now, so concurrent requests share one.
+    #[must_use]
+    pub const fn media_flights(&self) -> &Flights<FetchOutcome> {
+        &self.media_flights
     }
 
     /// A client that reaches nobody, for tests that only need one to exist.
@@ -253,13 +272,47 @@ impl FederationClient {
         path_and_query: &str,
         options: &CallOptions,
     ) -> Result<Value, FederationError> {
-        self.request(&Call {
-            method: Method::GET,
-            destination,
-            path: path_and_query,
-            body: None,
-            options,
-        })
+        self.request(
+            &Call {
+                method: Method::GET,
+                destination,
+                path: path_and_query,
+                body: None,
+                options,
+                accept: JSON_ACCEPT,
+            },
+            read_json,
+        )
+        .await
+    }
+
+    /// `GET`s a media endpoint of `destination` and returns the answer as it came.
+    ///
+    /// The body is not parsed: the media endpoints answer `multipart/mixed`.
+    /// A status outside 2xx is the same [`FederationError`] as for the JSON
+    /// calls, and `options` limit the call, so a caller that takes files sets
+    /// [`CallOptions::with_max_bytes`] to what it accepts.
+    ///
+    /// # Errors
+    ///
+    /// As [`get_json`](Self::get_json), except that no body is parsed.
+    pub async fn get_media(
+        &self,
+        destination: &str,
+        path_and_query: &str,
+        options: &CallOptions,
+    ) -> Result<HttpResponse, FederationError> {
+        self.request(
+            &Call {
+                method: Method::GET,
+                destination,
+                path: path_and_query,
+                body: None,
+                options,
+                accept: MEDIA_ACCEPT,
+            },
+            read_success,
+        )
         .await
     }
 
@@ -290,13 +343,17 @@ impl FederationClient {
         body: &Value,
         options: &CallOptions,
     ) -> Result<Value, FederationError> {
-        self.request(&Call {
-            method: Method::PUT,
-            destination,
-            path,
-            body: Some(body),
-            options,
-        })
+        self.request(
+            &Call {
+                method: Method::PUT,
+                destination,
+                path,
+                body: Some(body),
+                options,
+                accept: JSON_ACCEPT,
+            },
+            read_json,
+        )
         .await
     }
 
@@ -327,13 +384,17 @@ impl FederationClient {
         body: &Value,
         options: &CallOptions,
     ) -> Result<Value, FederationError> {
-        self.request(&Call {
-            method: Method::POST,
-            destination,
-            path,
-            body: Some(body),
-            options,
-        })
+        self.request(
+            &Call {
+                method: Method::POST,
+                destination,
+                path,
+                body: Some(body),
+                options,
+                accept: JSON_ACCEPT,
+            },
+            read_json,
+        )
         .await
     }
 
@@ -391,8 +452,14 @@ impl FederationClient {
     }
 
     /// Sends `call`, logging a failure once and updating the destination's health.
-    async fn request(&self, call: &Call<'_>) -> Result<Value, FederationError> {
-        let outcome = self.attempt(call).await;
+    ///
+    /// `read` turns the answer into what the caller wants.
+    async fn request<T>(
+        &self,
+        call: &Call<'_>,
+        read: fn(HttpResponse) -> Result<T, FederationError>,
+    ) -> Result<T, FederationError> {
+        let outcome = self.attempt(call, read).await;
         let failure = outcome.as_ref().err();
         if let Some(err) = failure {
             warn!(
@@ -412,7 +479,11 @@ impl FederationClient {
     }
 
     /// Resolves, signs and sends `call`, and reads the answer.
-    async fn attempt(&self, call: &Call<'_>) -> Result<Value, FederationError> {
+    async fn attempt<T>(
+        &self,
+        call: &Call<'_>,
+        read: fn(HttpResponse) -> Result<T, FederationError>,
+    ) -> Result<T, FederationError> {
         if !self.enabled {
             return Err(FederationError::Disabled);
         }
@@ -442,7 +513,7 @@ impl FederationClient {
         let mut headers = vec![
             ("host", target.host_header.as_str()),
             ("authorization", authorization.as_str()),
-            ("accept", "application/json"),
+            ("accept", call.accept),
         ];
         if body.is_some() {
             headers.push(("content-type", "application/json"));
@@ -458,7 +529,7 @@ impl FederationClient {
                 timeout: Some(call.options.timeout),
             })
             .await?;
-        read_answer(&response)
+        read(response)
     }
 
     /// Ends the back-off of `destination`.
@@ -526,18 +597,23 @@ fn base_url(scheme: &str, target: &Destination) -> String {
     }
 }
 
-/// The JSON of a success, or the error a failure status carries.
-fn read_answer(response: &HttpResponse) -> Result<Value, FederationError> {
+/// The response of a success, or the error a failure status carries.
+fn read_success(response: HttpResponse) -> Result<HttpResponse, FederationError> {
     if (200..300).contains(&response.status) {
-        response
-            .json::<Value>()
-            .map_err(|err| FederationError::InvalidResponse(err.to_string()))
+        Ok(response)
     } else {
         Err(FederationError::from_response(
             response.status,
             &response.body,
         ))
     }
+}
+
+/// The JSON of a success, or the error a failure status carries.
+fn read_json(response: HttpResponse) -> Result<Value, FederationError> {
+    read_success(response)?
+        .json::<Value>()
+        .map_err(|err| FederationError::InvalidResponse(err.to_string()))
 }
 
 #[cfg(test)]
