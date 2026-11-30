@@ -75,6 +75,8 @@ pub mod matrix_federation_outbox;
 #[cfg(feature = "matrix")]
 pub mod matrix_filter;
 #[cfg(feature = "matrix")]
+pub mod matrix_invite_room_state;
+#[cfg(feature = "matrix")]
 pub mod matrix_media;
 #[cfg(feature = "matrix")]
 pub mod matrix_media_thumbnail;

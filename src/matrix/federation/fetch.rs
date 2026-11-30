@@ -366,8 +366,30 @@ impl<'a> Fetcher<'a> {
     }
 }
 
+/// The PDU in `raw`, which must be the event `expected`, verified like a fetched one.
+///
+/// Its event ID is computed from its reference hash and compared, and its
+/// signatures are checked with keys from `key_ring`; an event whose content
+/// hash is wrong comes back redacted. For the events other servers send us,
+/// such as the leave of `send_leave`.
+///
+/// # Errors
+///
+/// [`PduError`] when the event is malformed, is another event or fails its
+/// signatures.
+pub async fn verify_pdu(
+    key_ring: &KeyRing,
+    version: SupportedRoomVersion,
+    raw: &Value,
+    expected: &str,
+) -> Result<Pdu, PduError> {
+    Verifier::new(key_ring, version)?
+        .verify_one(raw, expected)
+        .await
+}
+
 /// `segment` percent-encoded for use in a URL path or query value.
-fn encode(segment: &str) -> String {
+pub(super) fn encode(segment: &str) -> String {
     form_urlencoded::byte_serialize(segment.as_bytes())
         .collect::<String>()
         .replace('+', "%20")

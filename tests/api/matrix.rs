@@ -26,6 +26,8 @@ mod federation_kit;
 mod federation_profile_query;
 /// Receiving transactions at `PUT /_matrix/federation/v1/send/{txnId}`.
 mod federation_transactions;
+/// Leaving rooms and rejecting invites, through the client and federation endpoints.
+mod leaving;
 
 /// The test configuration with `PROTOCOLS` set to `protocols`.
 ///

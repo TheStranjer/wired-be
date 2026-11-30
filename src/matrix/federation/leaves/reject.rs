@@ -1,0 +1,119 @@
+//! Rejecting a local user's invite to a room this server is not in.
+//!
+//! This server has no state of such a room, so it cannot build a leave event
+//! itself. [`reject_remote_invite`] has the inviting server take the leave
+//! (`make_leave`, then `send_leave`, see [`remote`](super::remote)). When that
+//! server cannot be reached, or refuses, the invite is still rejected here
+//! alone, with a leave event signed by this server, which the spec allows; the
+//! failure is logged. Either way the user's membership becomes `leave` and
+//! the stored invite is dropped.
+
+#[cfg(test)]
+mod tests;
+
+use serde_json::Value;
+use tracing::warn;
+
+use super::remote::{leave_through, local_rejection};
+use crate::{
+    error::{AppError, AppResult},
+    matrix::{events::builder::Pdu, state_handle::MatrixState, sync::notifier::Wakeup},
+    models::{
+        matrix_event::{self, NewMatrixEvent},
+        matrix_invite_room_state::{self, RemoteInvite},
+        matrix_room_state::{StateChange, apply_current_state_delta},
+    },
+    state::AppState,
+};
+
+/// The `m.room.member` event type.
+const MEMBER: &str = "m.room.member";
+
+/// The leave of the invited user through the server that invited them.
+///
+/// The error is what went wrong, for the log.
+async fn through_inviter(matrix: &MatrixState, invite: &RemoteInvite) -> Result<Pdu, String> {
+    let destination = invite
+        .inviting_server()
+        .ok_or_else(|| "the sender of the invite has no server name".to_owned())?;
+    leave_through(matrix, destination, &invite.room_id, &invite.user_id)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Rejects `invite`, a local user's invite to a room this server is not in.
+///
+/// The inviting server is asked to take the leave; if that fails, the invite
+/// is rejected here alone and the failure is logged. The user's waiting
+/// `/sync` is woken once the membership has changed.
+///
+/// # Errors
+///
+/// [`AppError::Internal`] when Matrix is not enabled or the leave event
+/// cannot be built; any database failure arrives as [`AppError::Database`].
+pub async fn reject_remote_invite(state: &AppState, invite: &RemoteInvite) -> AppResult<()> {
+    let matrix = state
+        .matrix
+        .as_deref()
+        .ok_or_else(|| AppError::Internal("Matrix is not enabled".to_owned()))?;
+    let pdu = match through_inviter(matrix, invite).await {
+        Ok(pdu) => pdu,
+        Err(failure) => {
+            warn!(
+                room_id = %invite.room_id,
+                user_id = %invite.user_id,
+                error = %failure,
+                "the inviting server could not take the leave; rejecting the invite locally"
+            );
+            local_rejection(&matrix.signing_key, invite, matrix.federation.now_ms())
+                .map_err(|error| AppError::Internal(format!("no local leave event: {error}")))?
+        }
+    };
+    record_rejection(state, invite, &pdu).await?;
+    matrix.notifier.notify(Wakeup {
+        users: vec![invite.user_id.clone()],
+        rooms: Vec::new(),
+    });
+    Ok(())
+}
+
+/// Stores the leave `pdu` of the invited user, makes it their membership and drops the invite.
+///
+/// The event is held as an outlier: this server has no state of the room to
+/// place it in. The three writes commit together.
+async fn record_rejection(state: &AppState, invite: &RemoteInvite, pdu: &Pdu) -> AppResult<()> {
+    let event_json = serde_json::to_value(&pdu.json)
+        .map_err(|err| AppError::Internal(format!("the leave event is not JSON: {err}")))?;
+    let mut tx = state.db.begin().await?;
+    let new = NewMatrixEvent {
+        event_id: &pdu.event_id,
+        room_id: &invite.room_id,
+        kind: MEMBER,
+        state_key: Some(&invite.user_id),
+        sender: &invite.user_id,
+        origin_server_ts: event_json
+            .get("origin_server_ts")
+            .and_then(Value::as_i64)
+            .unwrap_or_default(),
+        depth: pdu.depth,
+        topological_ordering: pdu.depth,
+        json: &event_json,
+        outlier: true,
+        rejected_reason: None,
+        soft_failed: false,
+        prev_events: &pdu.prev_events,
+        auth_events: &pdu.auth_events,
+    };
+    let _stored = matrix_event::insert(&mut tx, &new).await?;
+    let slot = StateChange {
+        kind: MEMBER,
+        state_key: &invite.user_id,
+        event_id: Some(&pdu.event_id),
+    };
+    apply_current_state_delta(&mut tx, &invite.room_id, &[slot]).await?;
+    matrix_invite_room_state::delete(&mut *tx, &invite.room_id, &invite.user_id)
+        .await
+        .map(drop)?;
+    tx.commit().await?;
+    Ok(())
+}
