@@ -18,6 +18,8 @@ mod auth;
 mod federation_events;
 /// The fake remote server and federating app of the federation test kit.
 mod federation_kit;
+/// A remote server asks for a local user's profile.
+mod federation_profile_query;
 
 /// The test configuration with `PROTOCOLS` set to `protocols`.
 ///
