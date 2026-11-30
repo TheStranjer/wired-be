@@ -66,6 +66,12 @@ impl MatrixError {
         Self::new(StatusCode::FORBIDDEN, "M_FORBIDDEN", error)
     }
 
+    /// 401 `M_UNAUTHORIZED`: the request's authentication is missing or does not verify.
+    #[must_use]
+    pub fn unauthorized(error: &str) -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, "M_UNAUTHORIZED", error)
+    }
+
     /// 401 `M_UNKNOWN_TOKEN`: the access token is unknown or expired.
     ///
     /// `soft_logout` tells the client whether it may keep its local data and
