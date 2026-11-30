@@ -63,6 +63,8 @@ pub mod matrix_backup_key;
 pub mod matrix_backup_version;
 #[cfg(feature = "matrix")]
 pub mod matrix_destination;
+#[cfg(feature = "matrix")]
+pub mod matrix_destination_room;
 pub mod matrix_device;
 #[cfg(feature = "matrix")]
 pub mod matrix_event;

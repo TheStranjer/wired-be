@@ -25,9 +25,15 @@
 //! A transaction whose answer is lost is sent again under a new ID: PDUs are
 //! idempotent, and EDUs are ephemeral.
 //!
+//! A destination that has been failing for over an hour, or holds over 500
+//! queued PDUs, is switched to catch-up mode ([`Sender::catch_up_if_behind`]): its PDU rows
+//! are dropped, and once it answers again it is sent only the latest events
+//! of each shared room, leaving it to fetch the gaps.
+//!
 //! Reference: Synapse `federation/sender/per_destination_queue.py` and
 //! `transaction_manager.py`.
 
+mod catch_up;
 mod transaction;
 
 #[cfg(test)]
@@ -49,7 +55,7 @@ use crate::{
     jobs::{AttemptInfo, HandlerFuture, JobError, QUEUE_MATRIX_FEDERATION_OUT, parse_args, retry},
     models::{
         job::{NewJob, enqueue},
-        matrix_federation_outbox as outbox,
+        matrix_destination, matrix_destination_room, matrix_federation_outbox as outbox,
     },
     state::AppState,
 };
@@ -63,6 +69,10 @@ pub const MAX_PDUS: i64 = 50;
 pub const MAX_EDUS: i64 = 100;
 /// How old a queued EDU may grow before it is dropped unsent: one hour.
 pub const EDU_MAX_AGE_MS: i64 = 60 * 60 * 1000;
+/// How long a destination may have been failing before it is switched to catch-up mode: one hour.
+pub const CATCH_UP_AFTER_MS: i64 = 60 * 60 * 1000;
+/// How many queued PDUs a destination may hold before it is switched to catch-up mode.
+pub const CATCH_UP_QUEUE_LIMIT: i64 = 500;
 
 /// The attempts of a send job.
 ///
@@ -198,7 +208,18 @@ impl<'a> Sender<'a> {
         if targets.is_empty() {
             return Ok(());
         }
-        outbox::insert_pdu(self.pool, &targets, event_id).await?;
+        let catching_up = matrix_destination::catching_up_among(self.pool, &targets).await?;
+        let (skipped, queued): (Vec<String>, Vec<String>) = targets
+            .iter()
+            .cloned()
+            .partition(|destination| catching_up.contains(destination));
+        if !queued.is_empty() {
+            outbox::insert_pdu(self.pool, &queued, event_id).await?;
+        }
+        matrix_destination_room::track_event_room(self.pool, &skipped, event_id).await?;
+        for destination in &queued {
+            let _switched = self.catch_up_if_behind(destination).await?;
+        }
         for destination in &targets {
             self.schedule(destination).await?;
         }
@@ -255,6 +276,11 @@ impl<'a> Sender<'a> {
         let _permit = self.permits.acquire().await.map_err(|_closed| {
             AppError::Internal("the federation permits are closed".to_owned())
         })?;
+        if self.catch_up_if_behind(destination).await?
+            && let Some(outcome) = self.catch_up(destination).await?
+        {
+            return Ok(outcome);
+        }
         loop {
             if let Some(outcome) = self.send_batch(destination).await? {
                 return Ok(outcome);
@@ -291,6 +317,8 @@ impl<'a> Sender<'a> {
         match self.client.put_json(destination, &path, &txn.body).await {
             Ok(answer) => {
                 transaction::log_pdu_errors(destination, &answer);
+                matrix_destination_room::record_sent(self.pool, destination, &txn.event_ids)
+                    .await?;
                 let _sent = outbox::delete(self.pool, &ids).await?;
                 Ok(None)
             }
@@ -311,6 +339,7 @@ impl<'a> Sender<'a> {
             return Ok(Outcome::Refused(error));
         }
         let retry_in = self.client.backoff_remaining(destination).await;
+        let _catching_up = self.catch_up_if_behind(destination).await?;
         Ok(Outcome::Failed { retry_in, error })
     }
 }

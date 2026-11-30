@@ -47,6 +47,23 @@ const DELETE_DESTINATION_SQL: &str = "DELETE FROM matrix_federation_outbox WHERE
 /// [`count`]: how many rows wait for a destination.
 const COUNT_SQL: &str = "SELECT count(*) FROM matrix_federation_outbox WHERE destination = $1";
 
+/// [`count_pdus`]: how many PDU rows wait for a destination.
+const COUNT_PDUS_SQL: &str =
+    "SELECT count(*) FROM matrix_federation_outbox WHERE destination = $1 AND kind = 'pdu'";
+
+/// [`drop_pdus`]: deletes the PDU rows, first listing their rooms (at 0) for the destination.
+const DROP_PDUS_SQL: &str = "WITH dropped AS (
+     DELETE FROM matrix_federation_outbox
+      WHERE destination = $1 AND kind = 'pdu'
+     RETURNING payload #>> '{}' AS event_id
+ ), rooms AS (
+     INSERT INTO matrix_destination_rooms (destination, room_id, last_successful_stream_ordering)
+     SELECT DISTINCT $1::text, e.room_id, 0
+       FROM matrix_events e WHERE e.event_id IN (SELECT event_id FROM dropped)
+     ON CONFLICT (destination, room_id) DO NOTHING
+ )
+ SELECT count(*) FROM dropped";
+
 /// One queued PDU or EDU.
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub struct OutboxRow {
@@ -166,6 +183,35 @@ pub async fn count(pool: &PgPool, destination: &str) -> AppResult<i64> {
         .fetch_one(pool)
         .await?;
     Ok(waiting)
+}
+
+/// How many PDU rows wait for `destination`.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn count_pdus(pool: &PgPool, destination: &str) -> AppResult<i64> {
+    let waiting = sqlx::query_scalar::<_, i64>(COUNT_PDUS_SQL)
+        .bind(destination)
+        .fetch_one(pool)
+        .await?;
+    Ok(waiting)
+}
+
+/// Removes the PDU rows of `destination` and says how many there were.
+///
+/// The rooms of the dropped events are listed in `matrix_destination_rooms`
+/// (at 0 where they had no entry), so a catch-up finds them. EDU rows stay.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn drop_pdus(pool: &PgPool, destination: &str) -> AppResult<i64> {
+    let dropped = sqlx::query_scalar::<_, i64>(DROP_PDUS_SQL)
+        .bind(destination)
+        .fetch_one(pool)
+        .await?;
+    Ok(dropped)
 }
 
 #[cfg(test)]
