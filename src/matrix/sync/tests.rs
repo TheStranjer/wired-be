@@ -8,4 +8,5 @@ mod ignored;
 mod incremental;
 mod initial;
 mod long_poll;
+mod membership;
 mod support;

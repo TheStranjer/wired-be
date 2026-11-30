@@ -19,11 +19,11 @@ const MAX_BATCHES: usize = 8;
 
 /// A room's timeline in a sync response.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Timeline {
+pub(in crate::matrix::sync) struct Timeline {
     /// The events, oldest first: visible to the user and passing the timeline filter.
-    pub(super) events: Vec<MatrixEvent>,
+    pub(in crate::matrix::sync) events: Vec<MatrixEvent>,
     /// Whether there are more such events before the first one, in the range.
-    pub(super) limited: bool,
+    pub(in crate::matrix::sync) limited: bool,
 }
 
 /// The fields of `row` that an event filter reads, as a client-format event.
@@ -46,7 +46,7 @@ fn probe(row: &MatrixEvent) -> Value {
 /// newest first in batches, since history visibility and the filter can hide
 /// any event, and stops when it has one more than the limit (so `limited` is
 /// known), the range is used up or [`MAX_BATCHES`] batches were read.
-pub(super) async fn gather(
+pub(in crate::matrix::sync) async fn gather(
     ctx: &SyncContext<'_>,
     range: &StreamRange<'_>,
 ) -> Result<Timeline, MatrixError> {

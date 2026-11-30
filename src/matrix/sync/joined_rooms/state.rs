@@ -28,19 +28,19 @@ use crate::{
 
 /// What [`state_events`] needs to know about the room.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct StateRequest<'a> {
+pub(in crate::matrix::sync) struct StateRequest<'a> {
     /// The room.
-    pub(super) room_id: &'a str,
+    pub(in crate::matrix::sync) room_id: &'a str,
     /// The room's state at the client's position; `None` to send the whole state.
-    pub(super) since_state: Option<&'a StateMap>,
+    pub(in crate::matrix::sync) since_state: Option<&'a StateMap>,
     /// The room's timeline in this response.
-    pub(super) timeline: &'a Timeline,
+    pub(in crate::matrix::sync) timeline: &'a Timeline,
     /// The last stream position of the response.
-    pub(super) up_to: i64,
+    pub(in crate::matrix::sync) up_to: i64,
 }
 
 /// The room state before or after the event `event_id`; empty when none is recorded.
-async fn state_around(
+pub(in crate::matrix::sync) async fn state_around(
     ctx: &SyncContext<'_>,
     event_id: &str,
     at: StateAt,
@@ -51,7 +51,7 @@ async fn state_around(
 }
 
 /// The state of `room_id` as of the stream position `position`.
-pub(super) async fn state_at(
+pub(in crate::matrix::sync) async fn state_at(
     ctx: &SyncContext<'_>,
     room_id: &str,
     position: i64,
@@ -111,7 +111,7 @@ fn lazy_entries(
 }
 
 /// The state events to send with the room's timeline, oldest first.
-pub(super) async fn state_events(
+pub(in crate::matrix::sync) async fn state_events(
     ctx: &SyncContext<'_>,
     request: &StateRequest<'_>,
 ) -> Result<Vec<MatrixEvent>, MatrixError> {

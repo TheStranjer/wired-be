@@ -25,8 +25,8 @@
 //! commits after a later position was handed out and read can be missed.
 
 mod extras;
-mod state;
-mod timeline;
+pub(super) mod state;
+pub(super) mod timeline;
 
 use std::collections::BTreeSet;
 
@@ -69,7 +69,7 @@ struct RoomPlan {
 }
 
 /// A stream position as the signed number the database stores.
-fn position(stream: u64) -> i64 {
+pub(super) fn position(stream: u64) -> i64 {
     i64::try_from(stream).unwrap_or(i64::MAX)
 }
 
@@ -112,7 +112,10 @@ async fn plan_rooms(
 }
 
 /// Whether the user was joined to the room at the state `since`.
-async fn was_joined(ctx: &SyncContext<'_>, since: &StateMap) -> Result<bool, MatrixError> {
+pub(super) async fn was_joined(
+    ctx: &SyncContext<'_>,
+    since: &StateMap,
+) -> Result<bool, MatrixError> {
     let slot = (StateEventType::RoomMember, ctx.user_id.to_owned());
     let Some(member) = since.get(&slot) else {
         return Ok(false);
@@ -128,7 +131,11 @@ async fn was_joined(ctx: &SyncContext<'_>, since: &StateMap) -> Result<bool, Mat
 }
 
 /// `events` in the sync form: filtered by `keep`, without `room_id`, trimmed to `event_fields`.
-fn finish<F: Fn(&Value) -> bool>(ctx: &SyncContext<'_>, events: Vec<Value>, keep: F) -> Vec<Value> {
+pub(super) fn finish<F: Fn(&Value) -> bool>(
+    ctx: &SyncContext<'_>,
+    events: Vec<Value>,
+    keep: F,
+) -> Vec<Value> {
     events
         .into_iter()
         .filter(keep)
@@ -142,7 +149,10 @@ fn finish<F: Fn(&Value) -> bool>(ctx: &SyncContext<'_>, events: Vec<Value>, keep
 }
 
 /// The sync form of the stored `rows`, with the requesting device's transaction ids.
-async fn render(ctx: &SyncContext<'_>, rows: &[MatrixEvent]) -> Result<Vec<Value>, MatrixError> {
+pub(super) async fn render(
+    ctx: &SyncContext<'_>,
+    rows: &[MatrixEvent],
+) -> Result<Vec<Value>, MatrixError> {
     let mut conn = ctx.state.db.acquire().await.map_err(AppError::from)?;
     let requester = Requester {
         user_id: ctx.user_id,
@@ -152,7 +162,7 @@ async fn render(ctx: &SyncContext<'_>, rows: &[MatrixEvent]) -> Result<Vec<Value
 }
 
 /// The `timeline` object of a room.
-fn timeline_json(timeline: &Timeline, events: Vec<Value>) -> Value {
+pub(super) fn timeline_json(timeline: &Timeline, events: Vec<Value>) -> Value {
     let mut object = Map::new();
     drop(object.insert("events".to_owned(), Value::Array(events)));
     drop(object.insert("limited".to_owned(), json!(timeline.limited)));
