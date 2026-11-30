@@ -29,6 +29,7 @@ use crate::{
     },
 };
 
+mod logs;
 mod redactions;
 mod relations;
 

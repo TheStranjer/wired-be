@@ -35,6 +35,7 @@ pub mod state;
 pub mod state_handle;
 pub mod synapse_admin;
 pub mod sync;
+pub mod telemetry;
 pub mod uia;
 pub mod well_known;
 

@@ -247,6 +247,7 @@ src/
     room_version.rs       # room versions 10-12, event and room IDs
     signing.rs            # canonical JSON, hashing, redaction, signing (ruma)
     state/                # state groups, auth, resolution
+    telemetry.rs          # structured log lines of the event pipeline (target wired::matrix)
     e2ee/                 # device keys, one-time keys, cross-signing, backup
     push/                 # push rules, pushers, push evaluation
     sync/                 # /sync assembly and tokens
@@ -461,6 +462,50 @@ formatted strings. The fields are `room_id`, `event_id`, `origin`,
 `destination`, `outcome` and `reason`; use the ones that apply. An event that
 is rejected, soft-failed or dropped logs `outcome` and `reason`. Access
 tokens, signing keys and the content of encrypted events are never logged.
+The names and the lines that use them are in "Logs" below.
+
+### Logs
+
+Every outcome of the event pipeline (`compute_context`, `check_event`,
+`resolve_state`, `persist_event`) is one `tracing` line with the target
+`wired::matrix`. The lines are emitted by the helpers in
+`src/matrix/telemetry.rs`, never by ad-hoc `tracing` calls, so the field names
+below stay fixed and a log reader can group and count them. The line's kind is
+its message (`event_persisted`, `state_resolved`, ...). Event content, access
+tokens and keys are never logged: the helpers take no parameter to carry them.
+`check_event` and `compute_context` do not log themselves; `persist_event`
+logs their verdicts.
+
+| Message | Level | Fields |
+|---|---|---|
+| `event_persisted` | info for `accepted`, warn for `rejected` and `soft_failed`, debug for `duplicate` | `room_id`, `event_id`, `event_type`, `sender`, `origin`, `outcome`, `reason`, `elapsed_ms` |
+| `state_resolved` | info | `room_id`, `inputs`, `conflicted`, `elapsed_ms` |
+| `state_resolution_failed` | warn | `room_id`, `inputs`, `conflicted`, `elapsed_ms`, `error` |
+| `missing_prev_state` | info | `room_id`, `event_id`, `missing` |
+| `wakeup_failed` | warn | `room_id`, `event_id`, `error` |
+
+The fields:
+
+- `room_id`, `event_id`, `event_type`, `sender`: the room, event, event type
+  and sending user ID, as in the PDU.
+- `origin`: the server the event came from. Until federation passes the
+  delivering server, it is the server part of `sender`.
+- `outcome`: `accepted`, `rejected`, `soft_failed` or `duplicate`. A
+  `duplicate` is an event that was already stored; nothing changed.
+- `reason`: why an event is `rejected` or `soft_failed`; an empty string
+  otherwise.
+- `elapsed_ms`: whole milliseconds the step took. For `event_persisted` it
+  runs from the start of `persist_event`, including the duplicate check.
+- `inputs`: the number of states a resolution merged; `conflicted`: the
+  number of state keys they disagreed on.
+- `missing`: the comma-separated IDs of the prev events that are unknown,
+  outliers or without stored state.
+- `error`: the text of the failure.
+
+New code reuses these names and adds a helper to `telemetry.rs` instead of
+logging inline. Federation will add `destination`, `txn_id` and similar the
+same way: one name per meaning, `snake_case`, the same name in every line that
+carries it.
 
 ### References
 
