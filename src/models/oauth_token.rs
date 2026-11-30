@@ -51,7 +51,7 @@ pub use authorizations::{
 };
 pub use deletes::{
     delete_all_for_user, delete_all_for_user_except, delete_for_user, delete_matrix_for_user,
-    delete_token,
+    delete_matrix_for_user_except, delete_token,
 };
 pub use listing::{TokenWithAppName, list_valid_with_app_names};
 pub use tokens::{consume_refresh_token, create_token, get_by_id};

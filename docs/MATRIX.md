@@ -80,6 +80,21 @@ done its work, and creating a session sweeps the expired ones. The stages are
 `m.login.dummy`, `m.login.password` (the signed-in user's password, for later
 endpoints) and `m.login.registration_token`. The clock is the context's `now`.
 
+### Account endpoints
+
+`src/matrix/client/account.rs` serves `GET /v3/account/whoami`,
+`GET /v3/capabilities` and `GET /v3/account/3pid` (always `[]`; every write to
+3pids is 403 `M_FORBIDDEN`). `m.change_password` is off for an account with no
+password. `POST /v3/account/password` and `POST /v3/account/deactivate` ask for
+`m.login.password` and are refused (403) for an account with no password. A
+password change stores the hash and hands the plaintext to every protocol in one
+transaction, then fires `PasswordChanged`; `logout_devices` (default true)
+deletes every other Matrix token and device in that transaction. Deactivation
+is `WiredBE`'s own account deletion (`start_deletion`), refused while
+`ALLOW_ACCOUNT_DELETION` is off; it also stamps
+`matrix_accounts.deactivated_at`, sets `erased` when asked, deletes the
+devices and answers `id_server_unbind_result: "no-support"`.
+
 ### Libraries and room versions
 
 `ruma` supplies IDs, event types, canonical JSON, signatures and state

@@ -1,5 +1,5 @@
 //! Deleting tokens: one by id, one a user owns, and the revocation of every token of a user with or without sparing the
-//! credential that asked.
+//! credential that asked, and of only their Matrix tokens.
 
 use sqlx::{Executor, PgPool, Postgres};
 use uuid::Uuid;
@@ -129,6 +129,44 @@ where
 {
     let deleted = sqlx::query(DELETE_MATRIX_FOR_USER_SQL)
         .bind(user_id)
+        .execute(executor)
+        .await?;
+    Ok(deleted.rows_affected())
+}
+
+/// The `DELETE` behind [`delete_matrix_for_user_except`].
+///
+/// It takes the user's Matrix-scoped tokens and the tokens their Matrix devices hold, but not
+/// the row `$2`.
+const DELETE_MATRIX_FOR_USER_EXCEPT_SQL: &str = r"DELETE FROM oauth_tokens
+  WHERE user_id = $1
+    AND id <> $2
+    AND (scopes ~ '(^| )urn:matrix:(org\.matrix\.msc2967\.)?client:api:\*( |$)'
+         OR id IN (SELECT oauth_token_id FROM matrix_devices
+                    WHERE user_id = $1 AND oauth_token_id IS NOT NULL))";
+
+/// Deletes every Matrix token of user `user_id` except the row `keep_id`, reporting how many went.
+///
+/// A Matrix token is one with the Matrix API scope or one a Matrix device holds.
+/// This is the revocation of `POST /_matrix/client/v3/account/password` with
+/// `logout_devices`: the user's other tokens are left alone, and so is the
+/// credential that asked.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn delete_matrix_for_user_except<'e, E>(
+    executor: E,
+    user_id: Uuid,
+    keep_id: Uuid,
+) -> AppResult<u64>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let deleted = sqlx::query(DELETE_MATRIX_FOR_USER_EXCEPT_SQL)
+        .bind(user_id)
+        .bind(keep_id)
         .execute(executor)
         .await?;
     Ok(deleted.rows_affected())
