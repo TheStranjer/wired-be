@@ -63,12 +63,19 @@ ON CONFLICT (room_id, user_id) DO UPDATE SET
        stream_ordering = EXCLUDED.stream_ordering,
        sender = EXCLUDED.sender,
        display_name = EXCLUDED.display_name,
-       avatar_url = EXCLUDED.avatar_url";
+       avatar_url = EXCLUDED.avatar_url,
+       forgotten = matrix_memberships.forgotten
+                   AND matrix_memberships.event_id = EXCLUDED.event_id";
 
-/// [`rooms_for_user`]: the rooms where the user has this membership.
+/// [`rooms_for_user`]: the rooms where the user has this membership, leaving
+/// out the ones the user forgot.
 const ROOMS_FOR_USER_SQL: &str = "SELECT room_id FROM matrix_memberships
-     WHERE user_id = $1 AND membership = $2
+     WHERE user_id = $1 AND membership = $2 AND NOT forgotten
   ORDER BY room_id";
+
+/// [`forget_room`]: marks a left room as forgotten.
+const FORGET_ROOM_SQL: &str = "UPDATE matrix_memberships SET forgotten = TRUE
+     WHERE room_id = $1 AND user_id = $2 AND membership IN ('leave', 'ban')";
 
 /// [`members`]: the room's members with this membership.
 const MEMBERS_SQL: &str = "SELECT * FROM matrix_memberships
@@ -144,6 +151,8 @@ pub struct MatrixMembership {
     pub display_name: Option<String>,
     /// The `avatar_url` in the event's content, if any.
     pub avatar_url: Option<String>,
+    /// Whether the user forgot the room after leaving it.
+    pub forgotten: bool,
 }
 
 /// One slot of a room's current state in a delta.
@@ -264,6 +273,30 @@ pub async fn rooms_for_user<'e, E: PgExecutor<'e>>(
         .fetch_all(executor)
         .await?;
     Ok(rooms)
+}
+
+/// Marks the room as forgotten by `user_id`, who must have left or been banned.
+///
+/// Returns whether a row changed; `false` for a user who is joined, invited,
+/// knocking or has no row. Forgetting twice changes nothing the second time
+/// but still returns `true`. A new member event for the user clears the flag.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn forget_room<'e, E: PgExecutor<'e>>(
+    executor: E,
+    room_id: &str,
+    user_id: &str,
+) -> AppResult<bool> {
+    let changed = sqlx::query(FORGET_ROOM_SQL)
+        .bind(room_id)
+        .bind(user_id)
+        .execute(executor)
+        .await?
+        .rows_affected();
+    Ok(changed > 0)
 }
 
 /// The room's members with `membership`, sorted by user ID.

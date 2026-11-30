@@ -1,13 +1,19 @@
 //! Client API room membership endpoints.
 //!
-//! Holds `POST /v3/rooms/{roomId}/leave` (see the `leave` submodule), which
-//! also rejects invites to rooms this server is not in, and the moderation
-//! half: `POST /v3/rooms/{roomId}/invite`, `kick`,
+//! Holds joining (`POST /v3/rooms/{roomId}/join` and `/v3/join/{roomIdOrAlias}`,
+//! see the `join` submodule), `POST /v3/rooms/{roomId}/leave` (see the `leave`
+//! submodule, which also rejects invites to rooms this server is not in),
+//! `POST /v3/rooms/{roomId}/forget`, `GET /v3/joined_rooms`, and the
+//! moderation half: `POST /v3/rooms/{roomId}/invite`, `kick`,
 //! `ban` and `unban`, each with a body `{user_id, reason?}` and the answer
-//! `{}`. Each is an `m.room.member` event about the target, sent by the
-//! caller, and authorised by the room's power levels: the auth rules run
-//! inside [`persist_event`], and a refusal answers 403 `M_FORBIDDEN` with the
-//! rule's reason.
+//! `{}`.
+//!
+//! A membership change is an `m.room.member` state event whose state key is
+//! the user, built with `build_event` and stored with `persist_event`, so the
+//! auth rules (join rules, bans, invites, power levels) decide it; a refusal
+//! answers 403 `M_FORBIDDEN` with the rule's reason. Forgetting a room sets
+//! `forgotten` on the user's membership row, which hides the room from the
+//! user's room lists until a new member event for the user arrives.
 //!
 //! - `invite` sends `membership: invite`. For a local target the event
 //!   content carries the target's `displayname` and `avatar_url`. A target who
@@ -19,14 +25,18 @@
 //! - `unban` sends `membership: leave` for a banned target; any other target
 //!   is refused with 403.
 //!
-//! Invites count against the join bucket, [`MATRIX_JOIN`].
+//! Joins and invites count against the join bucket, [`MATRIX_JOIN`].
 //!
 //! `WiredBE`'s own account blocks (a user blocking the inviter) do not apply
-//! to these endpoints: a Matrix invite is never dropped because the target
+//! to the invite endpoint: a Matrix invite is never dropped because the target
 //! blocked the sender in the fediverse-facing part of `WiredBE`.
 //!
-//! Not here yet: `/join`, `forget` and `knock`.
+//! Spec: client-server API, "Joining rooms", "Leaving rooms", "Inviting to a
+//! room", "Kicking", "Banning" and "Listing joined rooms".
+//!
+//! Not here yet: `knock`.
 
+mod join;
 mod leave;
 #[cfg(test)]
 mod tests;
@@ -34,7 +44,7 @@ mod tests;
 use axum::{
     Json, Router,
     extract::{Path, State},
-    routing::post,
+    routing::{get, post},
 };
 use ruma::OwnedUserId;
 use serde::Deserialize;
@@ -61,6 +71,10 @@ use crate::{
 
 /// The `m.room.member` event type.
 const MEMBER: &str = "m.room.member";
+/// The message of the 404 for a room the user has no membership record of.
+const NOT_A_KNOWN_ROOM_MESSAGE: &str = "Not a known room";
+/// The message of the 403 for forgetting a room the user has not left.
+const NOT_LEFT_MESSAGE: &str = "You must leave the room before forgetting it";
 
 /// The body of an invite, kick, ban or unban.
 #[derive(Debug, Deserialize)]
@@ -74,19 +88,28 @@ struct TargetBody {
 
 /// The membership area's routes.
 ///
-/// `state` is handed to the rate limiter of the invite route.
+/// `state` is handed to the rate limiter of the join and invite routes.
 pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
+        .route(
+            "/v3/rooms/{room_id}/join",
+            post(join::join_by_room_id).layer(matrix_rate_limit(state, MATRIX_JOIN)),
+        )
+        .route(
+            "/v3/join/{room_id_or_alias}",
+            post(join::join_by_id_or_alias).layer(matrix_rate_limit(state, MATRIX_JOIN)),
+        )
         .route(
             "/v3/rooms/{room_id}/invite",
             post(invite_handler).layer(matrix_rate_limit(state, MATRIX_JOIN)),
         )
         .route("/v3/rooms/{room_id}/leave", post(leave::leave))
+        .route("/v3/rooms/{room_id}/forget", post(forget))
+        .route("/v3/joined_rooms", get(joined_rooms))
         .route("/v3/rooms/{room_id}/kick", post(kick_handler))
         .route("/v3/rooms/{room_id}/ban", post(ban_handler))
         .route("/v3/rooms/{room_id}/unban", post(unban_handler))
 }
-
 /// Who does what to whom, and why.
 #[derive(Clone, Copy, Debug)]
 struct Change<'a> {
@@ -219,6 +242,67 @@ async fn send(
     Ok(pdu)
 }
 
+/// Sends an `m.room.member` event for `user_id`, sent by `user_id`, and stores it.
+///
+/// # Errors
+///
+/// 403 `M_FORBIDDEN` with the reason when the auth rules reject or soft-fail
+/// the event; 404 `M_NOT_FOUND` for a room without a create event; 500
+/// `M_UNKNOWN` for a server fault.
+async fn send_membership(
+    state: &AppState,
+    room_id: &str,
+    user_id: &str,
+    content: &Value,
+) -> Result<(), MatrixError> {
+    let pdu = build_event(
+        state,
+        &SystemEventClock,
+        &BuildRequest {
+            room_id,
+            sender: user_id,
+            event_type: MEMBER,
+            state_key: Some(user_id),
+            content,
+            redacts: None,
+        },
+    )
+    .await?;
+    let outcome = persist_event(state, pdu.version, &pdu, PersistOptions::default()).await?;
+    accepted(&outcome)
+}
+
+/// `POST /v3/rooms/{roomId}/forget`: hides a room the caller has left.
+///
+/// 404 `M_NOT_FOUND` when the caller has no membership record of the room;
+/// 403 `M_FORBIDDEN` when the caller has not left it (joined, invited or knocking).
+async fn forget(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    Path(room_id): Path<String>,
+) -> Result<Json<Value>, MatrixError> {
+    let user_id = caller.user_id.as_str();
+    if matrix_room_state::membership_of(&state.db, &room_id, user_id)
+        .await?
+        .is_none()
+    {
+        return Err(MatrixError::not_found(NOT_A_KNOWN_ROOM_MESSAGE));
+    }
+    if !matrix_room_state::forget_room(&state.db, &room_id, user_id).await? {
+        return Err(MatrixError::forbidden(NOT_LEFT_MESSAGE));
+    }
+    Ok(Json(json!({})))
+}
+
+/// `GET /v3/joined_rooms`: the IDs of the rooms the caller is joined to.
+async fn joined_rooms(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+) -> Result<Json<Value>, MatrixError> {
+    let rooms =
+        matrix_room_state::rooms_for_user(&state.db, caller.user_id.as_str(), "join").await?;
+    Ok(Json(json!({ "joined_rooms": rooms })))
+}
 /// The profile fields an invite of the local user `target` carries.
 async fn profile_fields(state: &AppState, target: &str) -> Result<Map<String, Value>, MatrixError> {
     let profile = local_profile(state, target).await?;
