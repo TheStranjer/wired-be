@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use futures::future::{BoxFuture, ready};
 use ruma::{
     serde::Base64,
     signatures::{PublicKeyMap, PublicKeySet},
@@ -13,7 +14,10 @@ use super::*;
 use crate::{
     config::{Config, MatrixSigningKey},
     matrix::{
-        events::clock::FixedEventClock, signing::Outcome, state_handle::MatrixState,
+        events::clock::FixedEventClock,
+        federation::keyring::{KeyRing, KeyTransport, TransportError},
+        signing::Outcome,
+        state_handle::MatrixState,
         sync::notifier::MatrixNotifier,
     },
     models::{matrix_event::NewMatrixEvent, matrix_room_state::StateChange},
@@ -56,12 +60,36 @@ fn verifies(pdu: &Pdu) -> bool {
         == Outcome::Verified
 }
 
+/// A key transport that never reaches another server.
+#[derive(Debug)]
+struct NoTransport;
+
+impl KeyTransport for NoTransport {
+    fn fetch_server_keys<'a>(
+        &'a self,
+        _server: &'a str,
+    ) -> BoxFuture<'a, Result<Value, TransportError>> {
+        Box::pin(ready(Err(TransportError("offline".to_owned()))))
+    }
+
+    fn query_notary<'a>(
+        &'a self,
+        _notary: &'a str,
+        _origin: &'a str,
+        _key_id: &'a str,
+        _minimum_valid_until_ts: i64,
+    ) -> BoxFuture<'a, Result<Value, TransportError>> {
+        Box::pin(ready(Err(TransportError("offline".to_owned()))))
+    }
+}
+
 /// An app state over `pool` with Matrix enabled.
 fn app(pool: &PgPool) -> AppState {
     AppState {
         matrix: Some(Arc::new(MatrixState {
             signing_key: key(),
             notifier: MatrixNotifier::new(pool),
+            key_ring: KeyRing::new(pool.clone(), Arc::new(NoTransport), Vec::new()),
             state_res_permits: Semaphore::new(1),
         })),
         ..AppState::for_tests(pool.clone(), Config::for_tests())

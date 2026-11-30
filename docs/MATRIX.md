@@ -164,6 +164,15 @@ tests/api/
   tests inject answers; the fetch goes through `HttpClient`, so its SSRF guard
   applies, and so does every address a name resolves to. Well-known outcomes
   are cached in memory (24 h by default, 48 h at most, errors 1 h).
+- **`federation/keyring.rs`.** Outbound only: `KeyRing::get(server, key_id,
+  minimum_valid_until_ts)` returns a remote server's ed25519 public key from
+  `matrix_server_keys`, else fetches the origin's `/_matrix/key/v2/server`
+  (self-signature checked), else asks each `MATRIX_TRUSTED_KEY_SERVERS` notary (both
+  the notary's and the origin's signature must verify). Concurrent fetches for
+  one server share a request; a failed fetch is remembered for 60 s. It is
+  `MatrixState::key_ring`. A destination found through an SRV record is
+  connected to by its target name, so its certificate is checked against the
+  target, not the delegated server name.
 - **`events/`.** The event graph: storage of PDUs and their edges, the builder
   that makes and signs a local event, and the persist pipeline every event
   goes through, local or remote (checks, auth, soft failure, storage).

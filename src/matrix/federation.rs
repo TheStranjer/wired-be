@@ -8,6 +8,7 @@ pub mod events;
 pub mod hierarchy;
 pub mod invites;
 pub mod joins;
+pub mod keyring;
 pub mod keys;
 pub mod leaves;
 pub mod media;

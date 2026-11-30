@@ -51,7 +51,8 @@ fn escape(text: &str) -> String {
 /// A state over `pool` that runs Matrix, so writes notify.
 async fn matrix_app(pool: &PgPool) -> AppState {
     let config = Config::for_tests();
-    let matrix = MatrixState::load(pool, &config.matrix)
+    let http = app_state(pool).http_client;
+    let matrix = MatrixState::load(pool, &config.matrix, &http)
         .await
         .expect("the Matrix state loads");
     AppState {

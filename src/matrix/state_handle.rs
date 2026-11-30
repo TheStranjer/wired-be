@@ -5,13 +5,20 @@
 //! the `/sync` wakeup notifier today; the other Matrix components are added
 //! to it as they land.
 
+use std::sync::Arc;
+
 use sqlx::PgPool;
 use tokio::sync::Semaphore;
 
 use crate::{
     config::MatrixConfig,
-    error::AppResult,
+    error::{AppError, AppResult},
+    http_client::HttpClient,
     matrix::{
+        federation::{
+            keyring::{HttpTransport, KeyRing},
+            resolve::{HickoryDns, Resolver},
+        },
         room_version::SupportedRoomVersion,
         signing_key::ServerSigningKey,
         state::{
@@ -29,6 +36,8 @@ pub struct MatrixState {
     pub signing_key: ServerSigningKey,
     /// Wakes the `/sync` requests waiting for news, across processes.
     pub notifier: MatrixNotifier,
+    /// Other servers' signing keys, fetched and cached.
+    pub key_ring: KeyRing,
     /// One permit per state resolution allowed to run at once.
     ///
     /// Sized by `MATRIX_STATE_RES_CONCURRENCY`.
@@ -38,19 +47,32 @@ pub struct MatrixState {
 impl MatrixState {
     /// Builds the state for `config`, loading or creating the signing key.
     ///
+    /// Outbound federation requests go through `http`.
+    ///
     /// # Errors
     ///
-    /// As [`ServerSigningKey::load_or_create`].
-    pub async fn load(pool: &PgPool, config: &MatrixConfig) -> AppResult<Self> {
+    /// As [`ServerSigningKey::load_or_create`]; [`AppError::Internal`] when
+    /// the DNS client cannot be built.
+    pub async fn load(pool: &PgPool, config: &MatrixConfig, http: &HttpClient) -> AppResult<Self> {
         let signing_key = ServerSigningKey::load_or_create(
             pool,
             &config.server_name,
             config.signing_key.as_ref(),
         )
         .await?;
+        let dns = HickoryDns::new().ok_or_else(|| {
+            AppError::Internal("the Matrix DNS client cannot be built".to_owned())
+        })?;
+        let resolver = Resolver::new(http.clone(), Arc::new(dns));
+        let transport = HttpTransport::new(http.clone(), resolver);
         Ok(Self {
             signing_key,
             notifier: MatrixNotifier::new(pool),
+            key_ring: KeyRing::new(
+                pool.clone(),
+                Arc::new(transport),
+                config.trusted_key_servers.clone(),
+            ),
             state_res_permits: Semaphore::new(config.state_res_concurrency.max(1)),
         })
     }
@@ -82,7 +104,8 @@ mod tests {
     async fn load_uses_the_configured_server_name() {
         let db = crate::test_db::test_db().await.expect("test database slot");
         let config = crate::config::Config::for_tests().matrix;
-        let state = MatrixState::load(db.pool(), &config)
+        let http = HttpClient::from(&crate::config::Config::for_tests());
+        let state = MatrixState::load(db.pool(), &config, &http)
             .await
             .expect("the state loads");
         assert_eq!(state.signing_key.server_name, config.server_name);
@@ -94,13 +117,14 @@ mod tests {
     async fn load_sizes_the_resolution_permits() {
         let db = crate::test_db::test_db().await.expect("test database slot");
         let mut config = crate::config::Config::for_tests().matrix;
+        let http = HttpClient::from(&crate::config::Config::for_tests());
         config.state_res_concurrency = 3;
-        let state = MatrixState::load(db.pool(), &config)
+        let state = MatrixState::load(db.pool(), &config, &http)
             .await
             .expect("the state loads");
         assert_eq!(state.state_res_permits.available_permits(), 3, "configured");
         config.state_res_concurrency = 0;
-        let floor = MatrixState::load(db.pool(), &config)
+        let floor = MatrixState::load(db.pool(), &config, &http)
             .await
             .expect("the state loads");
         assert_eq!(
@@ -115,7 +139,8 @@ mod tests {
     async fn resolve_state_returns_a_single_state_unchanged() {
         let db = crate::test_db::test_db().await.expect("test database slot");
         let config = crate::config::Config::for_tests().matrix;
-        let state = MatrixState::load(db.pool(), &config)
+        let http = HttpClient::from(&crate::config::Config::for_tests());
+        let state = MatrixState::load(db.pool(), &config, &http)
             .await
             .expect("the state loads");
         let create = ruma::OwnedEventId::try_from("$create:example.test").expect("an event id");
