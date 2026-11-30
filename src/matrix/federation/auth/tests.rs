@@ -146,6 +146,7 @@ async fn state_knowing(pool: &PgPool, known: &ServerSigningKey) -> AppState {
         state_res_permits: Semaphore::new(1),
         federation_permits: Semaphore::new(1),
         inbound: FederationHandlers::default(),
+        acls: crate::matrix::federation::acl::ServerAcls::default(),
         backfills: Backfills::new(1),
     }));
     state

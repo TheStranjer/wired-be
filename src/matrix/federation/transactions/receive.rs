@@ -3,7 +3,9 @@
 //! For each PDU, in order (Server-Server API, "Checks performed on receipt of
 //! a PDU"):
 //!
-//! 1. The room must be known and this server in it.
+//! 1. The room must be known and this server in it, and the room's server
+//!    ACL must let the origin take part (else the PDU is dropped, "server
+//!    ACL").
 //! 2. The format must fit the room version.
 //! 3. The signatures must verify (the sender's server, and any other signer
 //!    the room version requires): a failure drops the PDU. A content hash
@@ -66,6 +68,9 @@ use crate::{
 /// How deep fetched events may fetch events of their own.
 const MAX_FILL_DEPTH: u8 = 3;
 
+/// Why a PDU of a server the room's ACL denies is dropped.
+const SERVER_ACL_REASON: &str = "server ACL";
+
 /// How handling a PDU ended: what is logged, and what the sender is told.
 #[derive(Debug)]
 struct Ended {
@@ -110,6 +115,8 @@ struct Ctx<'a> {
     matrix: &'a MatrixState,
     /// The servers fetches go to: the origin of the PDU.
     destinations: Vec<String>,
+    /// The server that sent the transaction holding the PDU.
+    origin: &'a str,
     /// The room of the PDU.
     room_id: &'a str,
     /// The version of the room.
@@ -127,6 +134,14 @@ impl Ctx<'_> {
     /// How many events were fetched so far.
     fn fetched(&self) -> usize {
         self.fetched.load(Ordering::Relaxed)
+    }
+
+    /// Whether the room's server ACL lets the origin of the PDU take part.
+    async fn origin_allowed(&self) -> bool {
+        self.matrix
+            .acls
+            .server_allowed(&self.state.db, self.room_id, self.origin)
+            .await
     }
 }
 
@@ -194,6 +209,7 @@ impl ReceivingPduHandler {
             state,
             matrix,
             destinations: vec![origin.to_owned()],
+            origin,
             room_id,
             version,
             fetched: AtomicUsize::new(0),
@@ -221,7 +237,11 @@ impl ReceivingPduHandler {
     /// Handles `raw` of a known room, holding the room's lock.
     async fn locked(&self, ctx: &Ctx<'_>, raw: &Value) -> Handled {
         let room = self.locks.lock(ctx.room_id).await;
-        let handled = process(ctx, raw).await;
+        let handled = if ctx.origin_allowed().await {
+            process(ctx, raw).await
+        } else {
+            Err(ended("dropped", SERVER_ACL_REASON))
+        };
         drop(room);
         handled
     }

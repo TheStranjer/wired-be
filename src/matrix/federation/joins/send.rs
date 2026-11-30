@@ -24,6 +24,7 @@ use crate::{
             persist::{PersistOptions, PersistOutcome, persist_event},
         },
         federation::{
+            acl,
             auth::FederationRequest,
             events::stream::{PAGE_SIZE, object_body_with},
         },
@@ -142,6 +143,7 @@ pub(super) async fn send_join(
     request: FederationRequest<Value>,
 ) -> Result<Response, MatrixError> {
     check_room_id(&room_id)?;
+    acl::require(&state, &room_id, request.origin.as_str()).await?;
     let Query(query) = query.map_err(|err| MatrixError::invalid_param(&err.body_text()))?;
     let matrix = state
         .matrix

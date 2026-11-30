@@ -19,8 +19,9 @@ use sqlx::PgPool;
 use crate::{
     error::AppError,
     matrix::{
-        error::MatrixError, events::visibility::filter_for_server,
-        federation::auth::FederationOrigin,
+        error::MatrixError,
+        events::visibility::filter_for_server,
+        federation::{acl, auth::FederationOrigin},
     },
     models::{
         matrix_event::{self, MatrixEvent},
@@ -159,6 +160,7 @@ pub(super) async fn backfill(
     query: Result<Query<QueryPairs>, QueryRejection>,
     FederationOrigin(origin): FederationOrigin,
 ) -> Result<Json<Value>, MatrixError> {
+    acl::require(&state, &room_id, origin.as_str()).await?;
     require_member(&state.db, origin.as_str(), &room_id).await?;
     let Query(pairs) = query.map_err(|err| MatrixError::invalid_param(&err.body_text()))?;
     let params = Params::parse(&pairs)?;

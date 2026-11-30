@@ -4,7 +4,7 @@ mod support;
 
 use futures::FutureExt as _;
 use ruma::events::StateEventType;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use self::support::{
     ALICE, BOB, MESSAGE, REMOTE, ROOM, Rig, Spec, event, insert_room, persist_accepted, raw,
@@ -399,4 +399,68 @@ async fn a_room_is_locked_by_one_at_a_time() {
         locks.lock(ROOM).now_or_never().is_some(),
         "the room is free again"
     );
+}
+
+/// Persists a server ACL event with `content` that follows the room's last event.
+async fn set_acl(rig: &Rig, content: Value) -> Pdu {
+    let spec = rig.alice(
+        "m.room.server_acl",
+        Some(""),
+        content,
+        &[&rig.room.bob_join],
+    );
+    let acl = event(&rig.remote, &spec);
+    persist_accepted(&rig.state, &acl).await;
+    acl
+}
+
+/// A PDU of a server the room's ACL denies is dropped as `server ACL`, and not stored.
+#[tokio::test]
+async fn a_pdu_of_a_denied_server_is_dropped() {
+    let rig = Rig::new().await;
+    let acl = set_acl(&rig, json!({"allow": ["*"], "deny": ["*"]})).await;
+    let message = rig.bob_message("hello", &[&acl]);
+
+    let outcome = rig.handle(&message).await;
+
+    assert_eq!(
+        outcome,
+        PduOutcome {
+            event_id: message.event_id.clone(),
+            result: Err("server ACL".to_owned()),
+        },
+        "refused under its own ID"
+    );
+    assert!(
+        rig.row(&message.event_id).await.is_none(),
+        "a dropped PDU is not stored"
+    );
+    assert!(rig.mock.seen().is_empty(), "nothing was fetched for it");
+}
+
+/// A PDU of a server the room's ACL does not deny is handled as usual.
+#[tokio::test]
+async fn a_pdu_of_a_server_the_acl_allows_is_accepted() {
+    let rig = Rig::new().await;
+    let acl = set_acl(&rig, json!({"allow": ["*"], "deny": ["evil.test"]})).await;
+    let message = rig.bob_message("hello", &[&acl]);
+
+    let outcome = rig.handle(&message).await;
+
+    assert_eq!(outcome.result, Ok(()), "accepted");
+    assert!(
+        rig.row(&message.event_id).await.is_some(),
+        "the message is stored"
+    );
+}
+
+/// A room without an ACL event lets every server's PDUs in.
+#[tokio::test]
+async fn a_room_without_an_acl_takes_every_pdu() {
+    let rig = Rig::new().await;
+    let message = rig.message("hello", &[&rig.room.bob_join]);
+
+    let outcome = rig.handle(&message).await;
+
+    assert_eq!(outcome.result, Ok(()), "accepted with no ACL in the room");
 }

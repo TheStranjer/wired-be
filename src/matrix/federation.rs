@@ -3,6 +3,7 @@
 //! One submodule per API area, each with its own `router()`; this file merges
 //! them all into the one [`router`] the Matrix root nests.
 
+pub mod acl;
 pub mod auth;
 pub mod backfill;
 pub mod client;

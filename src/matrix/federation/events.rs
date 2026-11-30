@@ -40,7 +40,7 @@ use self::{
     access::{find_event, require_access},
     stream::{PAGE_SIZE, object_body},
 };
-use super::auth::FederationOrigin;
+use super::{acl, auth::FederationOrigin};
 use crate::{
     error::AppError,
     matrix::{
@@ -126,6 +126,7 @@ async fn snapshot(
     let event_id = query
         .event_id
         .ok_or_else(|| MatrixError::missing_param("Missing the event_id query parameter"))?;
+    acl::require(state, room_id, origin).await?;
     require_access(&state.db, origin, room_id).await?;
     find_event(&state.db, Some(room_id), &event_id)
         .await
@@ -152,6 +153,7 @@ async fn event(
     FederationOrigin(origin): FederationOrigin,
 ) -> Result<Json<Value>, MatrixError> {
     let stored = find_event(&state.db, None, &event_id).await?;
+    acl::require(&state, &stored.room_id, origin.as_str()).await?;
     require_access(&state.db, origin.as_str(), &stored.room_id).await?;
     let mut conn = state.db.acquire().await.map_err(AppError::from)?;
     let visible = filter_for_server(&mut conn, origin.as_str(), vec![stored]).await?;
@@ -195,6 +197,7 @@ async fn event_auth(
     Path((room_id, event_id)): Path<(String, String)>,
     FederationOrigin(origin): FederationOrigin,
 ) -> Result<Response, MatrixError> {
+    acl::require(&state, &room_id, origin.as_str()).await?;
     require_access(&state.db, origin.as_str(), &room_id).await?;
     let stored = find_event(&state.db, Some(&room_id), &event_id).await?;
     let seed = OwnedEventId::try_from(stored.event_id.as_str())

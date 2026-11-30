@@ -6,7 +6,7 @@
 //! the servers with joined members after the event, plus, for a membership
 //! event, the server of its target, so that the servers of invitees and of
 //! users who were kicked or banned learn about it. This server is never a
-//! destination.
+//! destination. A server the room's server ACL denies is skipped too.
 //!
 //! Only a live event is sent: an outlier, a backfilled, rejected or
 //! soft-failed event is not. Neither is an event another server sent us, and
@@ -61,11 +61,12 @@ async fn destinations_of(job: &Job<'_>) -> AppResult<Vec<String>> {
     let target = (job.fields.kind == MEMBER)
         .then_some(job.fields.state_key)
         .flatten();
-    Ok(destinations(
-        &joined,
-        target,
-        job.matrix.signing_key.server_name.as_str(),
-    ))
+    let wanted = destinations(&joined, target, job.matrix.signing_key.server_name.as_str());
+    Ok(job
+        .matrix
+        .acls
+        .filter_allowed(&job.state.db, &job.pdu.room_id, wanted)
+        .await)
 }
 
 /// Queues the committed event for the room's other servers.

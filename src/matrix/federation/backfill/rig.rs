@@ -211,6 +211,7 @@ fn state_signing_as(pool: &PgPool, key: Arc<ServerSigningKey>) -> AppState {
         state_res_permits: Semaphore::new(2),
         federation_permits: Semaphore::new(1),
         inbound: FederationHandlers::default(),
+        acls: crate::matrix::federation::acl::ServerAcls::default(),
         backfills: Backfills::new(2),
     };
     AppState {

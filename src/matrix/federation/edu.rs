@@ -24,7 +24,7 @@ use futures::future::BoxFuture;
 use serde_json::Value;
 use tracing::debug;
 
-use super::sender::Sender;
+use super::{acl, sender::Sender};
 use crate::{error::AppResult, models::matrix_room_state, state::AppState};
 
 #[cfg(test)]
@@ -57,7 +57,7 @@ pub fn is_on_server(user_id: &str, server: &str) -> bool {
         .is_some_and(|(_, user_server)| user_server.eq_ignore_ascii_case(server))
 }
 
-/// The servers with a joined member of `room_id`, this one left out.
+/// The servers with a joined member of `room_id`, this one and the ones its ACL denies left out.
 ///
 /// # Errors
 ///
@@ -65,10 +65,14 @@ pub fn is_on_server(user_id: &str, server: &str) -> bool {
 async fn other_servers(state: &AppState, room_id: &str) -> AppResult<Vec<String>> {
     let own = &state.config.matrix.server_name;
     let servers = matrix_room_state::joined_servers(&state.db, room_id).await?;
-    Ok(servers
+    let others: Vec<String> = servers
         .into_iter()
         .filter(|server| !server.eq_ignore_ascii_case(own))
-        .collect())
+        .collect();
+    let Some(matrix) = state.matrix.as_deref() else {
+        return Ok(others);
+    };
+    Ok(matrix.acls.filter_allowed(&state.db, room_id, others).await)
 }
 
 /// Queues `edu` for every other server in `room_id`.
@@ -124,6 +128,13 @@ pub(super) async fn applies_to(
     }
     if !is_in_room(state, room_id).await? {
         debug!(origin, room_id, "ignoring an EDU for a room we are not in");
+        return Ok(false);
+    }
+    if !acl::allowed(state, room_id, origin).await {
+        debug!(
+            origin,
+            room_id, "ignoring an EDU of a server the room's ACL denies"
+        );
         return Ok(false);
     }
     let joined = matrix_room_state::is_joined(&state.db, room_id, user_id)

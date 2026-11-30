@@ -18,7 +18,7 @@ use crate::{
             EduHandlers,
             test_world::{
                 BOB, CAROL, FAILSAFE, ROOM, SERVER_A, SERVER_B, federating_state, local,
-                matrix_state, queued, world,
+                matrix_state, queued, set_acl, world,
             },
         },
         sync::notifier::WakeReason,
@@ -293,4 +293,50 @@ async fn inbound_typing_wakes_the_room() {
     );
 
     assert_eq!(reason, WakeReason::Woken, "the room woke");
+}
+
+/// Typing of a server the room's ACL denies is ignored; another server's is stored.
+#[tokio::test]
+async fn typing_of_a_denied_server_is_ignored() {
+    let db = test_db().await.expect("test database slot");
+    let state = federating_state(db.pool()).await;
+    let _alice = world(&state).await;
+    let acl = json!({"allow": ["*"], "deny": [SERVER_A]});
+    set_acl(db.pool(), ROOM, "$acl", &acl).await;
+
+    receive_ok(&state, SERVER_A, &content(ROOM, BOB, true)).await;
+    assert_eq!(
+        typers_at(&state, in_secs(1)).await,
+        None,
+        "a.test is denied, so bob's typing is not stored"
+    );
+
+    receive_ok(&state, SERVER_B, &content(ROOM, CAROL, true)).await;
+    assert_eq!(
+        typers_at(&state, in_secs(1)).await,
+        Some(json!([CAROL])),
+        "b.test is allowed"
+    );
+}
+
+/// A local user's typing is not queued for a server the room's ACL denies.
+#[tokio::test]
+async fn typing_is_not_queued_for_a_denied_server() {
+    let db = test_db().await.expect("test database slot");
+    let state = federating_state(db.pool()).await;
+    let alice = world(&state).await;
+    let acl = json!({"allow": ["*"], "deny": [SERVER_B]});
+    set_acl(db.pool(), ROOM, "$acl", &acl).await;
+
+    on_typing_changed(&state, ROOM, &alice, true).await;
+
+    assert_eq!(
+        queued(db.pool(), SERVER_A).await,
+        [expected(&alice, true)],
+        "a.test is told"
+    );
+    assert!(
+        queued(db.pool(), SERVER_B).await.is_empty(),
+        "b.test is denied and not told"
+    );
 }
