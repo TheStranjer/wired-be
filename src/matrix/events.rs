@@ -13,4 +13,5 @@ pub mod builder;
 pub mod client_format;
 pub mod clock;
 pub mod context;
+pub mod render;
 pub mod visibility;
