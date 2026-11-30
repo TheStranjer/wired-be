@@ -3,9 +3,10 @@
 //! [`request`] reads the query, [`long_poll`] runs one request (the
 //! computation, and the wait for news when there is none) and [`response`]
 //! calls one `build_*` function per section of the answer: [`joined_rooms`]
-//! is built; [`invited_rooms`], [`left_rooms`], [`knocked_rooms`],
-//! [`presence_events`], [`global_account_data`], [`to_device_events`] and
-//! [`device_lists`] are empty until their own tickets fill them. Every
+//! is built, and so are the encryption sections [`to_device_events`],
+//! [`device_lists`] and [`key_counts`]; [`invited_rooms`], [`left_rooms`],
+//! [`knocked_rooms`], [`presence_events`] and [`global_account_data`] are
+//! empty until their own tickets fill them. Every
 //! section reads the same [`context::SyncContext`]. The stream tokens that
 //! mark a client's position are in [`token`]; the [`notifier`] wakes the
 //! long-polling requests that wait for news.
@@ -16,6 +17,7 @@ pub mod device_lists;
 pub mod global_account_data;
 pub mod invited_rooms;
 pub mod joined_rooms;
+pub mod key_counts;
 pub mod knocked_rooms;
 pub mod left_rooms;
 pub mod long_poll;

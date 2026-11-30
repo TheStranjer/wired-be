@@ -1,5 +1,7 @@
 //! What every section of a sync response is built from.
 
+use uuid::Uuid;
+
 use super::token::StreamToken;
 use crate::{matrix::filter::Filter, state::AppState};
 
@@ -11,6 +13,8 @@ use crate::{matrix::filter::Filter, state::AppState};
 pub struct SyncContext<'a> {
     /// The application state, for the database and the Matrix components.
     pub state: &'a AppState,
+    /// The requesting user's account ID.
+    pub user: Uuid,
     /// The requesting user's full Matrix user ID.
     pub user_id: &'a str,
     /// The requesting device.

@@ -55,9 +55,14 @@ async fn a_send_wakes_the_wait_and_the_recomputed_answer_has_the_event() {
     };
 
     let waiter = Waiter::register(notifier, &alice, &rooms, LONG);
-    let first = compute(&world.state, requester, &params(&since, LONG))
-        .await
-        .expect("the answer computes");
+    let first = compute(
+        &world.state,
+        world.alice.id,
+        requester,
+        &params(&since, LONG),
+    )
+    .await
+    .expect("the answer computes");
     assert!(first.is_empty(), "nothing is new before the send");
     let message = world.message(&room, &alice, "wake up").await;
 
@@ -65,9 +70,14 @@ async fn a_send_wakes_the_wait_and_the_recomputed_answer_has_the_event() {
         .await
         .expect("the send woke the wait");
     assert_eq!(reason, WakeReason::Woken, "woken, not timed out");
-    let second = compute(&world.state, requester, &params(&since, LONG))
-        .await
-        .expect("the answer computes");
+    let second = compute(
+        &world.state,
+        world.alice.id,
+        requester,
+        &params(&since, LONG),
+    )
+    .await
+    .expect("the answer computes");
     let entry = second
         .joined_rooms
         .get(&room.id)
