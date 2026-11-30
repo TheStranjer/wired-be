@@ -230,6 +230,7 @@ pub(in crate::matrix::client) async fn client_event(
                 event_id: &stored.event_id,
                 pdu: raw,
             }),
+        bundled_aggregations: None,
     };
     Ok(to_client_event(&pdu, ctx))
 }

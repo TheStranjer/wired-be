@@ -9,7 +9,7 @@
 //!
 //! A redacted event (the caller supplies the redaction event) shows the
 //! content the room version's redaction algorithm keeps, and the redaction in
-//! `unsigned.redacted_because`. Time is injected through
+//! `unsigned.redacted_because`, and no bundled aggregations. Time is injected through
 //! [`SerializeContext::now_ms`], never read from the clock here.
 
 use ruma::CanonicalJsonObject;
@@ -59,6 +59,10 @@ pub struct SerializeContext<'a> {
     /// The redaction applied to the event; the caller supplies it whenever the
     /// event's `redacted_by` is set.
     pub redaction: Option<EventRef<'a>>,
+    /// The event's bundled aggregations, the `m.relations` object.
+    ///
+    /// Becomes `unsigned["m.relations"]`; never shown for a redacted event.
+    pub bundled_aggregations: Option<&'a Value>,
 }
 
 /// The PDU's value at `key`, as `serde_json`.
@@ -103,6 +107,7 @@ fn unsigned_of(pdu: &CanonicalJsonObject, ctx: SerializeContext<'_>, is_state: b
             transaction: None,
             previous_state: None,
             redaction: None,
+            bundled_aggregations: None,
             ..ctx
         };
         put(
@@ -110,10 +115,15 @@ fn unsigned_of(pdu: &CanonicalJsonObject, ctx: SerializeContext<'_>, is_state: b
             "redacted_because",
             to_client_event(redaction.pdu, nested),
         );
-    } else if let Some(previous) = ctx.previous_state.filter(|_| is_state) {
-        let content = field(previous.pdu, "content").unwrap_or_else(|| json!({}));
-        put(&mut unsigned, "prev_content", content);
-        put(&mut unsigned, "replaces_state", json!(previous.event_id));
+    } else {
+        if let Some(previous) = ctx.previous_state.filter(|_| is_state) {
+            let content = field(previous.pdu, "content").unwrap_or_else(|| json!({}));
+            put(&mut unsigned, "prev_content", content);
+            put(&mut unsigned, "replaces_state", json!(previous.event_id));
+        }
+        if let Some(bundle) = ctx.bundled_aggregations {
+            put(&mut unsigned, "m.relations", bundle.clone());
+        }
     }
     Value::Object(unsigned)
 }
