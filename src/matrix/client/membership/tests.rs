@@ -1,11 +1,13 @@
 //! Tests of the membership endpoints.
 //!
 //! The shared account helpers live here; the moderation tests (invite, kick,
-//! ban, unban) are in `moderation` and the join, leave, forget and
-//! `joined_rooms` tests are in `joining`.
+//! ban, unban) are in `moderation`, the join, leave, forget and
+//! `joined_rooms` tests are in `joining` and the restricted-room joins are in
+//! `restricted`.
 
 mod joining;
 mod moderation;
+mod restricted;
 
 use sqlx::PgPool;
 use uuid::Uuid;

@@ -33,7 +33,7 @@ use crate::{
 };
 
 /// Sends one request to the client router as `bearer`, reporting status and JSON body.
-async fn call(
+pub(super) async fn call(
     state: &AppState,
     method: &str,
     uri: &str,
@@ -67,12 +67,12 @@ async fn call(
 }
 
 /// `uri` for a room ID: its `!` and `:` percent-encoded.
-fn path_of(room_id: &str) -> String {
+pub(super) fn path_of(room_id: &str) -> String {
     room_id.replace('!', "%21").replace(':', "%3A")
 }
 
 /// A room made by `who` with `body`, as `createRoom` takes it.
-async fn make_room(state: &AppState, who: &Signed, body: &Value) -> String {
+pub(super) async fn make_room(state: &AppState, who: &Signed, body: &Value) -> String {
     let (status, answer) = call(state, "POST", "/v3/createRoom", &who.bearer, body).await;
     assert_eq!(status, StatusCode::OK, "createRoom answers: {answer}");
     answer["room_id"]
@@ -82,12 +82,12 @@ async fn make_room(state: &AppState, who: &Signed, body: &Value) -> String {
 }
 
 /// A public room made by `who`.
-async fn public_room(state: &AppState, who: &Signed) -> String {
+pub(super) async fn public_room(state: &AppState, who: &Signed) -> String {
     make_room(state, who, &json!({"preset": "public_chat"})).await
 }
 
 /// Sends `verb` (`join`, `leave` or `forget`) for the room as `who`.
-async fn room_action(
+pub(super) async fn room_action(
     state: &AppState,
     verb: &str,
     room_id: &str,

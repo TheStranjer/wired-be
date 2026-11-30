@@ -7,6 +7,15 @@
 //! room ID back without a new event, unless their profile changed, in which
 //! case a new join event carries the new profile.
 //!
+//! A room whose join rule is `restricted` or `knock_restricted` lets in a
+//! caller who is joined to one of the rooms its `allow` list names; the join
+//! event then names, as `join_authorised_via_users_server`, a local member
+//! with the power to invite. A caller who is invited joins without the field.
+//! A caller in none of the allowed rooms, or a room where no local member can
+//! authorise, gets 403 `M_FORBIDDEN`. Allowed rooms this server is not in
+//! count as rooms the caller is not in, so they answer 403 as well; joining
+//! through them needs federation.
+//!
 //! A room this server is not in goes to [`join_remote`], which answers 404
 //! `M_NOT_FOUND` until joining over federation exists. An alias goes to
 //! [`resolve_alias`], which answers 404 until an alias module exists. The
@@ -28,11 +37,16 @@ use crate::{
         auth::MatrixUser,
         client::profile::{LocalProfile, local_profile},
         error::MatrixError,
+        events::builder::room_version_of,
+        federation::joins::restricted::{Joining, Voucher, voucher},
         json::MatrixJson,
     },
     models::matrix_room_state::{self, MatrixMembership},
     state::AppState,
 };
+
+/// The message of the 403 for a restricted room where no local user can authorise a join.
+const NO_AUTHORISER_MESSAGE: &str = "no local user can authorise this join";
 
 /// The body of the join endpoints.
 #[derive(Debug, Default, Deserialize)]
@@ -175,9 +189,54 @@ async fn join(
     {
         return Ok(Json(json!({ "room_id": room_id })));
     }
-    let content = join_content(profile, body.reason);
+    let authoriser = authoriser_for(state, &room_id, caller, existing.as_ref()).await?;
+    let content = with_authoriser(join_content(profile, body.reason), authoriser);
     send_membership(state, &room_id, user_id, &content).await?;
     Ok(Json(json!({ "room_id": room_id })))
+}
+
+/// The local user who vouches for the caller's join of a restricted room, if one is needed.
+///
+/// A caller who is invited or banned gets none: the invite carries the join,
+/// and the auth rules refuse a ban.
+///
+/// # Errors
+///
+/// 403 `M_FORBIDDEN` when the room is restricted and the caller is in none of
+/// the rooms it allows, or when no local user can authorise the join.
+async fn authoriser_for(
+    state: &AppState,
+    room_id: &str,
+    caller: &MatrixUser,
+    existing: Option<&MatrixMembership>,
+) -> Result<Option<String>, MatrixError> {
+    let membership = existing.map(|row| row.membership.as_str());
+    if membership == Some("ban") {
+        return Ok(None);
+    }
+    let version = room_version_of(&state.db, room_id).await?;
+    let joining = Joining {
+        room_id,
+        user: &caller.user_id,
+        version,
+        membership,
+    };
+    match voucher(state, &joining).await? {
+        Voucher::NotNeeded => Ok(None),
+        Voucher::User(user) => Ok(Some(user)),
+        Voucher::Nobody => Err(MatrixError::forbidden(NO_AUTHORISER_MESSAGE)),
+    }
+}
+
+/// Adds `join_authorised_via_users_server` to the join `content` when there is an `authoriser`.
+fn with_authoriser(mut content: Value, authoriser: Option<String>) -> Value {
+    if let (Some(user), Some(object)) = (authoriser, content.as_object_mut()) {
+        let _previous = object.insert(
+            "join_authorised_via_users_server".to_owned(),
+            Value::from(user),
+        );
+    }
+    content
 }
 
 #[cfg(test)]
@@ -200,6 +259,17 @@ mod tests {
         assert_eq!(alias.status.as_u16(), 404, "alias status");
         let remote = join_remote("!room:remote.test", &[]).expect_err("no remote joins");
         assert_eq!(remote.status.as_u16(), 404, "remote status");
+    }
+
+    #[test]
+    fn the_authoriser_is_added_to_the_content_only_when_there_is_one() {
+        let content = json!({"membership": "join"});
+        assert_eq!(
+            with_authoriser(content.clone(), Some("@a:x.test".to_owned())),
+            json!({"membership": "join", "join_authorised_via_users_server": "@a:x.test"}),
+            "named"
+        );
+        assert_eq!(with_authoriser(content.clone(), None), content, "none");
     }
 
     #[test]
