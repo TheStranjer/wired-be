@@ -14,6 +14,7 @@ mod app;
 mod pdu;
 mod recorder;
 mod room;
+mod store;
 
 use std::sync::{
     Arc,
@@ -41,6 +42,7 @@ pub use self::{
     pdu::PduSpec,
     recorder::{OutboundRecorder, RecordedRequest},
     room::FakeRoom,
+    store::store_room,
 };
 use super::matrix::{MATRIX_TEST_SERVER_NAME, TestApp};
 
