@@ -65,6 +65,7 @@ use crate::{
         },
         federation::backfill::backfill_room,
         filter::{EventFilter, Filter, MAX_LIMIT, RoomFilter},
+        ignored_users::{hides_event, ignored_users},
         sync::token::TopologicalToken,
     },
     models::{
@@ -151,9 +152,12 @@ async fn get_event(
     caller: MatrixUser,
     Path((room_id, event_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, MatrixError> {
+    let user_id = caller.user_id.as_str();
     let mut conn = connection(&state).await?;
-    let event = visible_event(&mut conn, caller.user_id.as_str(), &room_id, &event_id)
+    let ignored = ignored_users(&mut *conn, user_id).await?;
+    let event = visible_event(&mut conn, user_id, &room_id, &event_id)
         .await?
+        .filter(|event| !hides_event(&ignored, user_id, event))
         .ok_or_else(event_not_found)?;
     let requester = Requester {
         user_id: caller.user_id.as_str(),
@@ -215,14 +219,17 @@ async fn timestamp_to_event(
         .parse::<i64>()
         .map_err(|_err| MatrixError::invalid_param(&format!("ts '{raw_ts}' is not an integer")))?;
     let order = order_of(required(&params, "dir")?)?;
+    let mut conn = connection(&state).await?;
+    let user_id = caller.user_id.as_str();
+    let ignored = ignored_users(&mut *conn, user_id).await?;
     let walk = Walk {
         room_id: &room_id,
         order,
         from: start_of(order, ts),
         want: 1,
+        ignored: &ignored,
     };
-    let mut conn = connection(&state).await?;
-    let found = scan::collect(&mut conn, caller.user_id.as_str(), walk, |_event| true).await?;
+    let found = scan::collect(&mut conn, user_id, walk, |_event| true).await?;
     let event = found
         .events
         .first()

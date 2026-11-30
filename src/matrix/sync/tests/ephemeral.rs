@@ -291,3 +291,33 @@ async fn the_ephemeral_filter_excludes_event_types() {
         "a room with nothing left to send is omitted"
     );
 }
+
+#[tokio::test]
+async fn typing_and_receipts_of_ignored_users_are_hidden() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let (alice, bob) = (world.alice.mxid.clone(), world.bob.mxid.clone());
+    let room = world.room().await;
+    let _join = world.join(&room, &bob).await;
+    let message = world.message(&room, &bob, "read me").await;
+    super::ignored::ignore(&world, &alice, &[bob.as_str()]).await;
+    let before = ok_sync(&world.state, &world.alice, None, "").await;
+
+    put_typing(&world.state, &world.bob, &room, true).await;
+    read(&world.state, &world.bob, &room, "m.read", &message).await;
+    let after = ok_sync(&world.state, &world.alice, Some(&next_batch(&before)), "").await;
+    let events = ephemeral(&after, &room);
+    assert!(
+        events
+            .iter()
+            .all(|event| event["type"] != "m.receipt"
+                && event["content"]["user_ids"] != json!([bob])),
+        "neither Bob's typing nor his receipt reaches Alice: {events:?}"
+    );
+
+    let bobs = ok_sync(&world.state, &world.bob, None, "").await;
+    assert!(
+        !ephemeral(&bobs, &room).is_empty(),
+        "the list only changes Alice's view"
+    );
+}

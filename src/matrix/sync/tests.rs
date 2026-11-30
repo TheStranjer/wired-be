@@ -4,6 +4,7 @@ mod account_and_presence;
 mod encryption;
 mod ephemeral;
 mod filters;
+mod ignored;
 mod incremental;
 mod initial;
 mod long_poll;

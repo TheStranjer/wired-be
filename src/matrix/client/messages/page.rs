@@ -11,7 +11,10 @@
 //! token (a stream position) is first turned into the position of the last
 //! event at or before it.
 
+use std::collections::HashSet;
+
 use chrono::Utc;
+use ruma::OwnedUserId;
 use serde_json::Value;
 
 use super::{lazy, maybe_backfill};
@@ -23,6 +26,7 @@ use crate::{
         error::MatrixError,
         events::visibility,
         filter::Filter,
+        ignored_users::{ignored_users, retain_visible},
         room_version::SupportedRoomVersion,
         sync::token::{StreamToken, TopologicalToken},
     },
@@ -142,6 +146,8 @@ struct Scan<'a> {
     to: Option<TimelinePosition>,
     /// The time the request was received, in milliseconds since the epoch.
     now_ms: i64,
+    /// The users the caller ignores; their events are left out.
+    ignored: &'a HashSet<OwnedUserId>,
 }
 
 impl Scan<'_> {
@@ -189,7 +195,8 @@ impl Scan<'_> {
     async fn visible(&self, candidates: Vec<MatrixEvent>) -> Result<Vec<MatrixEvent>, MatrixError> {
         let mut conn = self.state.db.acquire().await.map_err(AppError::from)?;
         let user_id = self.caller.user_id.as_str();
-        Ok(visibility::filter_for_user(&mut conn, user_id, candidates).await?)
+        let visible = visibility::filter_for_user(&mut conn, user_id, candidates).await?;
+        Ok(retain_visible(self.ignored, user_id, visible))
     }
 }
 
@@ -355,6 +362,7 @@ pub(super) async fn run(
             start,
         });
     }
+    let ignored = ignored_users(&state.db, caller.user_id.as_str()).await?;
     let scan = Scan {
         state,
         caller,
@@ -362,6 +370,7 @@ pub(super) async fn run(
         version,
         to,
         now_ms: Utc::now().timestamp_millis(),
+        ignored: &ignored,
     };
     let mut found = collect(&scan, from, request.limit).await?;
     if request.direction == Direction::Backwards && !found.more && request.to.is_none() {

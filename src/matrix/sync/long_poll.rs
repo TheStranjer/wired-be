@@ -27,7 +27,12 @@ use super::{
 };
 use crate::{
     error::AppError,
-    matrix::{ephemeral::presence::Presence, error::MatrixError, events::render::Requester},
+    matrix::{
+        ephemeral::presence::Presence,
+        error::MatrixError,
+        events::render::Requester,
+        ignored_users::{ignored_users, list_changed},
+    },
     models::matrix_room_state,
     state::AppState,
 };
@@ -92,6 +97,19 @@ pub async fn compute(
     let now = StreamPositions::current(&state.db)
         .await
         .map_err(AppError::from)?;
+    let ignored = ignored_users(&state.db, requester.user_id).await?;
+    let ignore_list_changed = match params.since {
+        Some(since) => {
+            list_changed(
+                &state.db,
+                requester.user_id,
+                since.account_data,
+                now.account_data,
+            )
+            .await?
+        }
+        None => false,
+    };
     let ctx = SyncContext {
         state,
         user,
@@ -102,6 +120,8 @@ pub async fn compute(
         filter: &params.filter,
         full_state: params.full_state,
         now_ms: Utc::now().timestamp_millis(),
+        ignored: &ignored,
+        ignore_list_changed,
     };
     build_response(&ctx).await
 }

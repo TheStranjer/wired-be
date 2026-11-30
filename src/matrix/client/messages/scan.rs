@@ -7,11 +7,12 @@
 
 use std::collections::HashSet;
 
+use ruma::OwnedUserId;
 use sqlx::PgConnection;
 
 use crate::{
     error::AppResult,
-    matrix::events::visibility::filter_for_user,
+    matrix::{events::visibility::filter_for_user, ignored_users::hides_event},
     models::{
         matrix_event::MatrixEvent,
         matrix_timeline::{self, Order, Position},
@@ -38,6 +39,8 @@ pub(super) struct Walk<'a> {
     pub(super) from: Position,
     /// The most events to return.
     pub(super) want: usize,
+    /// The users the caller ignores; their events are skipped.
+    pub(super) ignored: &'a HashSet<OwnedUserId>,
 }
 
 /// What a walk found.
@@ -87,7 +90,9 @@ pub(super) async fn collect<F: Fn(&MatrixEvent) -> bool>(
             cursor = request.order.position_of(&event);
             edge = Some(cursor);
             looked_at = looked_at.saturating_add(1);
-            let passes = visible.contains(&event.event_id) && accept(&event);
+            let passes = visible.contains(&event.event_id)
+                && !hides_event(request.ignored, user_id, &event)
+                && accept(&event);
             if passes {
                 events.push(event);
             }

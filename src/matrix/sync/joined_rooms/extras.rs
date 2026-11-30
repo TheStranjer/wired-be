@@ -25,6 +25,7 @@ use crate::{
         ephemeral::{receipts::receipts_since, typing::typing_since},
         error::MatrixError,
         filter::EventFilter,
+        ignored_users::{receipts_content, typing_content},
         sync::{account_data::account_data_since, context::SyncContext},
     },
 };
@@ -89,7 +90,25 @@ fn nobody_typing(event: &Value) -> bool {
         .is_none_or(Vec::is_empty)
 }
 
+/// `event` with its content run through `prune`.
+fn with_content<F: FnOnce(Value) -> Value>(mut event: Value, prune: F) -> Value {
+    if let Some(content) = event.get_mut("content") {
+        *content = prune(content.take());
+    }
+    event
+}
+
+/// Whether `event` is an `m.receipt` event that names no receipt.
+fn no_receipts(event: &Value) -> bool {
+    event
+        .get("content")
+        .and_then(Value::as_object)
+        .is_some_and(serde_json::Map::is_empty)
+}
+
 /// The `m.typing` and `m.receipt` events of `rooms`, by room.
+///
+/// Typers and receipts of ignored users are left out.
 async fn ephemeral_events(
     ctx: &SyncContext<'_>,
     rooms: &[String],
@@ -102,7 +121,22 @@ async fn ephemeral_events(
     let mut found = receipts_since(&ctx.state.db, ctx.user_id, rooms, since.receipts)
         .await?
         .0;
+    for events in found.values_mut() {
+        *events = std::mem::take(events)
+            .into_iter()
+            .map(|event| {
+                with_content(event, |content| {
+                    receipts_content(ctx.ignored, ctx.user_id, content)
+                })
+            })
+            .filter(|event| !no_receipts(event))
+            .collect();
+    }
+    found.retain(|_room_id, events| !events.is_empty());
     for (room_id, event) in typing {
+        let event = with_content(event, |content| {
+            typing_content(ctx.ignored, ctx.user_id, content)
+        });
         if ctx.since.is_none() && nobody_typing(&event) {
             continue;
         }

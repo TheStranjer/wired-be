@@ -3,6 +3,7 @@
 mod backfill;
 mod context;
 mod event;
+mod ignored;
 mod paging;
 mod paging_support;
 pub(in crate::matrix::client) mod support;
