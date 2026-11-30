@@ -111,7 +111,7 @@ fn filter_view(event: &MatrixEvent) -> Value {
 fn token_at(position: Position) -> String {
     TopologicalToken {
         topological: u64::try_from(position.key).unwrap_or_default(),
-        stream: u64::try_from(position.stream).unwrap_or_default(),
+        stream: u64::from_ne_bytes(position.stream.to_ne_bytes()),
     }
     .to_string()
 }

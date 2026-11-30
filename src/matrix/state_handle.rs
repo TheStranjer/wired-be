@@ -16,6 +16,7 @@ use crate::{
     http_client::HttpClient,
     matrix::{
         federation::{
+            backfill::Backfills,
             client::FederationClient,
             fetch::Fetcher,
             keyring::{HttpTransport, KeyRing},
@@ -54,6 +55,10 @@ pub struct MatrixState {
     pub federation_permits: Semaphore,
     /// Who takes the PDUs and EDUs of inbound federation transactions.
     pub inbound: FederationHandlers,
+    /// The rooms being backfilled, and how many backfills may run at once.
+    ///
+    /// Sized by `MATRIX_STATE_RES_CONCURRENCY`; see [`Backfills`].
+    pub backfills: Backfills,
 }
 
 impl MatrixState {
@@ -98,6 +103,7 @@ impl MatrixState {
             state_res_permits: Semaphore::new(config.state_res_concurrency.max(1)),
             federation_permits: Semaphore::new(config.federation_concurrency.max(1)),
             inbound: FederationHandlers::default(),
+            backfills: Backfills::new(config.state_res_concurrency),
         })
     }
 

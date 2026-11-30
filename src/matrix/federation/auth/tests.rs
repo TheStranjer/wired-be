@@ -24,6 +24,7 @@ use crate::{
     config::{Config, MatrixSigningKey},
     matrix::{
         federation::{
+            backfill::Backfills,
             client::FederationClient,
             keyring::{KeyRing, KeyTransport, TransportError},
             transactions::FederationHandlers,
@@ -145,6 +146,7 @@ async fn state_knowing(pool: &PgPool, known: &ServerSigningKey) -> AppState {
         state_res_permits: Semaphore::new(1),
         federation_permits: Semaphore::new(1),
         inbound: FederationHandlers::default(),
+        backfills: Backfills::new(1),
     }));
     state
 }

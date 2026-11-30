@@ -294,6 +294,27 @@ pub async fn persist_event(
     pdu: &Pdu,
     opts: PersistOptions,
 ) -> AppResult<PersistOutcome> {
+    persist_with_context(state, version, pdu, opts, None).await
+}
+
+/// Checks `pdu`, stores it and wakes the waiters, with `given` as the state before it.
+///
+/// As [`persist_event`], except that a caller that already knows the state
+/// before the event passes it as `given`, and the state is then not computed
+/// from the event's prevs. Backfill uses this for the oldest events it
+/// fetches, whose prevs this server has never seen: the state comes from the
+/// server that sent them. With `None` this is [`persist_event`].
+///
+/// # Errors
+///
+/// As [`persist_event`].
+pub async fn persist_with_context(
+    state: &AppState,
+    version: SupportedRoomVersion,
+    pdu: &Pdu,
+    opts: PersistOptions,
+    given: Option<EventContext>,
+) -> AppResult<PersistOutcome> {
     let matrix = state
         .matrix
         .as_deref()
@@ -310,10 +331,10 @@ pub async fn persist_event(
         json: &json,
         outlier: opts.outlier || opts.backfilled,
     };
-    let context = if opts.outlier {
-        outlier_context(&state.db, version, pdu, &incoming).await?
-    } else {
-        compute_context(
+    let context = match given {
+        Some(known) => known,
+        None if opts.outlier => outlier_context(&state.db, version, pdu, &incoming).await?,
+        None => compute_context(
             &state.db,
             &matrix.state_res_permits,
             version,
@@ -321,7 +342,7 @@ pub async fn persist_event(
             &pdu.prev_events,
         )
         .await
-        .map_err(context_error)?
+        .map_err(context_error)?,
     };
     let verdict = check_event(&state.db, version, &incoming, &context).await?;
     let job = Job {
