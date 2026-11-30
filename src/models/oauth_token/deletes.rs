@@ -30,15 +30,21 @@ pub async fn delete_token(pool: &PgPool, id: Uuid) -> AppResult<()> {
 /// nothing and answers `false`, which is how the endpoint tells "gone"
 /// from 404.
 ///
+/// Runs on the caller's executor, so a transaction can revoke the token with
+/// the change that needs it revoked.
+///
 /// # Errors
 ///
 /// Any database failure (connection, encoding) arrives as
 /// [`AppError::Database`](crate::error::AppError).
-pub async fn delete_for_user(pool: &PgPool, user_id: Uuid, id: Uuid) -> AppResult<bool> {
+pub async fn delete_for_user<'e, E>(executor: E, user_id: Uuid, id: Uuid) -> AppResult<bool>
+where
+    E: Executor<'e, Database = Postgres>,
+{
     let deleted = sqlx::query("DELETE FROM oauth_tokens WHERE id = $1 AND user_id = $2")
         .bind(id)
         .bind(user_id)
-        .execute(pool)
+        .execute(executor)
         .await?;
     Ok(deleted.rows_affected() == 1)
 }

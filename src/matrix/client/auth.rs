@@ -58,6 +58,15 @@ fn endpoint(config: &Config, path: &str) -> String {
     format!("{}{path}", config.base_url.trim_end_matches('/'))
 }
 
+/// The account management URL of the frontend, where a user manages their sessions.
+#[must_use]
+pub fn account_management_uri(config: &Config) -> String {
+    format!(
+        "{}/matrix/account",
+        config.frontend_base_url.trim_end_matches('/')
+    )
+}
+
 /// The OAuth 2.0 server metadata document of `config`'s instance.
 fn metadata_document(config: &Config) -> Value {
     let mut document = json!({
@@ -70,10 +79,7 @@ fn metadata_document(config: &Config) -> Value {
         "response_modes_supported": ["query", "fragment"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
-        "account_management_uri": format!(
-            "{}/matrix/account",
-            config.frontend_base_url.trim_end_matches('/')
-        ),
+        "account_management_uri": account_management_uri(config),
         "account_management_actions_supported": ACCOUNT_MANAGEMENT_ACTIONS,
     });
     if config.matrix.registration == MatrixRegistration::Open

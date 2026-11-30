@@ -6,7 +6,8 @@
 //! (unique, set to `NULL` when the token is deleted). Shape follows Synapse's
 //! `devices` table (`synapse/storage/databases/main/devices.py`).
 //!
-//! [`upsert`] creates or renames a device, [`bind_token`] points it at a
+//! [`upsert`] creates or renames a device, [`rename`] only renames an
+//! existing one, [`bind_token`] points it at a
 //! token, [`get`], [`list_for_user`] and [`by_token`] read, [`delete`]
 //! removes it and returns the token for the caller to revoke, and
 //! [`touch_last_seen`] records activity at most once a minute.
@@ -61,6 +62,10 @@ const UNBIND_OTHERS_SQL: &str = "UPDATE matrix_devices SET oauth_token_id = NULL
 
 /// [`bind_token`]: points the device at the token, replacing an older one.
 const BIND_SQL: &str = "UPDATE matrix_devices SET oauth_token_id = $3
+  WHERE user_id = $1 AND device_id = $2";
+
+/// [`rename`]: sets the display name of an existing device.
+const RENAME_SQL: &str = "UPDATE matrix_devices SET display_name = $3
   WHERE user_id = $1 AND device_id = $2";
 
 /// [`delete`]: removes the device and returns the token it held.
@@ -146,6 +151,32 @@ where
         .fetch_one(executor)
         .await?;
     Ok(device)
+}
+
+/// Sets the display name of the account's device, returning whether the device exists.
+///
+/// Unlike [`upsert`] this never creates a device.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn rename<'e, E>(
+    executor: E,
+    user_id: Uuid,
+    device_id: &str,
+    display_name: &str,
+) -> AppResult<bool>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let renamed = sqlx::query(RENAME_SQL)
+        .bind(user_id)
+        .bind(device_id)
+        .bind(display_name)
+        .execute(executor)
+        .await?
+        .rows_affected();
+    Ok(renamed > 0)
 }
 
 /// Binds `token_id` to the device, moving the binding off any older token.

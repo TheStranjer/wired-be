@@ -152,6 +152,18 @@ over federation. `MATRIX_PRESENCE` turns presence off: the server then
 neither stores nor sends presence and `/sync` carries no `presence` section.
 Typing and receipts are unaffected.
 
+### Devices
+
+`GET /v3/devices`, `GET`/`PUT`/`DELETE /v3/devices/{deviceId}` and
+`POST /v3/delete_devices` manage the caller's own devices; another account's
+device is 404. A changed display name is a device-list change. Deleting needs
+UIA with `m.login.password`; an account with no password (OAuth sign-in only)
+gets a 401 with the flows and a `msg` pointing to the account management page.
+Every deletion, and `/logout` and `/logout/all`, goes through
+`delete_device_fully` (`src/matrix/e2ee/devices.rs`): it revokes the device's
+token, deletes its keys, to-device inbox and pushers (foreign keys cascade) and
+records a device-list change.
+
 ### Pushers
 
 `POST /v3/pushers/set` and `GET /v3/pushers` store and list an account's
