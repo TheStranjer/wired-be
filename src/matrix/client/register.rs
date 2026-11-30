@@ -151,7 +151,7 @@ fn check_kind(query: &BTreeMap<String, String>) -> Result<(), MatrixError> {
 ///
 /// 400 `M_INVALID_USERNAME` for a name no rule accepts and 400
 /// `M_USER_IN_USE` for one that is taken.
-async fn check_username(state: &AppState, raw: &str) -> Result<String, MatrixError> {
+pub async fn check_username(state: &AppState, raw: &str) -> Result<String, MatrixError> {
     let localpart = Matrix
         .validate_identifier(raw, &state.config)
         .map_err(|messages| MatrixError::invalid_username(&messages.join(", ")))?;
@@ -239,6 +239,27 @@ async fn create_account(
     password: &str,
     invite: Option<&InviteToken>,
 ) -> Result<User, MatrixError> {
+    let user = insert_account(state, localpart, password, invite).await?;
+    if user.approval_pending.get() {
+        return Err(MatrixError::forbidden(AWAITING_APPROVAL));
+    }
+    Ok(user)
+}
+
+/// Creates the account `localpart` with `password` and returns it as stored.
+///
+/// The row may still await a moderator's approval; the caller decides what
+/// that means. The shared-secret admin registration reuses this.
+///
+/// # Errors
+///
+/// The registration's refusals as Matrix errors.
+pub async fn insert_account(
+    state: &AppState,
+    localpart: &str,
+    password: &str,
+    invite: Option<&InviteToken>,
+) -> Result<User, MatrixError> {
     let params = RegisterParams {
         nickname: localpart.to_owned(),
         email: None,
@@ -249,13 +270,9 @@ async fn create_account(
         provider_email_verified: false,
         identifiers: BTreeMap::new(),
     };
-    let user = create_local_user_without_email(state, params, invite)
+    create_local_user_without_email(state, params, invite)
         .await
-        .map_err(registration_error)?;
-    if user.approval_pending.get() {
-        return Err(MatrixError::forbidden(AWAITING_APPROVAL));
-    }
-    Ok(user)
+        .map_err(registration_error)
 }
 
 /// `POST /v3/register`: registers an account behind user-interactive auth.

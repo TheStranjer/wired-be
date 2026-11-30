@@ -7,7 +7,8 @@
 //! The router also carries the conventions of every `/_matrix` route: Matrix
 //! errors ([`error::MatrixError`]), the body extractor ([`json::MatrixJson`]),
 //! CORS ([`cors`]), rate limiting ([`rate_limit::matrix_rate_limit`]), and the `M_UNRECOGNIZED` fallbacks for an unknown path
-//! (404) and a wrong method (405).
+//! (404) and a wrong method (405). The `/_synapse` family holds the
+//! shared-secret registration only while a secret is configured.
 
 pub mod auth;
 pub mod avatar_sync;
@@ -30,6 +31,7 @@ pub mod signing;
 pub mod signing_key;
 pub mod state;
 pub mod state_handle;
+pub mod synapse_admin;
 pub mod sync;
 pub mod uia;
 pub mod well_known;
@@ -47,6 +49,8 @@ const FEDERATION_PREFIX: &str = "/_matrix/federation";
 const KEY_PREFIX: &str = "/_matrix/key";
 /// The path prefix of the content repository.
 const MEDIA_PREFIX: &str = "/_matrix/media";
+/// The path prefix of the Synapse-compatible admin endpoints.
+const SYNAPSE_PREFIX: &str = "/_synapse";
 
 /// The message of an `M_UNRECOGNIZED` answer, Synapse's wording.
 const UNRECOGNIZED_MESSAGE: &str = "Unrecognized request";
@@ -97,7 +101,8 @@ pub fn router(state: &AppState) -> Router<AppState> {
             .nest(CLIENT_PREFIX, family(client::router(state)))
             .nest(FEDERATION_PREFIX, family(federation::router()))
             .nest(KEY_PREFIX, family(keys_server::router()))
-            .nest(MEDIA_PREFIX, family(media::router())),
+            .nest(MEDIA_PREFIX, family(media::router()))
+            .nest(SYNAPSE_PREFIX, family(synapse_admin::router(state))),
     )
 }
 
