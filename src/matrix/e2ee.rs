@@ -14,7 +14,9 @@
 //! * [`remote_devices`]: those hooks over federation, with a cache of the
 //!   device lists of remote users that share a room with a local user.
 //! * [`device_list`]: the stream of device-list changes, whom it wakes, and
-//!   what changed for a user between two sync tokens.
+//!   what changed for a user between two sync tokens. Its `federation`
+//!   module sends a local user's device and signing-key changes to other
+//!   servers as EDUs.
 //! * [`devices`]: deleting a device with its token, keys, inbox and pushers.
 //! * [`to_device`]: the per-device to-device message inbox.
 //! * [`user_devices`]: a local user's devices and signing keys, for

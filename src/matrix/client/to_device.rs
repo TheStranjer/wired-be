@@ -15,14 +15,15 @@ use axum::{
     extract::{Path, State},
     routing::put,
 };
+use futures::future::BoxFuture;
 use ruma::{OwnedServerName, OwnedUserId, ServerName};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::PgConnection;
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::{
-    error::AppError,
+    error::{AppError, AppResult},
     matrix::{
         auth::MatrixUser,
         e2ee::to_device::{
@@ -30,9 +31,7 @@ use crate::{
         },
         error::MatrixError,
         json::MatrixJson,
-        sync::notifier::Wakeup,
     },
-    models::matrix_account,
     state::AppState,
 };
 
@@ -100,71 +99,60 @@ async fn send_to_device(
         sender: caller.user_id.as_str(),
         event_type: &event_type,
     };
-    let woken = store_local(&mut tx, &plan.local, header).await?;
+    let woken = to_device::store_for_users(&mut tx, &plan.local, header).await?;
     tx.commit().await.map_err(AppError::from)?;
-    wake(&state, woken);
+    to_device::wake(&state, woken);
     if state.config.matrix.federation.get() {
-        route_remote(
-            &caller.user_id,
-            &event_type,
-            plan.remote,
-            queue_remote_to_device,
-        );
+        let batch = Batch {
+            sender: &caller.user_id,
+            event_type: &event_type,
+        };
+        route_remote(&state, batch, plan.remote, queue_hook).await;
     }
     Ok(Json(json!({})))
 }
 
-/// Writes the inboxes of the local recipients, returning those that got a message.
-///
-/// A user this server does not know is skipped, as is a device a user lacks.
-async fn store_local(
-    conn: &mut PgConnection,
-    local: &[(OwnedUserId, DeviceContents)],
-    header: Header<'_>,
-) -> Result<Vec<String>, MatrixError> {
-    let mut woken = Vec::new();
-    for (user_id, contents) in local {
-        let Some(account) =
-            matrix_account::get_by_localpart(&mut *conn, user_id.localpart()).await?
-        else {
-            continue;
-        };
-        if to_device::store(conn, account.user_id, header, contents).await? > 0 {
-            woken.push(user_id.to_string());
-        }
-    }
-    Ok(woken)
+/// The sender and event type shared by the messages of one send.
+#[derive(Clone, Copy, Debug)]
+struct Batch<'a> {
+    /// The sending user.
+    sender: &'a OwnedUserId,
+    /// The event type.
+    event_type: &'a str,
 }
 
-/// Wakes the `/sync` waiters of `users`, if Matrix is running.
-fn wake(state: &AppState, users: Vec<String>) {
-    if users.is_empty() {
-        return;
-    }
-    if let Some(matrix) = &state.matrix {
-        matrix.notifier.notify(Wakeup {
-            users,
-            rooms: Vec::new(),
-        });
-    }
+/// A hook that takes one server's messages.
+type Hook =
+    for<'a> fn(&'a AppState, &'a ServerName, &'a RemoteMessages) -> BoxFuture<'a, AppResult<()>>;
+
+/// [`queue_remote_to_device`] as a [`Hook`].
+fn queue_hook<'a>(
+    state: &'a AppState,
+    server: &'a ServerName,
+    messages: &'a RemoteMessages,
+) -> BoxFuture<'a, AppResult<()>> {
+    Box::pin(queue_remote_to_device(state, server, messages))
 }
 
 /// Hands each server's messages to `hook`, one call per server.
-fn route_remote(
-    sender: &OwnedUserId,
-    event_type: &str,
+///
+/// A hook that fails costs a log line: the local part of the send is done,
+/// and the other servers still get theirs.
+async fn route_remote(
+    state: &AppState,
+    batch: Batch<'_>,
     remote: BTreeMap<OwnedServerName, Messages>,
-    hook: fn(&ServerName, &RemoteMessages),
+    hook: Hook,
 ) {
     for (server, messages) in remote {
-        hook(
-            &server,
-            &RemoteMessages {
-                sender: sender.clone(),
-                event_type: event_type.to_owned(),
-                message_id: Uuid::now_v7().to_string(),
-                messages,
-            },
-        );
+        let outgoing = RemoteMessages {
+            sender: batch.sender.clone(),
+            event_type: batch.event_type.to_owned(),
+            message_id: Uuid::now_v7().to_string(),
+            messages,
+        };
+        if let Err(err) = hook(state, &server, &outgoing).await {
+            warn!(%err, %server, "could not queue to-device messages for federation");
+        }
     }
 }

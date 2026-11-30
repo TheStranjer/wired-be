@@ -1,7 +1,5 @@
 //! Tests of the to-device inbox: storing, fetching since a position, and acking.
 
-use ruma::OwnedServerName;
-
 use super::*;
 use crate::test_fixtures::local_user;
 
@@ -232,16 +230,30 @@ async fn deleting_a_device_clears_its_inbox() {
     assert!(events.is_empty(), "the inbox went with the device");
 }
 
-/// The hook accepts messages and does nothing yet.
+/// The EDU of remote messages carries the sender, type, message id and the messages.
 #[test]
-fn the_remote_hook_is_a_no_op() {
-    let server = OwnedServerName::try_from("remote.example").expect("a server name");
+fn the_edu_carries_the_batch() {
     let messages = RemoteMessages {
         sender: OwnedUserId::try_from("@a:test.example").expect("a user id"),
         event_type: "m.dummy".to_owned(),
-        message_id: "id".to_owned(),
-        messages: Messages::new(),
+        message_id: "id-1".to_owned(),
+        messages: Messages::from([(
+            "@b:remote.example".to_owned(),
+            DeviceContents::from([("*".to_owned(), content(1))]),
+        )]),
     };
-    queue_remote_to_device(&server, &messages);
-    assert_eq!(messages.event_type, "m.dummy", "the messages are untouched");
+
+    assert_eq!(
+        direct_to_device_edu(&messages),
+        json!({
+            "edu_type": "m.direct_to_device",
+            "content": {
+                "sender": "@a:test.example",
+                "type": "m.dummy",
+                "message_id": "id-1",
+                "messages": {"@b:remote.example": {"*": {"n": 1}}},
+            },
+        }),
+        "the spec's m.direct_to_device shape"
+    );
 }

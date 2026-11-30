@@ -164,7 +164,14 @@ pub(crate) async fn issue_token(
     #[cfg(feature = "matrix")]
     {
         if let Some(matrix_id) = new_device.as_deref() {
-            device_list::record_device_list_change(&mut *tx, matrix_id).await?;
+            let granted = Scopes::parse(&token.scopes);
+            match granted.matrix_device() {
+                Some(device_id) => {
+                    device_list::record_device_update(&mut *tx, matrix_id, device_id, false)
+                        .await?;
+                }
+                None => device_list::record_device_list_change(&mut *tx, matrix_id).await?,
+            }
         }
     }
     tx.commit().await?;

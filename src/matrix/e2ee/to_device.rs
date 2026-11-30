@@ -9,7 +9,8 @@
 //! `PUT /sendToDevice/{eventType}/{txnId}` idempotent.
 //!
 //! Messages for users of other servers go to [`queue_remote_to_device`],
-//! which federation implements. Synapse's equivalent is
+//! which queues them as `m.direct_to_device` EDUs; the ones other servers
+//! send arrive through `federation::edu::direct_to_device`. Synapse's equivalent is
 //! `synapse/handlers/devicemessage.py` and the `DeviceInboxWorkerStore`.
 
 use std::collections::BTreeMap;
@@ -19,7 +20,12 @@ use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::{error::AppResult, models::matrix_device};
+use crate::{
+    error::AppResult,
+    matrix::{federation::sender::Sender, sync::notifier::Wakeup},
+    models::{matrix_account, matrix_device},
+    state::AppState,
+};
 
 #[cfg(test)]
 mod tests;
@@ -80,11 +86,43 @@ pub struct RemoteMessages {
     pub messages: Messages,
 }
 
+/// The `edu_type` of the EDU that carries to-device messages between servers.
+pub const DIRECT_TO_DEVICE: &str = "m.direct_to_device";
+
+/// The `m.direct_to_device` EDU for `messages`.
+///
+/// Its content is `{sender, type, message_id, messages}`; the receiver
+/// de-duplicates by `message_id`.
+#[must_use]
+pub fn direct_to_device_edu(messages: &RemoteMessages) -> Value {
+    json!({
+        "edu_type": DIRECT_TO_DEVICE,
+        "content": {
+            "sender": messages.sender,
+            "type": messages.event_type,
+            "message_id": messages.message_id,
+            "messages": messages.messages,
+        },
+    })
+}
+
 /// Hands `messages` for users of `server` to federation.
 ///
-/// Federation sends them as an `m.direct_to_device` EDU; until it does this
-/// does nothing.
-pub const fn queue_remote_to_device(_server: &ServerName, _messages: &RemoteMessages) {}
+/// They are queued for `server` as one `m.direct_to_device` EDU and sent by
+/// the federation sender, which retries while the server is down.
+///
+/// # Errors
+///
+/// A database failure, or Matrix not running, arrives as an [`AppError`](crate::error::AppError).
+pub async fn queue_remote_to_device(
+    state: &AppState,
+    server: &ServerName,
+    messages: &RemoteMessages,
+) -> AppResult<()> {
+    Sender::of(state)?
+        .queue_edu(server.as_str(), &direct_to_device_edu(messages))
+        .await
+}
 
 /// Records that `device_id` of `user_id` sent transaction `txn_id`.
 ///
@@ -149,6 +187,46 @@ pub async fn store(
         .await?
         .rows_affected();
     Ok(written)
+}
+
+/// Writes the inboxes of the local `recipients`, returning those that got a message.
+///
+/// A user this server has no Matrix account for is skipped, as is a device a
+/// user lacks.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn store_for_users(
+    conn: &mut PgConnection,
+    recipients: &[(OwnedUserId, DeviceContents)],
+    header: Header<'_>,
+) -> AppResult<Vec<String>> {
+    let mut woken = Vec::new();
+    for (user_id, contents) in recipients {
+        let Some(account) =
+            matrix_account::get_by_localpart(&mut *conn, user_id.localpart()).await?
+        else {
+            continue;
+        };
+        if store(conn, account.user_id, header, contents).await? > 0 {
+            woken.push(user_id.to_string());
+        }
+    }
+    Ok(woken)
+}
+
+/// Wakes the `/sync` waiters of `users`, if Matrix is running.
+pub fn wake(state: &AppState, users: Vec<String>) {
+    if users.is_empty() {
+        return;
+    }
+    if let Some(matrix) = &state.matrix {
+        matrix.notifier.notify(Wakeup {
+            users,
+            rooms: Vec::new(),
+        });
+    }
 }
 
 /// The event JSON `/sync` delivers: `{sender, type, content}`.

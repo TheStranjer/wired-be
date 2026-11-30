@@ -32,11 +32,18 @@ use crate::{
     state::AppState,
 };
 
+pub mod federation;
+
 #[cfg(test)]
 mod tests;
 
 /// [`record_device_list_change`]: appends a change of the user to the stream.
 const RECORD_SQL: &str = "INSERT INTO matrix_device_list_stream (user_id) VALUES ($1)";
+
+/// [`record_device_update`]: appends a change of one device of the user.
+const RECORD_DEVICE_SQL: &str =
+    "INSERT INTO matrix_device_list_stream (user_id, device_id, deleted)
+     VALUES ($1, $2, $3)";
 
 /// [`device_list_changes`]: the candidates with a stream row after `$1` up to `$2`.
 const STREAMED_SQL: &str = "SELECT DISTINCT user_id FROM matrix_device_list_stream
@@ -102,6 +109,31 @@ pub async fn record_device_list_change<'e, E: PgExecutor<'e>>(
     Ok(())
 }
 
+/// Appends a change of the device `device_id` of `user_id` to the stream.
+///
+/// As [`record_device_list_change`], and the change also names the device, so
+/// [`notify_device_list_change`] can tell other servers which device changed.
+/// `deleted` says the device was removed.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn record_device_update<'e, E: PgExecutor<'e>>(
+    executor: E,
+    user_id: &str,
+    device_id: &str,
+    deleted: bool,
+) -> AppResult<()> {
+    sqlx::query(RECORD_DEVICE_SQL)
+        .bind(user_id)
+        .bind(device_id)
+        .bind(deleted)
+        .execute(executor)
+        .await
+        .map(drop)?;
+    Ok(())
+}
+
 /// The local users sharing a joined room with `user_id`, and `user_id` itself.
 async fn local_sharers(state: &AppState, user_id: &str) -> AppResult<Vec<String>> {
     let suffix = format!(":{}", state.config.matrix.server_name);
@@ -118,8 +150,10 @@ async fn local_sharers(state: &AppState, user_id: &str) -> AppResult<Vec<String>
 
 /// Wakes the `/sync` requests of `user_id` and of the local users sharing a room with them.
 ///
-/// Does nothing when Matrix is not running. A failure to find the users costs
-/// a log line: the change is already recorded, and the next sync finds it.
+/// For a local user it also queues the change for the other servers that
+/// share a room with them, as `m.device_list_update` EDUs (see [`federation`]).
+/// Does nothing when Matrix is not running. A failure costs a log line: the
+/// change is already recorded, and the next sync finds it.
 pub async fn notify_device_list_change(state: &AppState, user_id: &str) {
     let Some(matrix) = state.matrix.as_ref() else {
         return;
@@ -130,6 +164,9 @@ pub async fn notify_device_list_change(state: &AppState, user_id: &str) {
             rooms: Vec::new(),
         }),
         Err(err) => warn!(%err, "could not find who to wake for a device list change"),
+    }
+    if let Err(err) = federation::send_device_list_updates(state, user_id).await {
+        warn!(%err, user_id, "could not queue a device list update for federation");
     }
 }
 

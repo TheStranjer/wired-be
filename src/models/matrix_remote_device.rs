@@ -198,8 +198,14 @@ pub async fn cross_signing_keys<'e, E: PgExecutor<'e>>(
     Ok(rows)
 }
 
-/// Stores one cross-signing key of `user_id`.
-async fn insert_cross_signing(
+/// Stores one cross-signing key of `user_id`, replacing the one cached for `key_type`.
+///
+/// `key_type` is `master` or `self_signing`.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn insert_cross_signing(
     conn: &mut PgConnection,
     user_id: &str,
     key_type: &str,

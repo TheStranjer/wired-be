@@ -15,7 +15,7 @@ use crate::{
     config::Config,
     matrix::{state_handle::MatrixState, sync::notifier::WakeReason},
     models::{
-        matrix_device,
+        matrix_account, matrix_device,
         oauth_app::{NewOauthApp, create as create_app},
         oauth_token::{NewToken, create_token},
     },
@@ -301,6 +301,84 @@ async fn remote_recipients_are_not_stored_locally() {
     assert_eq!(rows, 0, "nothing in any local inbox");
 }
 
+/// The queued EDUs of the outbox: the destination and the EDU, oldest first.
+async fn queued_edus(pool: &PgPool) -> Vec<(String, Value)> {
+    sqlx::query_as(
+        "SELECT destination, payload FROM matrix_federation_outbox WHERE kind = 'edu' ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("the outbox reads")
+}
+
+/// A remote recipient's messages are queued as one `m.direct_to_device` EDU per server.
+#[tokio::test]
+async fn remote_recipients_are_queued_as_an_edu() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = app_state(db.pool()).await;
+    let alice = actor(db.pool(), "td_qa", "ALICEDEV").await;
+
+    let (status, body) = send(
+        &state,
+        &alice,
+        "txn1",
+        &json!({
+            "@far:remote.example": { "FARDEV": {"n": 1}, "*": {"n": 2} },
+            "@other:remote.example": { "*": {"n": 3} },
+            "@third:elsewhere.example": { "*": {"n": 4} },
+        }),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let queued = queued_edus(db.pool()).await;
+    let destinations: Vec<&str> = queued
+        .iter()
+        .map(|(server, _edu)| server.as_str())
+        .collect();
+    assert_eq!(
+        destinations,
+        ["elsewhere.example", "remote.example"],
+        "one EDU per server"
+    );
+    assert_eq!(queued.len(), 2, "two EDUs");
+    let (_server, edu) = &queued[1];
+    assert_eq!(edu["edu_type"], "m.direct_to_device", "{edu}");
+    let content = &edu["content"];
+    assert_eq!(content["sender"], alice.user_id, "{content}");
+    assert_eq!(content["type"], "m.test", "{content}");
+    assert!(
+        content["message_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()),
+        "a message id: {content}"
+    );
+    assert_eq!(
+        content["messages"],
+        json!({
+            "@far:remote.example": { "FARDEV": {"n": 1}, "*": {"n": 2} },
+            "@other:remote.example": { "*": {"n": 3} },
+        }),
+        "the remote server's users and their content"
+    );
+    let other_id = queued[0].1["content"]["message_id"].clone();
+    assert_ne!(other_id, content["message_id"], "message ids are unique");
+}
+
+/// A repeated transaction id queues nothing more.
+#[tokio::test]
+async fn a_repeated_txn_queues_no_second_edu() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = app_state(db.pool()).await;
+    let alice = actor(db.pool(), "td_qr", "ALICEDEV").await;
+    let messages = json!({ "@far:remote.example": { "*": {"n": 1} } });
+
+    let _first = send(&state, &alice, "txn1", &messages).await;
+    let _again = send(&state, &alice, "txn1", &messages).await;
+
+    assert_eq!(queued_edus(db.pool()).await.len(), 1, "queued once");
+}
+
 /// Splitting sorts local and remote recipients, grouping the remote ones by server.
 #[test]
 fn recipients_split_into_local_and_remote() {
@@ -366,7 +444,11 @@ thread_local! {
 }
 
 /// A hook that records its calls in [`CALLS`].
-fn record(server: &ServerName, messages: &RemoteMessages) {
+fn record<'a>(
+    _state: &'a AppState,
+    server: &'a ServerName,
+    messages: &'a RemoteMessages,
+) -> BoxFuture<'a, AppResult<()>> {
     CALLS.with_borrow_mut(|calls| {
         calls.push((
             server.to_string(),
@@ -374,11 +456,12 @@ fn record(server: &ServerName, messages: &RemoteMessages) {
             messages.messages.keys().cloned().collect(),
         ));
     });
+    Box::pin(std::future::ready(Ok(())))
 }
 
 /// Each remote server gets one call to the hook, with its own users.
-#[test]
-fn remote_recipients_are_routed_to_the_hook() {
+#[tokio::test]
+async fn remote_recipients_are_routed_to_the_hook() {
     let sender = OwnedUserId::try_from("@alice:here.example").expect("a user id");
     let one = Messages::from([("@b:there.example".to_owned(), DeviceContents::new())]);
     let two = Messages::from([("@c:other.example".to_owned(), DeviceContents::new())]);
@@ -393,7 +476,11 @@ fn remote_recipients_are_routed_to_the_hook() {
         ),
     ]);
 
-    route_remote(&sender, "m.room_key_request", remote, record);
+    let batch = Batch {
+        sender: &sender,
+        event_type: "m.room_key_request",
+    };
+    route_remote(&crate::test_support::lazy_state(), batch, remote, record).await;
 
     let calls = CALLS.with_borrow(Clone::clone);
     assert_eq!(
