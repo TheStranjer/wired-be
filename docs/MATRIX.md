@@ -324,10 +324,16 @@ tests/api/
   `(origin, txn_id)` is processed once: the answer is kept in
   `matrix_federation_txns` for 24 hours and a repeat gets it back, and an
   advisory lock per origin runs one transaction of an origin at a time. PDUs
-  go to the `PduHandler` and EDUs to the `EduHandlers` registry (one no-op
-  handler per type in `federation/edu/`, unknown types ignored); both are
-  `MatrixState::inbound`. The answer is `200 {"pdus": {event_id: {} |
-  {error}}}` even when some PDUs failed.
+  go to the `PduHandler` and EDUs to the `EduHandlers` registry (one handler
+  per type in `federation/edu/`, unknown types ignored; each is given the
+  `AppState`); both are `MatrixState::inbound`. The answer is `200 {"pdus":
+  {event_id: {} | {error}}}` even when some PDUs failed. `edu/typing.rs` and
+  `edu/receipt.rs` do both directions: a local user's typing and public
+  `m.read` receipts are queued as EDUs for the room's other servers
+  (`m.read.private` never leaves), and inbound ones are stored (typing for 30
+  seconds, receipts never backwards) for users on the origin who are joined,
+  in rooms a local user is joined to; anything else is ignored and logged at
+  debug.
 - **`events/`.** The event graph: storage of PDUs and their edges, the builder
   that makes and signs a local event, and the persist pipeline every event
   goes through, local or remote (checks, auth, soft failure, storage).
@@ -359,7 +365,8 @@ tests/api/
   is the typing stream position): `PUT /rooms/{roomId}/typing/{userId}`
   writes it, `typing_since` reads the rooms' typers for `/sync`, expired rows
   are filtered at read time and swept every minute on `matrix_background`, and
-  `on_typing_changed` is the no-op hook federation will fill.
+  `on_typing_changed` sends a local user's typing to the other servers.
+  `ephemeral/receipts.rs`'s `on_receipt` does the same for public receipts.
 - **Tables** are prefixed `matrix_` (decision 18). The main table is
   `matrix_accounts`, one row per local account on the protocol. Models live in
   `src/models/matrix_*.rs`, one file per table family, and are the only code

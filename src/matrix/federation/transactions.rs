@@ -29,7 +29,6 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sqlx::PgPool;
 use tracing::{info, warn};
 
 use self::pdu::{AcceptingPduHandler, PduHandler};
@@ -121,7 +120,12 @@ async fn process_pdus(handlers: &FederationHandlers, origin: &str, pdus: &[Value
 }
 
 /// Hands every EDU to the handler of its type; unknown types are ignored.
-async fn process_edus(handlers: &FederationHandlers, origin: &str, edus: &[Value]) {
+async fn process_edus(
+    state: &AppState,
+    handlers: &FederationHandlers,
+    origin: &str,
+    edus: &[Value],
+) {
     let no_content = Value::Null;
     for edu in edus {
         let Some(edu_type) = edu.get("edu_type").and_then(Value::as_str) else {
@@ -129,7 +133,11 @@ async fn process_edus(handlers: &FederationHandlers, origin: &str, edus: &[Value
             continue;
         };
         let content = edu.get("content").unwrap_or(&no_content);
-        if let Err(error) = handlers.edu.dispatch(origin, edu_type, content).await {
+        if let Err(error) = handlers
+            .edu
+            .dispatch(state, origin, edu_type, content)
+            .await
+        {
             warn!(%origin, edu_type, %error, "an EDU was not handled");
         }
     }
@@ -140,20 +148,24 @@ async fn process_edus(handlers: &FederationHandlers, origin: &str, edus: &[Value
 /// Holds the origin's lock from before the lookup until the answer is stored,
 /// so a second transaction of the origin waits and a repeat finds the answer.
 async fn receive(
-    pool: &PgPool,
+    state: &AppState,
     handlers: &FederationHandlers,
     origin: &str,
     txn_id: &str,
     transaction: &Transaction,
 ) -> Result<Value, MatrixError> {
-    let mut db = pool.begin().await.map_err(|err| store::db_failure(&err))?;
+    let mut db = state
+        .db
+        .begin()
+        .await
+        .map_err(|err| store::db_failure(&err))?;
     store::lock(&mut db, origin).await?;
     store::sweep(&mut db).await?;
     if let Some(stored) = store::find(&mut db, origin, txn_id).await? {
         return Ok(stored);
     }
     let response = process_pdus(handlers, origin, &transaction.pdus).await;
-    process_edus(handlers, origin, &transaction.edus).await;
+    process_edus(state, handlers, origin, &transaction.edus).await;
     store::save(&mut db, origin, txn_id, &response).await?;
     db.commit().await.map_err(|err| store::db_failure(&err))?;
     Ok(response)
@@ -184,7 +196,7 @@ async fn send(
         .as_ref()
         .ok_or_else(|| MatrixError::unknown("Matrix federation is not running"))?;
     let response = receive(
-        &state.db,
+        &state,
         &matrix.inbound,
         origin.as_str(),
         &txn_id,

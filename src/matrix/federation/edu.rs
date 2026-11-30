@@ -4,7 +4,9 @@
 //! registry maps each `edu_type` to the [`EduHandler`] that takes its
 //! `content`; a type with no handler is ignored, as the spec asks. Every
 //! type this server knows has its own file here, a no-op until the change
-//! that implements it replaces the file's handler.
+//! that implements it replaces the file's handler. Each handler is given the
+//! [`AppState`] it works on, and `m.typing` and `m.receipt` also send: their
+//! files hold the outbound EDUs of local typing and receipts.
 
 pub mod device_list_update;
 pub mod direct_to_device;
@@ -17,6 +19,13 @@ use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use futures::future::BoxFuture;
 use serde_json::Value;
+use tracing::debug;
+
+use super::sender::Sender;
+use crate::{error::AppResult, models::matrix_room_state, state::AppState};
+
+#[cfg(test)]
+mod test_world;
 
 /// Takes the `content` of the EDUs of one type.
 pub trait EduHandler: fmt::Debug + Send + Sync {
@@ -28,9 +37,114 @@ pub trait EduHandler: fmt::Debug + Send + Sync {
     /// still succeeds, EDUs are best effort.
     fn handle_edu<'a>(
         &'a self,
+        state: &'a AppState,
         origin: &'a str,
         content: &'a Value,
     ) -> BoxFuture<'a, Result<(), String>>;
+}
+
+/// Whether `user_id` (`@local:server`) is on the server `server`.
+#[must_use]
+pub fn is_on_server(user_id: &str, server: &str) -> bool {
+    user_id
+        .split_once(':')
+        .is_some_and(|(_, user_server)| user_server.eq_ignore_ascii_case(server))
+}
+
+/// The servers with a joined member of `room_id`, this one left out.
+///
+/// # Errors
+///
+/// Any database failure.
+async fn other_servers(state: &AppState, room_id: &str) -> AppResult<Vec<String>> {
+    let own = &state.config.matrix.server_name;
+    let servers = matrix_room_state::joined_servers(&state.db, room_id).await?;
+    Ok(servers
+        .into_iter()
+        .filter(|server| !server.eq_ignore_ascii_case(own))
+        .collect())
+}
+
+/// Queues `edu` for every other server in `room_id`.
+///
+/// Does nothing when `user_id` is not a local user (an EDU is only ever sent
+/// about our own users) or Matrix is not loaded.
+///
+/// # Errors
+///
+/// Any database failure.
+pub(super) async fn queue_to_room(
+    state: &AppState,
+    room_id: &str,
+    user_id: &str,
+    edu: &Value,
+) -> AppResult<()> {
+    if !is_on_server(user_id, &state.config.matrix.server_name) {
+        debug!(room_id, user_id, "not sending an EDU about a remote user");
+        return Ok(());
+    }
+    if state.matrix.is_none() {
+        debug!(room_id, "not sending an EDU: Matrix is not loaded");
+        return Ok(());
+    }
+    let sender = Sender::of(state)?;
+    for destination in other_servers(state, room_id).await? {
+        sender.queue_edu(&destination, edu).await?;
+    }
+    Ok(())
+}
+
+/// Whether an EDU of `origin` about `user_id` in `room_id` should be applied.
+///
+/// It should when this server is in the room (a local user is joined), the
+/// user is on the origin and the user is joined. Otherwise the EDU is ignored
+/// and the reason logged at debug.
+///
+/// # Errors
+///
+/// The database failure, as a message.
+pub(super) async fn applies_to(
+    state: &AppState,
+    origin: &str,
+    room_id: &str,
+    user_id: &str,
+) -> Result<bool, String> {
+    if !is_on_server(user_id, origin) {
+        debug!(
+            origin,
+            room_id, user_id, "ignoring an EDU about a user not on the origin"
+        );
+        return Ok(false);
+    }
+    if !is_in_room(state, room_id).await? {
+        debug!(origin, room_id, "ignoring an EDU for a room we are not in");
+        return Ok(false);
+    }
+    let joined = matrix_room_state::is_joined(&state.db, room_id, user_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    if !joined {
+        debug!(
+            origin,
+            room_id, user_id, "ignoring an EDU about a user not in the room"
+        );
+    }
+    Ok(joined)
+}
+
+/// Whether a local user is joined to `room_id`.
+///
+/// # Errors
+///
+/// The database failure, as a message.
+async fn is_in_room(state: &AppState, room_id: &str) -> Result<bool, String> {
+    let own = &state.config.matrix.server_name;
+    let servers = matrix_room_state::joined_servers(&state.db, room_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(servers
+        .iter()
+        .any(|server| server.eq_ignore_ascii_case(own)))
 }
 
 /// The handler of every EDU type, by `edu_type`.
@@ -70,6 +184,7 @@ impl EduHandlers {
     /// The handler's message when it fails.
     pub async fn dispatch(
         &self,
+        state: &AppState,
         origin: &str,
         edu_type: &str,
         content: &Value,
@@ -77,7 +192,10 @@ impl EduHandlers {
         let Some(handler) = self.get(edu_type) else {
             return Ok(false);
         };
-        handler.handle_edu(origin, content).await.map(|()| true)
+        handler
+            .handle_edu(state, origin, content)
+            .await
+            .map(|()| true)
     }
 }
 
@@ -109,6 +227,18 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::test_support::lazy_state;
+
+    /// A user is on the server named after the first colon of their ID.
+    #[test]
+    fn a_user_is_on_the_server_after_the_first_colon() {
+        assert!(is_on_server("@a:b.test", "b.test"), "same server");
+        assert!(is_on_server("@a:B.test", "b.TEST"), "case is ignored");
+        assert!(is_on_server("@a:b.test:8448", "b.test:8448"), "with a port");
+        assert!(!is_on_server("@a:b.test", "c.test"), "another server");
+        assert!(!is_on_server("@a:b.test:8448", "b.test"), "another port");
+        assert!(!is_on_server("nocolon", "b.test"), "no server part");
+    }
 
     /// The default registry knows exactly the six spec types.
     #[test]
@@ -131,20 +261,25 @@ mod tests {
     #[tokio::test]
     async fn dispatch_reports_whether_a_handler_took_the_edu() {
         let registry = EduHandlers::default();
+        let state = lazy_state();
         let content = json!({});
         assert_eq!(
-            registry.dispatch("a.test", "m.typing", &content).await,
+            registry
+                .dispatch(&state, "a.test", "m.presence", &content)
+                .await,
             Ok(true),
             "a known type"
         );
         assert_eq!(
-            registry.dispatch("a.test", "m.unknown", &content).await,
+            registry
+                .dispatch(&state, "a.test", "m.unknown", &content)
+                .await,
             Ok(false),
             "an unknown type"
         );
         assert_eq!(
             EduHandlers::empty()
-                .dispatch("a.test", "m.typing", &content)
+                .dispatch(&state, "a.test", "m.presence", &content)
                 .await,
             Ok(false),
             "an empty registry"
