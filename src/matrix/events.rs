@@ -11,4 +11,5 @@ pub mod auth_select;
 pub mod builder;
 pub mod client_format;
 pub mod clock;
+pub mod render;
 pub mod visibility;
