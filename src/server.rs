@@ -181,7 +181,7 @@ async fn with_matrix(state: AppState) -> Result<AppState, Box<dyn Error + Send +
     if !state.config.protocols.contains(ProtocolId::Matrix) {
         return Ok(state);
     }
-    let matrix = MatrixState::load(&state.db, &state.config.matrix).await?;
+    let matrix = MatrixState::load(&state.db, &state.config.matrix, &state.http_client).await?;
     info!(
         key_id = %matrix.signing_key.key_id,
         server_name = %matrix.signing_key.server_name,

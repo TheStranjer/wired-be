@@ -18,6 +18,7 @@ use tower::ServiceExt as _;
 use super::*;
 use crate::{
     config::{Config, MatrixSigningKey},
+    http_client::HttpClient,
     models::matrix_server_key::NewServerKey,
 };
 
@@ -27,7 +28,7 @@ const REMOTE_VALID_UNTIL: i64 = 4_000_000_000_000;
 /// An app state with the Matrix state loaded over `pool`.
 async fn app_state(pool: &PgPool) -> AppState {
     let config = Config::for_tests();
-    let matrix = MatrixState::load(pool, &config.matrix)
+    let matrix = MatrixState::load(pool, &config.matrix, &HttpClient::from(&config))
         .await
         .expect("the Matrix state loads");
     AppState {
