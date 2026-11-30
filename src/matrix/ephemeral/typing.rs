@@ -16,7 +16,8 @@
 //!   at once. [`sweep`] (job kind [`KIND_SWEEP`], every minute on
 //!   `matrix_background`) turns the timeouts it finds into changes `/sync`
 //!   can report, wakes those rooms and deletes old records.
-//! - [`on_typing_changed`] is the hook federation will call.
+//! - [`on_typing_changed`] is the hook that sends a local user's typing to
+//!   the other servers in the room.
 //!
 //! Every function that depends on the time takes it as an argument, so a test
 //! sets the clock instead of waiting.
@@ -31,14 +32,17 @@ use std::{
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{
     jobs::{
         AttemptInfo, HandlerFuture, JobErrorExt as _, QUEUE_MATRIX_BACKGROUND,
         scheduler::PeriodicJob,
     },
-    matrix::sync::notifier::{MatrixNotifier, Wakeup},
+    matrix::{
+        federation::edu::typing::send as send_typing,
+        sync::notifier::{MatrixNotifier, Wakeup},
+    },
     models::matrix_typing::{self, TypingRow},
     state::AppState,
 };
@@ -160,11 +164,18 @@ pub fn wake_rooms(notifier: &MatrixNotifier, rooms: Vec<String>) {
     });
 }
 
-/// Called when the typers of `room` changed to `users`, by federation.
+/// Called when the local user `user_id` started or stopped typing in `room_id`.
 ///
-/// Federation will use it to send `m.typing` EDUs to the servers in the room
-/// and to apply those it receives. For now it does nothing.
-pub const fn on_typing_changed(_room: &str, _users: &[String]) {}
+/// Sends an `m.typing` EDU to the room's other servers (see
+/// [`federation::edu::typing`](crate::matrix::federation::edu::typing)). A
+/// failure is logged, never returned: typing is best effort and must not fail
+/// the client's request. It is called for a client's refresh of a running
+/// timer too, as the EDU has no timeout and the other servers expire it.
+pub async fn on_typing_changed(state: &AppState, room_id: &str, user_id: &str, typing: bool) {
+    if let Err(error) = send_typing(state, room_id, user_id, typing).await {
+        warn!(room_id, user_id, %error, "could not queue a typing EDU");
+    }
+}
 
 /// What one pass of [`sweep`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

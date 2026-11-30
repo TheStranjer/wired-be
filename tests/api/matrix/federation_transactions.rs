@@ -22,6 +22,7 @@ use wired_be::{
         },
         room_version::SupportedRoomVersion,
     },
+    state::AppState,
     test_db::TestDb,
 };
 
@@ -113,6 +114,7 @@ impl PduHandler for Recorder {
 impl EduHandler for Recorder {
     fn handle_edu<'a>(
         &'a self,
+        _state: &'a AppState,
         origin: &'a str,
         content: &'a Value,
     ) -> BoxFuture<'a, Result<(), String>> {

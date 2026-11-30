@@ -108,10 +108,11 @@ fn the_timeout_is_raised_to_the_floor_and_capped() {
     );
 }
 
-#[test]
-fn the_federation_hook_is_a_no_op() {
-    on_typing_changed(ROOM, &[ALICE.to_owned()]);
-    on_typing_changed(ROOM, &[]);
+#[tokio::test]
+async fn the_federation_hook_without_matrix_does_nothing() {
+    let state = crate::test_support::lazy_state();
+    on_typing_changed(&state, ROOM, ALICE, true).await;
+    on_typing_changed(&state, ROOM, ALICE, false).await;
 }
 
 #[tokio::test]

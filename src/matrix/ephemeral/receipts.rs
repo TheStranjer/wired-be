@@ -19,11 +19,13 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tracing::warn;
 
 use crate::{
     error::{AppError, AppResult},
     matrix::{
         error::MatrixError,
+        federation::edu::receipt::send as send_receipt,
         sync::{
             account_data::{AccountDataKey, set_account_data},
             notifier::Wakeup,
@@ -81,11 +83,23 @@ pub struct ReadMarkers {
     pub read_private: Option<String>,
 }
 
-/// Federation hook: a local user's public read receipt changed.
+/// Federation hook: a local user's public read receipt changed, at `ts`.
 ///
-/// A no-op until receipts are sent to other servers; it is not called for
-/// private receipts or the fully-read marker, which never leave this server.
-pub const fn on_receipt(_room_id: &str, _user_id: &str, _event_id: &str) {}
+/// Sends an `m.receipt` EDU to the room's other servers (see
+/// [`federation::edu::receipt`](crate::matrix::federation::edu::receipt)). It
+/// is not called for private receipts or the fully-read marker, which never
+/// leave this server. A failure is logged, never returned: the receipt is
+/// stored and the client's request succeeds regardless.
+pub async fn on_receipt(state: &AppState, request: &ReceiptRequest<'_>, ts: i64) {
+    if let Err(error) = send_receipt(state, request, ts).await {
+        warn!(
+            room_id = request.room_id,
+            user_id = request.user_id,
+            %error,
+            "could not queue a receipt EDU"
+        );
+    }
+}
 
 /// The `m.receipt` events `viewer` has not seen, per room, and the new position.
 ///
@@ -254,7 +268,7 @@ async fn apply(state: &AppState, request: &ReceiptRequest<'_>) -> Result<(), Mat
     }
     let public = request.receipt_type == READ;
     if public {
-        on_receipt(request.room_id, request.user_id, request.event_id);
+        on_receipt(state, request, new.ts).await;
     }
     if let Some(matrix) = &state.matrix {
         matrix.notifier.notify(if public {

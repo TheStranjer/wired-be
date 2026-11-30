@@ -164,7 +164,8 @@ async fn put_status(
 ///
 /// A user may only set their own state (403 otherwise), and only in a room
 /// they are joined to (403). The room's waiting `/sync` requests are woken
-/// when the room's typers changed.
+/// when the room's typers changed, and the other servers in the room are sent
+/// an `m.typing` EDU.
 async fn put_typing(
     State(state): State<AppState>,
     caller: MatrixUser,
@@ -186,6 +187,9 @@ async fn put_typing(
         typing::stop_typing(&state.db, &room_id, &user_id, now).await
     };
     let changed = outcome.map_err(database_error)?;
+    if body.typing || changed {
+        typing::on_typing_changed(&state, &room_id, &user_id, body.typing).await;
+    }
     if changed {
         typing::wake_rooms(notifier, vec![room_id]);
     }
