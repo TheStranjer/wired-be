@@ -87,6 +87,12 @@ ON CONFLICT DO NOTHING";
 const MAX_STREAM_ORDERING_SQL: &str =
     "SELECT max(stream_ordering) FROM matrix_events WHERE room_id = $1";
 
+/// [`last_at_or_before`]: the room's newest non-outlier event at or before a position.
+const LAST_AT_OR_BEFORE_SQL: &str = "SELECT * FROM matrix_events
+     WHERE room_id = $1 AND stream_ordering <= $2 AND NOT outlier
+  ORDER BY stream_ordering DESC
+     LIMIT 1";
+
 /// One row of `matrix_events`: a stored event and its bookkeeping.
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub struct MatrixEvent {
@@ -335,6 +341,25 @@ pub async fn max_stream_ordering<'e, E: PgExecutor<'e>>(
         .fetch_one(executor)
         .await?;
     Ok(max)
+}
+
+/// The room's newest non-outlier event with `stream_ordering <= position`, or `None`.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn last_at_or_before<'e, E: PgExecutor<'e>>(
+    executor: E,
+    room_id: &str,
+    position: i64,
+) -> AppResult<Option<MatrixEvent>> {
+    let found = sqlx::query_as::<_, MatrixEvent>(LAST_AT_OR_BEFORE_SQL)
+        .bind(room_id)
+        .bind(position)
+        .fetch_optional(executor)
+        .await?;
+    Ok(found)
 }
 
 #[cfg(test)]
