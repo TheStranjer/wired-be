@@ -15,6 +15,7 @@
 //!   device lists of remote users that share a room with a local user.
 //! * [`device_list`]: the stream of device-list changes, whom it wakes, and
 //!   what changed for a user between two sync tokens.
+//! * [`devices`]: deleting a device with its token, keys, inbox and pushers.
 //! * [`to_device`]: the per-device to-device message inbox.
 //! * [`user_devices`]: a local user's devices and signing keys, for
 //!   `GET /user/devices/{userId}` over federation.
@@ -24,6 +25,7 @@
 pub mod claim;
 pub mod cross_signing;
 pub mod device_list;
+pub mod devices;
 pub mod keys;
 pub mod query;
 pub mod remote;

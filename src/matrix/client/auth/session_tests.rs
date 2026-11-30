@@ -773,3 +773,86 @@ async fn deleting_devices_is_a_device_list_change() {
         "the rest deleted"
     );
 }
+
+/// What a device owns besides its row: one device key, one-time key, fallback key and inbox row.
+async fn give_keys_and_inbox(pool: &PgPool, user_id: Uuid, device_id: &str) {
+    let key = json!({"key": "value"});
+    for sql in [
+        "INSERT INTO matrix_device_keys (user_id, device_id, key_json) VALUES ($1, $2, $3)",
+        "INSERT INTO matrix_one_time_keys (user_id, device_id, algorithm, key_id, key_json)
+           VALUES ($1, $2, 'signed_curve25519', 'AAAA', $3)",
+        "INSERT INTO matrix_fallback_keys (user_id, device_id, algorithm, key_id, key_json)
+           VALUES ($1, $2, 'signed_curve25519', 'BBBB', $3)",
+        "INSERT INTO matrix_device_inbox (user_id, device_id, message_json) VALUES ($1, $2, $3)",
+    ] {
+        sqlx::query(sql)
+            .bind(user_id)
+            .bind(device_id)
+            .bind(&key)
+            .execute(pool)
+            .await
+            .map(drop)
+            .expect("the row inserts");
+    }
+}
+
+/// How many of the rows [`give_keys_and_inbox`] stored `user_id` still has.
+async fn keys_and_inbox_rows(pool: &PgPool, user_id: Uuid) -> i64 {
+    sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM matrix_device_keys WHERE user_id = $1)
+              + (SELECT count(*) FROM matrix_one_time_keys WHERE user_id = $1)
+              + (SELECT count(*) FROM matrix_fallback_keys WHERE user_id = $1)
+              + (SELECT count(*) FROM matrix_device_inbox WHERE user_id = $1)",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await
+    .expect("the rows count")
+}
+
+/// Logging out uses the shared device cleanup: keys and inbox go, other devices' stay.
+#[tokio::test]
+async fn logout_and_logout_all_delete_the_keys_and_inbox_of_the_device() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = app_state(db.pool());
+    let alice = account(db.pool(), "alice").await;
+    let first = log_in(&state, "alice", &json!({})).await;
+    let second = log_in(&state, "alice", &json!({})).await;
+    give_keys_and_inbox(db.pool(), alice.id, text(&first, "device_id")).await;
+    give_keys_and_inbox(db.pool(), alice.id, text(&second, "device_id")).await;
+    assert_eq!(
+        keys_and_inbox_rows(db.pool(), alice.id).await,
+        8,
+        "both stocked"
+    );
+
+    let (status, _body) = send(
+        &state,
+        Method::POST,
+        "/v3/logout",
+        Some(text(&first, "access_token")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "logout");
+    assert_eq!(
+        keys_and_inbox_rows(db.pool(), alice.id).await,
+        4,
+        "only the other device's rows are left"
+    );
+
+    let (all, _all_body) = send(
+        &state,
+        Method::POST,
+        "/v3/logout/all",
+        Some(text(&second, "access_token")),
+        None,
+    )
+    .await;
+    assert_eq!(all, StatusCode::OK, "logout all");
+    assert_eq!(
+        keys_and_inbox_rows(db.pool(), alice.id).await,
+        0,
+        "none left"
+    );
+}
