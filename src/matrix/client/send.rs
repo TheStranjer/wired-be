@@ -1,14 +1,223 @@
-//! Client API event sending endpoints.
+//! `PUT /v3/rooms/{roomId}/send/{eventType}/{txnId}`: send a room event.
 //!
-//! Will hold `PUT /rooms/{roomId}/send/{eventType}/{txnId}` and
-//! `/rooms/{roomId}/redact/{eventId}/{txnId}`, with transaction-ID
-//! idempotency.
+//! The client picks a transaction ID per send. A retry with the same ID from
+//! the same device (the same user and device) answers with the event ID of the
+//! first send and sends nothing, so a lost answer never double-posts. The
+//! handler looks the transaction up first; otherwise it builds the event,
+//! checks its size, persists it, and records the transaction. [`txn_id_for`]
+//! is the reverse lookup: the event renderer calls it so the sending device
+//! sees `unsigned.transaction_id` when it reads the event back.
+//!
+//! Refused:
+//! - a state event type (400 `M_INVALID_PARAM`; those belong on the state
+//!   endpoint), and `m.room.redaction` (it has its own endpoint);
+//! - an event whose whole PDU, signatures included, is over
+//!   [`MAX_PDU_BYTES`] (413 `M_TOO_LARGE`);
+//! - an event the room's auth rules reject (403 `M_FORBIDDEN` with the
+//!   reason). Nothing is recorded then, so a retry is judged again.
+//!
+//! `m.room.encrypted` is an ordinary message type with opaque content. Sends
+//! count against the message bucket, [`MATRIX_MESSAGE`]. Two retries that
+//! race each other before the first is recorded may both send; the later
+//! recording loses and answers with the first event's ID. A job on
+//! `matrix_background` ([`sweep_job`]) forgets transactions after a day.
 
-use axum::Router;
+mod expiry;
+#[cfg(test)]
+mod tests;
 
-use crate::state::AppState;
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    routing::put,
+};
+use chrono::Utc;
+use serde_json::{Value, json};
 
-/// The send area's routes; empty until they land.
-pub fn router() -> Router<AppState> {
-    Router::new()
+pub use self::expiry::{KIND_SWEEP, handle_sweep, sweep, sweep_job};
+pub use crate::models::matrix_event_txn::txn_id_for;
+use crate::{
+    error::AppError,
+    matrix::{
+        auth::MatrixUser,
+        error::MatrixError,
+        events::{
+            builder::{BuildRequest, Pdu, build_event},
+            check::Verdict,
+            clock::{EventClock, SystemEventClock},
+            persist::{PersistOptions, PersistOutcome, persist_event},
+        },
+        json::MatrixJson,
+        rate_limit::{MATRIX_MESSAGE, matrix_rate_limit},
+    },
+    models::matrix_event_txn::{self, NewTxn},
+    state::AppState,
+};
+
+/// The largest event the server sends: the canonical JSON of the whole PDU, in bytes.
+pub const MAX_PDU_BYTES: usize = 65_536;
+
+/// How close to [`MAX_PDU_BYTES`] a content may be for a build failure to count as "too large".
+///
+/// Signing refuses an event that is too large to hash, before the whole PDU's
+/// size can be read; the fields around the content are well under this.
+const NEAR_LIMIT_MARGIN: usize = 8_192;
+
+/// The event types that are state events: they are set through the state endpoint.
+const STATE_TYPES: &[&str] = &[
+    "m.room.create",
+    "m.room.member",
+    "m.room.power_levels",
+    "m.room.join_rules",
+    "m.room.history_visibility",
+    "m.room.guest_access",
+    "m.room.name",
+    "m.room.topic",
+    "m.room.avatar",
+    "m.room.canonical_alias",
+    "m.room.encryption",
+    "m.room.server_acl",
+    "m.room.tombstone",
+    "m.room.third_party_invite",
+    "m.room.pinned_events",
+    "m.space.child",
+    "m.space.parent",
+];
+
+/// The send area's routes.
+///
+/// `state` is handed to the rate limiter.
+pub fn router(state: &AppState) -> Router<AppState> {
+    Router::new().route(
+        "/v3/rooms/{room_id}/send/{event_type}/{txn_id}",
+        put(send_event).layer(matrix_rate_limit(state, MATRIX_MESSAGE)),
+    )
+}
+
+/// Refuses an event type that does not belong on this endpoint.
+fn check_type(event_type: &str) -> Result<(), MatrixError> {
+    if STATE_TYPES.contains(&event_type) {
+        return Err(MatrixError::invalid_param(&format!(
+            "{event_type} is a state event type: set it with the state endpoint"
+        )));
+    }
+    if event_type == "m.room.redaction" {
+        return Err(MatrixError::invalid_param(
+            "Redactions are sent with PUT /rooms/{roomId}/redact/{eventId}/{txnId}",
+        ));
+    }
+    Ok(())
+}
+
+/// The 413 for an event of `size` bytes.
+fn too_large(size: usize) -> MatrixError {
+    MatrixError::too_large(&format!(
+        "Event is too large: {size} bytes, the limit is {MAX_PDU_BYTES}"
+    ))
+}
+
+/// Refuses an event whose whole PDU is over [`MAX_PDU_BYTES`].
+fn check_size(pdu: &Pdu) -> Result<(), MatrixError> {
+    let size = serde_json::to_vec(&pdu.json)
+        .map_err(|source| MatrixError::unknown(&format!("The event is not JSON: {source}")))?
+        .len();
+    if size > MAX_PDU_BYTES {
+        return Err(too_large(size));
+    }
+    Ok(())
+}
+
+/// Builds and persists the event `request` describes; returns its event ID.
+///
+/// The room's auth rules decide: a rejected or soft-failed event is the
+/// sender's doing and answers 403.
+async fn build_and_persist(
+    state: &AppState,
+    clock: &dyn EventClock,
+    request: &BuildRequest<'_>,
+) -> Result<String, MatrixError> {
+    let content_size = serde_json::to_vec(request.content)
+        .map_err(|source| MatrixError::unknown(&format!("The content is not JSON: {source}")))?
+        .len();
+    if content_size > MAX_PDU_BYTES {
+        return Err(too_large(content_size));
+    }
+    let pdu = match build_event(state, clock, request).await {
+        Ok(built) => built,
+        Err(AppError::Internal(_)) if content_size + NEAR_LIMIT_MARGIN > MAX_PDU_BYTES => {
+            return Err(too_large(content_size));
+        }
+        Err(other) => return Err(other.into()),
+    };
+    check_size(&pdu)?;
+    match persist_event(state, pdu.version, &pdu, PersistOptions::default()).await? {
+        PersistOutcome::Persisted {
+            event_id,
+            verdict: Verdict::Accepted,
+            ..
+        } => Ok(event_id),
+        PersistOutcome::Persisted {
+            verdict: Verdict::Rejected { reason },
+            ..
+        } => Err(MatrixError::forbidden(&reason)),
+        PersistOutcome::Persisted {
+            verdict: Verdict::SoftFailed { reason },
+            ..
+        } => Err(MatrixError::forbidden(&format!(
+            "The event was soft-failed: {reason}"
+        ))),
+        PersistOutcome::AlreadyKnown => Err(MatrixError::unknown("The event was stored already")),
+    }
+}
+
+/// `PUT /v3/rooms/{roomId}/send/{eventType}/{txnId}`: the new event's ID.
+async fn send_event(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    Path((room_id, event_type, txn_id)): Path<(String, String, String)>,
+    MatrixJson(content): MatrixJson<Value>,
+) -> Result<Json<Value>, MatrixError> {
+    let user_id = caller.user_id.as_str();
+    let device_id = caller.device_id.as_str();
+    if let Some(event_id) = matrix_event_txn::get(&state.db, user_id, device_id, &txn_id).await? {
+        return Ok(Json(json!({ "event_id": event_id })));
+    }
+    check_type(&event_type)?;
+    if !content.is_object() {
+        return Err(MatrixError::bad_json(
+            "The event content must be a JSON object",
+        ));
+    }
+    let sent = build_and_persist(
+        &state,
+        &SystemEventClock,
+        &BuildRequest {
+            room_id: &room_id,
+            sender: user_id,
+            event_type: &event_type,
+            state_key: None,
+            content: &content,
+            redacts: None,
+        },
+    )
+    .await?;
+    let recorded = matrix_event_txn::insert(
+        &state.db,
+        &NewTxn {
+            user_id,
+            device_id,
+            txn_id: &txn_id,
+            event_id: &sent,
+            inserted_at: Utc::now(),
+        },
+    )
+    .await?;
+    let event_id = if recorded {
+        sent
+    } else {
+        matrix_event_txn::get(&state.db, user_id, device_id, &txn_id)
+            .await?
+            .ok_or_else(|| AppError::Internal("a recorded transaction vanished".to_owned()))?
+    };
+    Ok(Json(json!({ "event_id": event_id })))
 }

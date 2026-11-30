@@ -35,7 +35,10 @@ use crate::{
     matrix::{
         auth::MatrixUser,
         error::MatrixError,
-        events::{render::render_events, visibility::filter_for_user},
+        events::{
+            render::{Requester, render_events_for},
+            visibility::filter_for_user,
+        },
         sync::token::{StreamToken, TopologicalToken},
     },
     models::{
@@ -405,13 +408,11 @@ async fn answer(
     } else {
         collect(&mut conn, user_id, base, limit).await?
     };
-    let chunk = render_events(
-        &mut conn,
-        Some(caller.device_id.as_str()),
-        &page.events,
-        now_ms(),
-    )
-    .await?;
+    let requester = Requester {
+        user_id: caller.user_id.as_str(),
+        device_id: caller.device_id.as_str(),
+    };
+    let chunk = render_events_for(&mut conn, requester, &page.events, now_ms()).await?;
     let depth = query.recurse.map(|_flag| max_depth);
     Ok(Json(body_of(chunk, page.next, query.from, depth)))
 }

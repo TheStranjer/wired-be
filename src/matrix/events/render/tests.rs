@@ -115,6 +115,71 @@ async fn an_event_renders_as_a_client_event() {
 }
 
 #[tokio::test]
+async fn the_sending_device_sees_its_transaction_id_and_others_do_not() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    room(db.pool(), ROOM, "11").await;
+    let stored = message(db.pool(), ROOM, "$plain", "hello").await;
+    let written = matrix_event_txn::insert(
+        db.pool(),
+        &matrix_event_txn::NewTxn {
+            user_id: "@alice:example.test",
+            device_id: "DEVICE",
+            txn_id: "txn-1",
+            event_id: "$plain",
+            inserted_at: chrono::Utc::now(),
+        },
+    )
+    .await
+    .expect("the transaction records");
+    assert!(written, "the row was written");
+    let mut conn = db.pool().acquire().await.expect("a connection");
+
+    let own = render_events_for(
+        &mut conn,
+        Requester {
+            user_id: "@alice:example.test",
+            device_id: "DEVICE",
+        },
+        std::slice::from_ref(&stored),
+        NOW,
+    )
+    .await
+    .expect("renders");
+    let other_device = render_events_for(
+        &mut conn,
+        Requester {
+            user_id: "@alice:example.test",
+            device_id: "OTHER",
+        },
+        std::slice::from_ref(&stored),
+        NOW,
+    )
+    .await
+    .expect("renders");
+    let anonymous = render_events(&mut conn, None, &[stored], NOW)
+        .await
+        .expect("renders");
+
+    assert_eq!(
+        own.first().expect("one event")["unsigned"]["transaction_id"],
+        "txn-1",
+        "the sending device gets the transaction id"
+    );
+    assert!(
+        other_device.first().expect("one event")["unsigned"]
+            .get("transaction_id")
+            .is_none(),
+        "another device does not"
+    );
+    assert!(
+        anonymous.first().expect("one event")["unsigned"]
+            .get("transaction_id")
+            .is_none(),
+        "no requester, no transaction id"
+    );
+}
+
+#[tokio::test]
 async fn a_redacted_event_carries_its_redaction() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     room(db.pool(), ROOM, "11").await;

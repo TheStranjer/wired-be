@@ -37,7 +37,7 @@ use crate::{
     matrix::{
         auth::MatrixUser,
         error::MatrixError,
-        events::render::render_events,
+        events::render::{Requester, render_events_for},
         filter::{DEFAULT_LIMIT, EventFilter, Filter, MAX_LIMIT},
         sync::token::TopologicalToken,
     },
@@ -217,7 +217,11 @@ async fn rendered(
     projection: &Filter,
     events: &[MatrixEvent],
 ) -> AppResult<Vec<Value>> {
-    let views = render_events(conn, Some(caller.device_id.as_str()), events, now_ms()).await?;
+    let requester = Requester {
+        user_id: caller.user_id.as_str(),
+        device_id: caller.device_id.as_str(),
+    };
+    let views = render_events_for(conn, requester, events, now_ms()).await?;
     Ok(views
         .into_iter()
         .map(|view| projection.project_event(view))
