@@ -334,6 +334,18 @@ tests/api/
   seconds, receipts never backwards) for users on the origin who are joined,
   in rooms a local user is joined to; anything else is ignored and logged at
   debug.
+  The PDU handler is `transactions/receive.rs`, which does the spec's checks
+  on receipt of a PDU: the room must be known and joined by this server
+  (else the error is `not in room`); the format and signatures must fit the
+  room version (a bad signature drops the PDU, a wrong content hash stores it
+  redacted); missing prev events are fetched with `get_missing_events` (at
+  most 10, persisted oldest first, recursion limited) and, if still missing,
+  the state at them is fetched (`state_ids`, `/event`) and persisted as
+  outliers, with the resolved state used as the state before the PDU; missing
+  auth events are fetched with `event_auth`; then `persist_event` rejects or
+  soft-fails as needed. PDUs of one room are handled one at a time, and each
+  is logged with `room_id`, `event_id`, `origin`, `outcome`, `reason` and
+  `fetched`.
 - **`events/`.** The event graph: storage of PDUs and their edges, the builder
   that makes and signs a local event, and the persist pipeline every event
   goes through, local or remote (checks, auth, soft failure, storage).

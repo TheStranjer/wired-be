@@ -1,0 +1,402 @@
+//! Tests of the receiving PDU handler over a room with a mock origin.
+
+mod support;
+
+use futures::FutureExt as _;
+use ruma::events::StateEventType;
+use serde_json::json;
+
+use self::support::{
+    ALICE, BOB, MESSAGE, REMOTE, ROOM, Rig, Spec, event, insert_room, persist_accepted, raw,
+};
+use super::RoomLocks;
+use crate::{
+    matrix::{
+        events::builder::Pdu, federation::transactions::pdu::PduOutcome, media::test_rig::key_of,
+        state::StateMap,
+    },
+    models::matrix_state_group::{self, StateAt},
+};
+
+/// The type of a membership event.
+const MEMBER: &str = "m.room.member";
+
+/// The state before `pdu`, or `None` when none is recorded.
+async fn state_before(rig: &Rig, pdu: &Pdu) -> Option<StateMap> {
+    let mut conn = rig.state.db.acquire().await.expect("a connection");
+    matrix_state_group::state_for_event(&mut conn, &pdu.event_id, StateAt::Before)
+        .await
+        .expect("the state reads")
+}
+
+/// A message in order is accepted and becomes the room's extremity, with nothing fetched.
+#[tokio::test]
+async fn an_in_order_message_is_accepted() {
+    let rig = Rig::new().await;
+    let message = rig.message("hello", &[&rig.room.bob_join]);
+
+    let outcome = rig.handle(&message).await;
+
+    assert_eq!(
+        outcome,
+        PduOutcome {
+            event_id: message.event_id.clone(),
+            result: Ok(()),
+        },
+        "accepted under its own ID"
+    );
+    let row = rig
+        .row(&message.event_id)
+        .await
+        .expect("the message is stored");
+    assert!(!row.outlier, "a regular event");
+    assert!(row.rejected_reason.is_none(), "not rejected");
+    assert!(!row.soft_failed, "not soft-failed");
+    assert_eq!(
+        rig.extremities().await,
+        vec![message.event_id.clone()],
+        "the message is the one extremity"
+    );
+    assert!(rig.mock.seen().is_empty(), "nothing was fetched");
+}
+
+/// The same PDU delivered twice is accepted twice and stored once.
+#[tokio::test]
+async fn a_pdu_delivered_twice_is_accepted_twice() {
+    let rig = Rig::new().await;
+    let message = rig.message("hello", &[&rig.room.bob_join]);
+
+    let first = rig.handle(&message).await;
+    let second = rig.handle(&message).await;
+
+    assert_eq!(first.result, Ok(()), "the first delivery");
+    assert_eq!(second, first, "the second is the same answer");
+    assert_eq!(
+        rig.extremities().await,
+        vec![message.event_id.clone()],
+        "still the one extremity"
+    );
+}
+
+/// A PDU of a room this server does not know is refused as `not in room`.
+#[tokio::test]
+async fn a_pdu_of_an_unknown_room_is_refused() {
+    let rig = Rig::new().await;
+    let message = rig.message("hello", &[&rig.room.bob_join]);
+    let mut stray = raw(&message);
+    stray["room_id"] = json!("!nowhere:remote.test");
+
+    let outcome = rig
+        .handle_raw(&stray)
+        .await
+        .expect("the PDU has an event ID");
+
+    assert_eq!(
+        outcome.result,
+        Err("not in room".to_owned()),
+        "refused for the room"
+    );
+    assert!(rig.row(&outcome.event_id).await.is_none(), "not stored");
+    assert!(rig.mock.seen().is_empty(), "nothing was fetched");
+}
+
+/// A PDU of a room this server knows but has no member in is refused as `not in room`.
+#[tokio::test]
+async fn a_pdu_of_a_room_this_server_left_is_refused() {
+    let rig = Rig::new().await;
+    insert_room(&rig.state, "!empty:remote.test").await;
+    let message = rig.message("hello", &[&rig.room.bob_join]);
+    let mut stray = raw(&message);
+    stray["room_id"] = json!("!empty:remote.test");
+
+    let outcome = rig
+        .handle_raw(&stray)
+        .await
+        .expect("the PDU has an event ID");
+
+    assert_eq!(
+        outcome.result,
+        Err("not in room".to_owned()),
+        "no local member"
+    );
+}
+
+/// A PDU that fails the format checks is refused and not stored.
+#[tokio::test]
+async fn a_malformed_pdu_is_refused() {
+    let rig = Rig::new().await;
+    let message = rig.message("hello", &[&rig.room.bob_join]);
+    let mut broken = raw(&message);
+    broken["depth"] = json!(-4);
+
+    let outcome = rig
+        .handle_raw(&broken)
+        .await
+        .expect("the PDU has an event ID");
+
+    let reason = outcome.result.expect_err("a negative depth is refused");
+    assert!(
+        reason.contains("depth"),
+        "the reason names the field: {reason}"
+    );
+    assert!(rig.row(&outcome.event_id).await.is_none(), "not stored");
+}
+
+/// A PDU signed with the wrong key is dropped.
+#[tokio::test]
+async fn a_bad_signature_is_dropped() {
+    let rig = Rig::new().await;
+    let content = json!({"msgtype": "m.text", "body": "forged"});
+    let spec = rig.alice(MESSAGE, None, content, &[&rig.room.bob_join]);
+    let forged = event(&key_of(REMOTE, 99), &spec);
+
+    let outcome = rig.handle(&forged).await;
+
+    let reason = outcome.result.expect_err("the forgery is dropped");
+    assert!(reason.contains("signatures"), "the reason: {reason}");
+    assert!(rig.row(&forged.event_id).await.is_none(), "not stored");
+}
+
+/// A PDU whose content was changed after signing is stored redacted, under its own ID.
+#[tokio::test]
+async fn a_hash_mismatch_is_stored_redacted() {
+    let rig = Rig::new().await;
+    let message = rig.message("original", &[&rig.room.bob_join]);
+    let mut tampered = raw(&message);
+    tampered["content"]["body"] = json!("changed");
+
+    let outcome = rig
+        .handle_raw(&tampered)
+        .await
+        .expect("the PDU has an event ID");
+
+    assert_eq!(
+        outcome,
+        PduOutcome {
+            event_id: message.event_id.clone(),
+            result: Ok(()),
+        },
+        "accepted, named as it was signed"
+    );
+    let row = rig.row(&message.event_id).await.expect("stored");
+    assert_eq!(row.json["content"], json!({}), "the content is redacted");
+}
+
+/// A gap of a few events is filled with `get_missing_events`, oldest first.
+#[tokio::test]
+async fn a_gap_is_filled_through_get_missing_events() {
+    let rig = Rig::new().await;
+    let first = rig.message("one", &[&rig.room.bob_join]);
+    let second = rig.message("two", &[&first]);
+    let third = rig.message("three", &[&second]);
+    rig.serve_missing(&[&second, &first]);
+
+    let outcome = rig.handle(&third).await;
+
+    assert_eq!(outcome.result, Ok(()), "accepted");
+    for pdu in [&first, &second, &third] {
+        let row = rig.row(&pdu.event_id).await.expect("stored");
+        assert!(!row.outlier, "{} is a regular event", pdu.event_id);
+        assert!(
+            row.rejected_reason.is_none(),
+            "{} is not rejected",
+            pdu.event_id
+        );
+    }
+    assert_eq!(
+        rig.extremities().await,
+        vec![third.event_id.clone()],
+        "the chain ends in the PDU"
+    );
+    let seen = rig.mock.seen();
+    assert_eq!(seen.len(), 1, "one request");
+    let request = seen.first().expect("a request");
+    assert_eq!(request.method, "POST", "get_missing_events is a POST");
+    let body = request.body.clone().expect("a body");
+    assert_eq!(
+        body["latest_events"],
+        json!([third.event_id]),
+        "up to the PDU"
+    );
+    assert_eq!(
+        body["earliest_events"],
+        json!([rig.room.bob_join.event_id]),
+        "from what this server has"
+    );
+    assert_eq!(body["limit"], json!(10), "ten events at most");
+}
+
+/// A gap `get_missing_events` cannot fill is filled with the room state at the missing prev.
+#[tokio::test]
+async fn a_big_gap_is_filled_through_the_state() {
+    let rig = Rig::new().await;
+    let r = &rig.room;
+    let topic_spec = rig.alice(
+        "m.room.topic",
+        Some(""),
+        json!({"topic": "news"}),
+        &[&r.bob_join],
+    );
+    let topic = event(&rig.remote, &topic_spec);
+    let second = rig.message("two", &[&topic]);
+    let third = rig.message("three", &[&second]);
+    rig.serve_missing(&[]);
+    rig.serve_state_ids(
+        &second,
+        &[
+            &r.create,
+            &r.alice_join,
+            &r.levels,
+            &r.rules,
+            &r.local_join,
+            &r.bob_join,
+            &topic,
+        ],
+        &[],
+    );
+    rig.serve_event(&topic);
+
+    let outcome = rig.handle(&third).await;
+
+    assert_eq!(outcome.result, Ok(()), "accepted");
+    let fetched = rig.row(&topic.event_id).await.expect("the topic is stored");
+    assert!(fetched.outlier, "the state event came in as an outlier");
+    let stored = rig.row(&third.event_id).await.expect("stored");
+    assert!(!stored.outlier, "the PDU is a regular event");
+    assert!(stored.rejected_reason.is_none(), "not rejected");
+    assert!(
+        rig.row(&second.event_id).await.is_none(),
+        "the missing prev stays missing"
+    );
+    let before = state_before(&rig, &third).await.expect("a state is stored");
+    let key = (StateEventType::from("m.room.topic"), String::new());
+    assert_eq!(
+        before.get(&key).map(|id| id.as_str().to_owned()),
+        Some(topic.event_id.clone()),
+        "the state before the PDU has the fetched topic"
+    );
+    let methods: Vec<String> = rig
+        .mock
+        .seen()
+        .into_iter()
+        .map(|seen| seen.method)
+        .collect();
+    assert_eq!(
+        methods,
+        ["POST", "GET", "GET"],
+        "missing events, state ids, the topic"
+    );
+}
+
+/// A gap that cannot be fetched at all refuses the PDU and stores nothing.
+#[tokio::test]
+async fn an_unfetchable_gap_is_refused() {
+    let rig = Rig::new().await;
+    let first = rig.message("one", &[&rig.room.bob_join]);
+    let second = rig.message("two", &[&first]);
+
+    let outcome = rig.handle(&second).await;
+
+    let reason = outcome.result.expect_err("the gap cannot be filled");
+    assert!(reason.contains("could not fetch"), "the reason: {reason}");
+    assert!(rig.row(&second.event_id).await.is_none(), "not stored");
+    assert_eq!(
+        rig.extremities().await,
+        vec![rig.room.bob_join.event_id.clone()],
+        "the room did not move"
+    );
+}
+
+/// An auth event this server lacks is fetched, with its chain, and stored as an outlier.
+#[tokio::test]
+async fn a_missing_auth_event_is_fetched() {
+    let rig = Rig::new().await;
+    let r = &rig.room;
+    let renamed = event(
+        &rig.remote,
+        &Spec::new(
+            ALICE,
+            MEMBER,
+            Some(ALICE),
+            json!({"membership": "join", "displayname": "Alice"}),
+        )
+        .after(&[&r.bob_join])
+        .authorised_by(&[&r.create, &r.levels, &r.rules, &r.alice_join]),
+    );
+    let spec = Spec::new(
+        ALICE,
+        MESSAGE,
+        None,
+        json!({"msgtype": "m.text", "body": "hi"}),
+    )
+    .after(&[&r.bob_join])
+    .authorised_by(&[&r.create, &r.levels, &renamed]);
+    let message = event(&rig.remote, &spec);
+    rig.serve_auth(&message, &[&r.create, &r.alice_join, &r.levels, &renamed]);
+
+    let outcome = rig.handle(&message).await;
+
+    assert_eq!(outcome.result, Ok(()), "accepted");
+    let auth = rig
+        .row(&renamed.event_id)
+        .await
+        .expect("the auth event is stored");
+    assert!(auth.outlier, "fetched as an outlier");
+    let stored = rig.row(&message.event_id).await.expect("stored");
+    assert!(!stored.outlier, "the PDU is a regular event");
+    let seen = rig.mock.seen();
+    assert_eq!(seen.len(), 1, "one request");
+    assert!(
+        seen.first()
+            .is_some_and(|request| request.uri.contains("event_auth")),
+        "the auth chain was asked for"
+    );
+}
+
+/// A PDU of a user banned in the current state, sent from before the ban, is soft-failed.
+#[tokio::test]
+async fn a_pdu_of_a_banned_sender_is_soft_failed() {
+    let rig = Rig::new().await;
+    let r = &rig.room;
+    let ban = event(
+        &rig.remote,
+        &Spec::new(ALICE, MEMBER, Some(BOB), json!({"membership": "ban"}))
+            .after(&[&r.bob_join])
+            .authorised_by(&[&r.create, &r.levels, &r.alice_join, &r.bob_join]),
+    );
+    persist_accepted(&rig.state, &ban).await;
+    let late = rig.bob_message("too late", &[&r.bob_join]);
+
+    let outcome = rig.handle(&late).await;
+
+    assert_eq!(outcome.result, Ok(()), "a soft-failed PDU is not an error");
+    let row = rig.row(&late.event_id).await.expect("stored");
+    assert!(row.soft_failed, "soft-failed");
+    assert!(row.rejected_reason.is_none(), "not rejected");
+    assert_eq!(
+        rig.extremities().await,
+        vec![ban.event_id.clone()],
+        "the ban stays the one extremity"
+    );
+}
+
+/// The lock of a room is held by one at a time, and other rooms are free.
+#[tokio::test]
+async fn a_room_is_locked_by_one_at_a_time() {
+    let locks = RoomLocks::default();
+    let held = locks.lock(ROOM).await;
+
+    assert!(
+        locks.lock(ROOM).now_or_never().is_none(),
+        "the room is locked"
+    );
+    assert!(
+        locks.lock("!other:remote.test").now_or_never().is_some(),
+        "another room is free"
+    );
+    drop(held);
+    assert!(
+        locks.lock(ROOM).now_or_never().is_some(),
+        "the room is free again"
+    );
+}
