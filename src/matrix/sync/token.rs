@@ -229,6 +229,12 @@ const RECEIPTS_SOURCE: Source = Source {
     max_sql: "SELECT COALESCE(MAX(stream_id), 0)::bigint FROM matrix_receipts",
 };
 
+/// The device-lists stream: the highest `matrix_device_list_stream.stream_id`.
+const DEVICE_LISTS_SOURCE: Source = Source {
+    table: "matrix_device_list_stream",
+    max_sql: "SELECT COALESCE(MAX(stream_id), 0)::bigint FROM matrix_device_list_stream",
+};
+
 /// The highest position in `source`.
 ///
 /// It is 0 without a source, or before the source's table exists.
@@ -316,9 +322,9 @@ impl StreamPositions {
         max_position(conn, Some(TO_DEVICE_SOURCE)).await
     }
 
-    /// Device lists: no source yet, so 0.
+    /// The highest device-list `stream_id`; 0 before any device list change.
     async fn device_lists(conn: &mut PgConnection) -> Result<u64, sqlx::Error> {
-        max_position(conn, None).await
+        max_position(conn, Some(DEVICE_LISTS_SOURCE)).await
     }
 
     /// The highest push-rules `stream_id`; 0 before those tables exist.
@@ -566,6 +572,33 @@ mod tests {
         assert_eq!(
             kept.to_device, 2,
             "deleting does not move the position back"
+        );
+    }
+
+    #[tokio::test]
+    async fn device_lists_follow_the_device_list_stream() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        let before = StreamPositions::current(pool).await.unwrap();
+        assert_eq!(before.device_lists, 0, "no change yet");
+
+        let inserted = sqlx::query(
+            "INSERT INTO matrix_device_list_stream (user_id) VALUES ('@a:test'), ('@b:test')",
+        )
+        .execute(pool)
+        .await
+        .unwrap()
+        .rows_affected();
+        assert_eq!(inserted, 2, "two changes stored");
+        let after = StreamPositions::current(pool).await.unwrap();
+        assert_eq!(after.device_lists, 2, "the last stream id");
+        assert_eq!(
+            StreamToken {
+                device_lists: 0,
+                ..after
+            },
+            StreamToken::default(),
+            "other streams are still 0"
         );
     }
 

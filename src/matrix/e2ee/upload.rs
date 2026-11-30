@@ -12,17 +12,17 @@ use std::collections::BTreeMap;
 use ruma::{DeviceId, UserId};
 use serde::Deserialize;
 use serde_json::Value;
-use sqlx::{PgConnection, PgPool};
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{
-    device_list::mark_device_list_changed,
+    device_list::{notify_device_list_change, record_device_list_change},
     keys::{
         DeviceKeysChange, db_error, one_time_key_counts, replace_fallback_key, store_device_keys,
         store_one_time_key,
     },
 };
-use crate::matrix::error::MatrixError;
+use crate::{matrix::error::MatrixError, state::AppState};
 
 /// The JSON body of `POST /keys/upload`; every part is optional.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -108,8 +108,8 @@ fn check_device_keys(keys: &Value, uploader: &Uploader<'_>) -> Result<(), Matrix
 
 /// Stores what `body` carries for `uploader` and returns its one-time key counts.
 ///
-/// A change to the device keys marks the account's device list changed once
-/// the upload is committed.
+/// A change to the device keys records a device-list change in the same
+/// transaction, and wakes the account and its roommates once it is committed.
 ///
 /// # Errors
 ///
@@ -117,7 +117,7 @@ fn check_device_keys(keys: &Value, uploader: &Uploader<'_>) -> Result<(), Matrix
 /// `algorithm:key_id`, are 400 `M_INVALID_PARAM`; a one-time key id already
 /// stored with other content is 400 `M_UNKNOWN`; a database failure is a 500.
 pub async fn upload_keys(
-    pool: &PgPool,
+    state: &AppState,
     uploader: &Uploader<'_>,
     body: &UploadBody,
 ) -> Result<BTreeMap<String, i64>, MatrixError> {
@@ -128,8 +128,12 @@ pub async fn upload_keys(
     let fallback = parse_key_ids(&body.fallback)?;
     let (user, device) = (uploader.user, uploader.device_id.as_str());
 
-    let mut tx = pool.begin().await.map_err(db_error)?;
+    let mut tx = state.db.begin().await.map_err(db_error)?;
     let change = store_uploaded_device_keys(&mut tx, uploader, body).await?;
+    let changed = change.is_some_and(DeviceKeysChange::changed);
+    if changed {
+        record_device_list_change(&mut *tx, uploader.user_id.as_str()).await?;
+    }
     for (full_id, key) in one_time {
         store_one_time_key(&mut tx, user, device, full_id, key).await?;
     }
@@ -138,10 +142,10 @@ pub async fn upload_keys(
     }
     tx.commit().await.map_err(db_error)?;
 
-    if change.is_some_and(DeviceKeysChange::changed) {
-        mark_device_list_changed(user);
+    if changed {
+        notify_device_list_change(state, uploader.user_id.as_str()).await;
     }
-    one_time_key_counts(pool, user, device)
+    one_time_key_counts(&state.db, user, device)
         .await
         .map_err(MatrixError::from)
 }
