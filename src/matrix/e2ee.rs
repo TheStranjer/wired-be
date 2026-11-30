@@ -14,6 +14,8 @@
 //! * [`device_list`]: the stream of device-list changes, whom it wakes, and
 //!   what changed for a user between two sync tokens.
 //! * [`to_device`]: the per-device to-device message inbox.
+//! * [`user_devices`]: a local user's devices and signing keys, for
+//!   `GET /user/devices/{userId}` over federation.
 //! * [`cross_signing`]: the master, self-signing and user-signing keys, and
 //!   the signatures over keys.
 
@@ -25,3 +27,4 @@ pub mod query;
 pub mod remote;
 pub mod to_device;
 pub mod upload;
+pub mod user_devices;
