@@ -32,6 +32,8 @@ mod jobs;
 mod json;
 #[cfg(feature = "matrix")]
 pub mod matrix;
+#[cfg(feature = "matrix")]
+pub mod matrix_federation;
 mod request;
 mod response;
 

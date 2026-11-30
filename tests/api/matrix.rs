@@ -14,6 +14,8 @@ use crate::common;
 
 /// Password login against the shared Matrix helpers.
 mod auth;
+/// The fake remote server and federating app of the federation test kit.
+mod federation_kit;
 
 /// The test configuration with `PROTOCOLS` set to `protocols`.
 ///
