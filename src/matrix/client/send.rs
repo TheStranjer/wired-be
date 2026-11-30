@@ -21,8 +21,12 @@
 //! race each other before the first is recorded may both send; the later
 //! recording loses and answers with the first event's ID. A job on
 //! `matrix_background` ([`sweep_job`]) forgets transactions after a day.
+//!
+//! `PUT /v3/rooms/{roomId}/redact/{eventId}/{txnId}` lives in the `redact`
+//! submodule and shares the transaction table.
 
 mod expiry;
+mod redact;
 #[cfg(test)]
 mod tests;
 
@@ -88,10 +92,12 @@ const STATE_TYPES: &[&str] = &[
 ///
 /// `state` is handed to the rate limiter.
 pub fn router(state: &AppState) -> Router<AppState> {
-    Router::new().route(
-        "/v3/rooms/{room_id}/send/{event_type}/{txn_id}",
-        put(send_event).layer(matrix_rate_limit(state, MATRIX_MESSAGE)),
-    )
+    Router::new()
+        .route(
+            "/v3/rooms/{room_id}/send/{event_type}/{txn_id}",
+            put(send_event).layer(matrix_rate_limit(state, MATRIX_MESSAGE)),
+        )
+        .merge(redact::router(state))
 }
 
 /// Refuses an event type that does not belong on this endpoint.
