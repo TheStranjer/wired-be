@@ -46,12 +46,23 @@ pub struct TestApp {
 /// Never for the fixed values it sets.
 #[must_use]
 pub fn matrix_config() -> Config {
+    matrix_config_with_federation(false)
+}
+
+/// [`matrix_config`] with federation switched `on` or off.
+///
+/// # Panics
+///
+/// Never for the fixed values it sets.
+#[must_use]
+pub fn matrix_config_with_federation(federation: bool) -> Config {
     Config::from_lookup(|key| match key {
         DATABASE_URL_VAR => Some(TEST_DATABASE_URL.to_owned()),
         BASE_URL_VAR => Some(TEST_BASE_URL.to_owned()),
         PROTOCOLS_VAR => Some("activitypub,matrix".to_owned()),
         MATRIX_SERVER_NAME_VAR => Some(MATRIX_TEST_SERVER_NAME.to_owned()),
-        MATRIX_FEDERATION_VAR | RATE_LIMITS_ENABLED_VAR => Some("false".to_owned()),
+        MATRIX_FEDERATION_VAR => Some(federation.to_string()),
+        RATE_LIMITS_ENABLED_VAR => Some("false".to_owned()),
         _ => None,
     })
     .expect("the fixed matrix test config is valid")
