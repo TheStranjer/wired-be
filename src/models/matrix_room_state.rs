@@ -89,6 +89,12 @@ const CURRENT_STATE_EVENT_SQL: &str = "SELECT e.* FROM matrix_current_state c
        JOIN matrix_events e ON e.event_id = c.event_id
       WHERE c.room_id = $1 AND c.\"type\" = $2 AND c.state_key = $3";
 
+/// [`current_state_entries`]: every slot of a room's current state.
+const CURRENT_STATE_ENTRIES_SQL: &str = "SELECT \"type\", state_key, event_id
+       FROM matrix_current_state
+      WHERE room_id = $1
+   ORDER BY \"type\", state_key";
+
 /// [`is_joined`]: whether the user's membership row says `join`.
 const IS_JOINED_SQL: &str = "SELECT EXISTS (
     SELECT 1 FROM matrix_memberships
@@ -315,6 +321,26 @@ pub async fn current_state_event<'e, E: PgExecutor<'e>>(
         .fetch_optional(executor)
         .await?;
     Ok(found)
+}
+
+/// One slot of a room's current state: `(type, state key, event ID)`.
+pub type CurrentStateEntry = (String, String, String);
+
+/// Every slot of the room's current state, ordered by type and state key.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn current_state_entries<'e, E: PgExecutor<'e>>(
+    executor: E,
+    room_id: &str,
+) -> AppResult<Vec<CurrentStateEntry>> {
+    let rows = sqlx::query_as::<_, CurrentStateEntry>(CURRENT_STATE_ENTRIES_SQL)
+        .bind(room_id)
+        .fetch_all(executor)
+        .await?;
+    Ok(rows)
 }
 
 /// Whether `user_id` is currently joined to the room.
