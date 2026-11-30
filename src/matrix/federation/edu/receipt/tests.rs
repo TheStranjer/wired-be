@@ -14,7 +14,7 @@ use crate::{
             EduHandlers,
             test_world::{
                 BOB, CAROL, FAILSAFE, ROOM, SERVER_A, SERVER_B, federating_state, matrix_state,
-                queued, world,
+                queued, set_acl, world,
             },
         },
         sync::notifier::WakeReason,
@@ -431,4 +431,48 @@ async fn inbound_receipts_wake_the_room() {
     );
 
     assert_eq!(reason, WakeReason::Woken, "the room woke");
+}
+
+/// Receipts of a server the room's ACL denies are ignored; another server's are stored.
+#[tokio::test]
+async fn receipts_of_a_denied_server_are_ignored() {
+    let db = test_db().await.expect("test database slot");
+    let state = federating_state(db.pool()).await;
+    let _alice = room_with_events(&state).await;
+    let acl = json!({"allow": ["*"], "deny": [SERVER_A]});
+    set_acl(db.pool(), ROOM, "$acl", &acl).await;
+
+    receive_ok(&state, SERVER_A, &content("m.read", BOB, &read(&["$e2"]))).await;
+    assert!(
+        stored(&state).await.is_none(),
+        "a.test is denied, so bob's receipt is not stored"
+    );
+
+    receive_ok(&state, SERVER_B, &content("m.read", CAROL, &read(&["$e3"]))).await;
+    let kept = stored(&state).await.expect("a receipt");
+    assert_eq!(
+        kept["$e3"]["m.read"][CAROL],
+        json!({ "ts": TS }),
+        "b.test is allowed: {kept}"
+    );
+}
+
+/// A local receipt is not queued for a server the room's ACL denies.
+#[tokio::test]
+async fn a_receipt_is_not_queued_for_a_denied_server() {
+    let db = test_db().await.expect("test database slot");
+    let state = federating_state(db.pool()).await;
+    let alice = room_with_events(&state).await;
+    let acl = json!({"allow": ["*"], "deny": [SERVER_B]});
+    set_acl(db.pool(), ROOM, "$acl", &acl).await;
+
+    send(&state, &request(&alice, READ, "$e2"), TS)
+        .await
+        .expect("sent");
+
+    assert_eq!(queued(db.pool(), SERVER_A).await.len(), 1, "a.test is told");
+    assert!(
+        queued(db.pool(), SERVER_B).await.is_empty(),
+        "b.test is denied and not told"
+    );
 }

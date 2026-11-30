@@ -1,7 +1,8 @@
 //! Federation invite endpoints.
 //!
 //! Will hold `PUT /v2/invite/{roomId}/{eventId}`: an invite for a local user
-//! to a room on another server.
+//! to a room on another server. It must refuse a server the room's ACL
+//! denies with [`acl::require`](super::acl::require).
 
 use axum::Router;
 

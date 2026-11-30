@@ -102,6 +102,7 @@ fn app(pool: &PgPool) -> AppState {
             state_res_permits: Semaphore::new(1),
             federation_permits: Semaphore::new(1),
             inbound: FederationHandlers::default(),
+            acls: crate::matrix::federation::acl::ServerAcls::default(),
             backfills: Backfills::new(1),
         })),
         ..AppState::for_tests(pool.clone(), Config::for_tests())

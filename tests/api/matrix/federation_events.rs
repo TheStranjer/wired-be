@@ -17,6 +17,8 @@ use crate::common::{
     matrix_federation::{FakeRoom, FakeServer, FederatingApp, matrix_app_federating, store_room},
 };
 
+/// Server ACLs refusing denied servers.
+mod acl;
 /// Retrieval of older events with `backfill`.
 mod backfill;
 /// Retrieval with `get_missing_events`.

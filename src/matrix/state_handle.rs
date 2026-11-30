@@ -16,6 +16,7 @@ use crate::{
     http_client::HttpClient,
     matrix::{
         federation::{
+            acl::ServerAcls,
             backfill::Backfills,
             client::FederationClient,
             edu::presence::{self, PresenceHandler},
@@ -60,6 +61,8 @@ pub struct MatrixState {
     ///
     /// Sized by `MATRIX_STATE_RES_CONCURRENCY`; see [`Backfills`].
     pub backfills: Backfills,
+    /// The rooms' server ACLs, read from their state and kept until they change.
+    pub acls: ServerAcls,
 }
 
 impl MatrixState {
@@ -111,6 +114,7 @@ impl MatrixState {
             federation_permits: Semaphore::new(config.federation_concurrency.max(1)),
             inbound,
             backfills: Backfills::new(config.state_res_concurrency),
+            acls: ServerAcls::default(),
         })
     }
 

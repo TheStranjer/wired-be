@@ -22,7 +22,7 @@ use crate::{
             builder::choose_prevs,
             clock::{EventClock as _, SystemEventClock},
         },
-        federation::auth::FederationOrigin,
+        federation::{acl, auth::FederationOrigin},
         room_version::{SupportedRoomVersion, event_id_for},
         signing::to_canonical_object,
         state::{
@@ -162,6 +162,7 @@ pub(super) async fn make_join(
     FederationOrigin(origin): FederationOrigin,
 ) -> Result<Json<Value>, MatrixError> {
     check_room_id(&room_id)?;
+    acl::require(&state, &room_id, origin.as_str()).await?;
     let user = joiner(&user_id, origin.as_str())?;
     let version = resident_version(&state, &room_id).await?;
     if !offered_versions(query.as_deref())

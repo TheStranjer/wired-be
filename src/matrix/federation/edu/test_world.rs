@@ -5,12 +5,16 @@
 
 use std::{sync::Arc, time::Duration};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::{
     matrix::{ephemeral::fixtures::join, state_handle::MatrixState},
-    models::matrix_federation_outbox::next_batch,
+    models::{
+        matrix_event::{self, NewMatrixEvent},
+        matrix_federation_outbox::next_batch,
+        matrix_room_state::{StateChange, apply_current_state_delta},
+    },
     state::AppState,
     test_support::app_state_with,
 };
@@ -81,4 +85,47 @@ pub(super) async fn queued(pool: &PgPool, destination: &str) -> Vec<Value> {
         .into_iter()
         .map(|row| row.payload)
         .collect()
+}
+
+/// Makes the event `event_id` with `content` the server ACL of `room_id`.
+///
+/// # Panics
+///
+/// If the database fails.
+pub(super) async fn set_acl(pool: &PgPool, room_id: &str, event_id: &str, content: &Value) {
+    let pdu = json!({
+        "type": "m.room.server_acl",
+        "state_key": "",
+        "content": content,
+    });
+    let new = NewMatrixEvent {
+        event_id,
+        room_id,
+        kind: "m.room.server_acl",
+        state_key: Some(""),
+        sender: "@admin:a.test",
+        origin_server_ts: 1_700_000_000_000,
+        depth: 1,
+        topological_ordering: 1,
+        json: &pdu,
+        outlier: false,
+        rejected_reason: None,
+        soft_failed: false,
+        prev_events: &[],
+        auth_events: &[],
+    };
+    let mut tx = pool.begin().await.expect("a transaction begins");
+    let stored = matrix_event::insert(&mut tx, &new)
+        .await
+        .expect("the ACL event inserts");
+    assert!(stored.is_some(), "the ACL event was new");
+    let change = StateChange {
+        kind: "m.room.server_acl",
+        state_key: "",
+        event_id: Some(event_id),
+    };
+    apply_current_state_delta(&mut tx, room_id, &[change])
+        .await
+        .expect("the delta applies");
+    tx.commit().await.expect("the transaction commits");
 }

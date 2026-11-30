@@ -14,8 +14,9 @@ use super::access::require_access;
 use crate::{
     error::AppError,
     matrix::{
-        error::MatrixError, events::visibility::filter_for_server,
-        federation::auth::FederationRequest,
+        error::MatrixError,
+        events::visibility::filter_for_server,
+        federation::{acl, auth::FederationRequest},
     },
     models::matrix_event::{self, MatrixEvent},
     state::AppState,
@@ -133,6 +134,7 @@ pub(super) async fn get_missing_events(
     request: FederationRequest<MissingRequest>,
 ) -> Result<Json<Value>, MatrixError> {
     let FederationRequest { origin, body } = request;
+    acl::require(&state, &room_id, origin.as_str()).await?;
     require_access(&state.db, origin.as_str(), &room_id).await?;
     let walk = Walk {
         db: &state.db,

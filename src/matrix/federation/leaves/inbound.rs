@@ -33,6 +33,7 @@ use crate::{
             persist::{PersistOptions, PersistOutcome, persist_event},
         },
         federation::{
+            acl,
             auth::{FederationOrigin, FederationRequest},
             fetch::verify_pdu,
         },
@@ -109,6 +110,7 @@ async fn make_leave(
             "The user is not on the origin server",
         ));
     }
+    acl::require(&state, &room_id, origin.as_str()).await?;
     let matrix = matrix_of(&state)?;
     let _version = resident_version(&state, matrix, &room_id).await?;
     let membership = matrix_room_state::membership_of(&state.db, &room_id, &user_id).await?;
@@ -188,6 +190,7 @@ async fn send_leave(
     request: FederationRequest<Value>,
 ) -> Result<Json<Value>, MatrixError> {
     let FederationRequest { origin, body } = request;
+    acl::require(&state, &room_id, origin.as_str()).await?;
     let matrix = matrix_of(&state)?;
     let version = resident_version(&state, matrix, &room_id).await?;
     check_leave(&body, &room_id, origin.as_str())?;

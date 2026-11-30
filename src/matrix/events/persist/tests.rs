@@ -97,6 +97,7 @@ fn app_with(pool: &PgPool, config: Config) -> AppState {
             state_res_permits: Semaphore::new(2),
             federation_permits: Semaphore::new(1),
             inbound: FederationHandlers::default(),
+            acls: crate::matrix::federation::acl::ServerAcls::default(),
             backfills: Backfills::new(1),
         })),
         ..AppState::for_tests(pool.clone(), config)
@@ -876,4 +877,32 @@ async fn an_event_from_a_remote_sender_is_not_queued() {
     room.accept(&message).await;
     assert!(room.queued("a.test").await.is_empty(), "not echoed back");
     assert!(room.queued("b.test").await.is_empty(), "not relayed");
+}
+
+#[tokio::test]
+async fn nothing_is_queued_for_a_server_the_room_denies() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let room = Room::new(db.pool()).await;
+    room.remote_joins(REMOTE_A).await;
+    room.remote_joins(REMOTE_B).await;
+    let acl = room
+        .send(
+            ALICE,
+            "m.room.server_acl",
+            Some(""),
+            &json!({"allow": ["*"], "deny": ["b.test"]}),
+        )
+        .await;
+    room.accept(&acl).await;
+    let message = room.message(ALICE, "hello").await;
+    room.accept(&message).await;
+    assert_eq!(
+        room.queued("a.test").await,
+        vec![acl.event_id.clone(), message.event_id.clone()],
+        "the allowed server is sent the ACL and the message"
+    );
+    assert!(
+        room.queued("b.test").await.is_empty(),
+        "the denied server is sent nothing"
+    );
 }
