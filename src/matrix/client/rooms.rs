@@ -1,10 +1,12 @@
 //! Client API room creation and lookup endpoints.
 //!
-//! Holds `/createRoom` ([`create`]), `/rooms/{roomId}/upgrade` ([`upgrade`])
-//! and the member listings (`/rooms/{roomId}/members` and `joined_members`).
+//! Holds `/createRoom` ([`create`]), `/rooms/{roomId}/upgrade` ([`upgrade`]),
+//! the member listings (`/rooms/{roomId}/members` and `joined_members`) and
+//! the space hierarchy (`/rooms/{roomId}/hierarchy`, [`hierarchy`]).
 //! Will hold the room alias resolution that is not part of the directory.
 
 pub mod create;
+pub mod hierarchy;
 pub mod members;
 pub mod upgrade;
 
@@ -18,6 +20,7 @@ use crate::state::AppState;
 pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
         .merge(create::router(state))
+        .merge(hierarchy::router())
         .merge(members::router())
         .merge(upgrade::router(state))
 }
