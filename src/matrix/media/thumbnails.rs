@@ -39,7 +39,7 @@ mod serve;
 mod tests;
 
 pub use select::best_match;
-pub use serve::{ThumbnailQuery, parse_query, thumbnail};
+pub use serve::{Served, ThumbnailQuery, local_served, parse_query, thumbnail};
 
 /// The job kind of the thumbnail pass of one upload, handled by [`handle_generate`].
 pub const KIND_GENERATE: &str = "matrix.media.thumbnails";

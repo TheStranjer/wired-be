@@ -252,6 +252,18 @@ tests/api/
   and a handler with a JSON body takes `FederationRequest<T>`. With
   `MATRIX_FEDERATION=false` they answer 403 `M_FORBIDDEN` before verifying; a
   bad or unknown signature is 401 `M_UNAUTHORIZED`, a wrong `destination` 403.
+- **`federation/media.rs` and `media/remote.rs`.** Media between servers.
+  Inbound, `GET /_matrix/federation/v1/media/download/{mediaId}` and
+  `/thumbnail/{mediaId}` answer a verified `X-Matrix` request for local media
+  with `multipart/mixed`: a `{}` JSON part, then the bytes with their type.
+  Outbound, a client's download or thumbnail of another server's `mxc://` URI
+  fetches the file with `FederationClient::get_media` (capped at the upload
+  limit; a `Location` part is followed with the SSRF-guarded `HttpClient`),
+  stores it through the uploader and records it in `matrix_remote_media`.
+  Requests for one file made together share one fetch (`Flights`). A file over
+  the limit is 502 `M_TOO_LARGE`, an unreachable server 504 `M_UNKNOWN`.
+  Thumbnails of remote images are made locally from the cached original. The
+  legacy `/_matrix/media/v3/download` serves local media only.
 - **`events/`.** The event graph: storage of PDUs and their edges, the builder
   that makes and signs a local event, and the persist pipeline every event
   goes through, local or remote (checks, auth, soft failure, storage).
