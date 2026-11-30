@@ -1,8 +1,8 @@
 //! Client API event relation endpoints.
 //!
 //! Holds `GET /v1/rooms/{roomId}/relations/{eventId}[/{relType}[/{eventType}]]`
-//! (client-server spec, "Forming relationships between events"); the thread
-//! listing (`/rooms/{roomId}/threads`) will join it.
+//! (client-server spec, "Forming relationships between events"), and, in the
+//! `threads` module, the thread listing `GET /v1/rooms/{roomId}/threads`.
 //!
 //! The endpoint lists the events that relate to a parent event, from the
 //! index the persist pipeline keeps in `matrix_event_relations`. The parent
@@ -45,6 +45,8 @@ use crate::{
     state::AppState,
 };
 
+mod threads;
+
 #[cfg(test)]
 mod tests;
 
@@ -81,6 +83,7 @@ pub fn router() -> Router<AppState> {
             "/v1/rooms/{room_id}/relations/{event_id}/{rel_type}/{event_type}",
             get(by_event_type),
         )
+        .route("/v1/rooms/{room_id}/threads", get(threads::list))
 }
 
 /// The query string of the relations endpoints.

@@ -187,3 +187,88 @@ pub async fn children<'e, E: PgExecutor<'e>>(
         .await?;
     Ok(rows)
 }
+
+/// [`thread_roots`]: the roots of the threads of room `$1`, newest reply first.
+///
+/// The inner query groups the `m.thread` relations by root, with the stream
+/// ordering of the newest reply and whether `$2` (NULL for nobody) sent one.
+/// `$2` set keeps only threads `$2` started or replied to. `$3`/`$4` (NULL for
+/// the first page) are the newest-reply ordering and root ID of the last
+/// thread of the previous page; `$5` is the page size. Replies that are
+/// outliers, rejected or soft-failed do not count, and neither do roots that
+/// are, or that this server does not hold.
+const THREAD_ROOTS_SQL: &str = "SELECT root.*, threads.latest
+  FROM (
+        SELECT r.relates_to_id AS root_id,
+               MAX(c.stream_ordering) AS latest,
+               bool_or(c.sender = $2) AS replied
+          FROM matrix_event_relations r
+          JOIN matrix_events c ON c.event_id = r.event_id
+         WHERE r.room_id = $1 AND r.rel_type = 'm.thread'
+           AND NOT c.outlier AND c.rejected_reason IS NULL AND NOT c.soft_failed
+         GROUP BY r.relates_to_id
+       ) threads
+  JOIN matrix_events root ON root.event_id = threads.root_id
+ WHERE root.room_id = $1
+   AND NOT root.outlier AND root.rejected_reason IS NULL AND NOT root.soft_failed
+   AND ($2::text IS NULL OR threads.replied OR root.sender = $2)
+   AND ($3::bigint IS NULL
+        OR (threads.latest, threads.root_id) < ($3::bigint, $4::text))
+ ORDER BY threads.latest DESC, threads.root_id DESC
+ LIMIT $5";
+
+/// A thread root and the stream ordering of its newest reply.
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct ThreadRoot {
+    /// The event the thread hangs off.
+    #[sqlx(flatten)]
+    pub root: MatrixEvent,
+    /// The stream ordering of the thread's newest reply.
+    pub latest: i64,
+}
+
+/// Where a walk over the threads of a room continues: just after one thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadCursor {
+    /// The stream ordering of the newest reply of that thread.
+    pub latest: i64,
+    /// That thread's root event.
+    pub root_id: String,
+}
+
+/// What [`thread_roots`] asks for.
+#[derive(Clone, Copy, Debug)]
+pub struct ThreadsQuery<'a> {
+    /// The room whose threads are listed.
+    pub room_id: &'a str,
+    /// Only threads this user started or replied to; `None` for all of them.
+    pub participant: Option<&'a str>,
+    /// The thread the walk continues after; `None` starts at the newest.
+    pub after: Option<&'a ThreadCursor>,
+    /// The most threads to return.
+    pub limit: i64,
+}
+
+/// One page of the thread roots of a room, ordered by newest reply, newest first.
+///
+/// Ties on the newest reply cannot happen between threads (a reply has one
+/// root); the root ID only keeps the order total.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn thread_roots<'e, E: PgExecutor<'e>>(
+    executor: E,
+    query: &ThreadsQuery<'_>,
+) -> AppResult<Vec<ThreadRoot>> {
+    let rows = sqlx::query_as::<_, ThreadRoot>(THREAD_ROOTS_SQL)
+        .bind(query.room_id)
+        .bind(query.participant)
+        .bind(query.after.map(|cursor| cursor.latest))
+        .bind(query.after.map(|cursor| cursor.root_id.as_str()))
+        .bind(query.limit)
+        .fetch_all(executor)
+        .await?;
+    Ok(rows)
+}
