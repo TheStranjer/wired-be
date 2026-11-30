@@ -696,3 +696,80 @@ async fn logins_are_rate_limited() {
     assert!(body["retry_after_ms"].as_u64().unwrap_or(0) > 0, "{body}");
     assert_eq!(flows, StatusCode::OK, "the flows are not limited");
 }
+
+/// The users of the device-list stream's rows, oldest first.
+async fn device_list_rows(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar("SELECT user_id FROM matrix_device_list_stream ORDER BY stream_id")
+        .fetch_all(pool)
+        .await
+        .expect("the stream reads")
+}
+
+/// A new device is a device-list change, a login that reuses a device is not.
+#[tokio::test]
+async fn a_new_device_is_a_device_list_change() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = app_state(db.pool());
+    let _alice = account(db.pool(), "alice").await;
+    let alice_id = format!("@alice:{}", state.config.matrix.server_name);
+    assert!(
+        device_list_rows(db.pool()).await.is_empty(),
+        "no changes yet"
+    );
+
+    let first = log_in(&state, "alice", &json!({})).await;
+    assert_eq!(device_list_rows(db.pool()).await, vec![alice_id.clone()]);
+
+    let reused = json!({"device_id": text(&first, "device_id")});
+    let _again = log_in(&state, "alice", &reused).await;
+    assert_eq!(
+        device_list_rows(db.pool()).await,
+        vec![alice_id.clone()],
+        "the same device again changes nothing"
+    );
+
+    let _second = log_in(&state, "alice", &json!({})).await;
+    assert_eq!(
+        device_list_rows(db.pool()).await,
+        vec![alice_id.clone(), alice_id],
+        "another device is another change"
+    );
+}
+
+/// Logging a device out, or every device, is a device-list change.
+#[tokio::test]
+async fn deleting_devices_is_a_device_list_change() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = app_state(db.pool());
+    let _alice = account(db.pool(), "alice").await;
+    let first = log_in(&state, "alice", &json!({})).await;
+    let second = log_in(&state, "alice", &json!({})).await;
+    let before = device_list_rows(db.pool()).await.len();
+    assert_eq!(before, 2, "two devices were added");
+
+    let (out_status, _out_body) = send(
+        &state,
+        Method::POST,
+        "/v3/logout",
+        Some(text(&first, "access_token")),
+        None,
+    )
+    .await;
+    assert_eq!(out_status, StatusCode::OK, "logout");
+    assert_eq!(device_list_rows(db.pool()).await.len(), 3, "one deleted");
+
+    let (all_status, _all_body) = send(
+        &state,
+        Method::POST,
+        "/v3/logout/all",
+        Some(text(&second, "access_token")),
+        None,
+    )
+    .await;
+    assert_eq!(all_status, StatusCode::OK, "logout all");
+    assert_eq!(
+        device_list_rows(db.pool()).await.len(),
+        4,
+        "the rest deleted"
+    );
+}

@@ -18,6 +18,8 @@ use super::{
     grants::rotate_pair,
     params::{TokenParams, invalid_credentials},
 };
+#[cfg(feature = "matrix")]
+use crate::matrix::e2ee::device_list;
 use crate::{
     api::password_reset::{PASSWORD_RESET_REQUIRED, PASSWORD_RESET_REQUIRED_ID},
     auth::{AWAITING_APPROVAL, AWAITING_APPROVAL_ID, EMAIL_UNCONFIRMED, EMAIL_UNCONFIRMED_ID},
@@ -154,9 +156,24 @@ pub(crate) async fn issue_token(
     scopes: Scopes,
 ) -> AppResult<OauthToken> {
     let ttl = token_ttl(&state.db, state, user).await?;
+    #[cfg(feature = "matrix")]
+    let new_device =
+        device_list::new_device_owner(state, user.map(|owner| owner.id), &scopes).await?;
     let mut tx = state.db.begin().await?;
     let token = issue_token_on(&mut tx, user, app, scopes, ttl).await?;
+    #[cfg(feature = "matrix")]
+    {
+        if let Some(matrix_id) = new_device.as_deref() {
+            device_list::record_device_list_change(&mut *tx, matrix_id).await?;
+        }
+    }
     tx.commit().await?;
+    #[cfg(feature = "matrix")]
+    {
+        if let Some(matrix_id) = new_device.as_deref() {
+            device_list::notify_device_list_change(state, matrix_id).await;
+        }
+    }
     Ok(token)
 }
 

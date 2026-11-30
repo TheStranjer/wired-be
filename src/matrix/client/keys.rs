@@ -1,10 +1,14 @@
 //! Client API end-to-end encryption key endpoints.
 //!
-//! Holds `POST /v3/keys/upload`, `/v3/keys/query` and `/v3/keys/claim`;
-//! `/keys/changes` and the cross-signing and signature upload endpoints join
-//! them. Storage lives in [`crate::matrix::e2ee`].
+//! Holds `POST /v3/keys/upload`, `/v3/keys/query` and `/v3/keys/claim`, and
+//! `GET /v3/keys/changes`; the cross-signing and signature upload endpoints
+//! join them. Storage lives in [`crate::matrix::e2ee`].
 
-use axum::{Json, Router, extract::State, routing::post};
+use axum::{
+    Json, Router,
+    extract::{Query, State, rejection::QueryRejection},
+    routing::{get, post},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -13,12 +17,14 @@ use crate::{
         auth::MatrixUser,
         e2ee::{
             claim::{ClaimAnswer, claim_keys},
+            device_list::device_list_changes,
             query::{QueryAnswer, query_keys},
             remote::{ClaimRequest, DeviceFilter, NoRemoteKeys},
             upload::{UploadBody, Uploader, upload_keys},
         },
         error::MatrixError,
         json::MatrixJson,
+        sync::token::StreamToken,
     },
     state::AppState,
 };
@@ -44,12 +50,31 @@ struct ClaimBody {
     one_time_keys: ClaimRequest,
 }
 
+/// The query string of `GET /v3/keys/changes`.
+#[derive(Debug, Default, Deserialize)]
+struct ChangesQuery {
+    /// The sync token the client last saw.
+    from: Option<String>,
+    /// The sync token to read the changes up to.
+    to: Option<String>,
+}
+
 /// The keys area's routes.
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/v3/keys/upload", post(upload))
         .route("/v3/keys/query", post(query))
         .route("/v3/keys/claim", post(claim))
+        .route("/v3/keys/changes", get(changes))
+}
+
+/// The sync token in the query parameter `name`.
+///
+/// A missing one is 400 `M_MISSING_PARAM`, an unreadable one 400 `M_INVALID_PARAM`.
+fn token_param(name: &str, value: Option<&str>) -> Result<StreamToken, MatrixError> {
+    value
+        .ok_or_else(|| MatrixError::missing_param(&format!("Missing query parameter '{name}'")))?
+        .parse()
 }
 
 /// `POST /v3/keys/upload`: stores the device's keys, answers its one-time key counts.
@@ -63,7 +88,7 @@ async fn upload(
         user_id: &caller.user_id,
         device_id: &caller.device_id,
     };
-    let counts = upload_keys(&state.db, &uploader, &body).await?;
+    let counts = upload_keys(&state, &uploader, &body).await?;
     Ok(Json(json!({ "one_time_key_counts": counts })))
 }
 
@@ -87,4 +112,23 @@ async fn claim(
     let server_name = &state.config.matrix.server_name;
     let answer = claim_keys(&state.db, server_name, &NoRemoteKeys, &body.one_time_keys).await?;
     Ok(Json(answer))
+}
+
+/// `GET /v3/keys/changes`: the users whose device lists changed between two sync tokens.
+///
+/// `changed` lists the users the caller shares a room with whose keys or
+/// devices changed, or who newly share one; `left` the users who no longer
+/// share any room with the caller.
+async fn changes(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    query: Result<Query<ChangesQuery>, QueryRejection>,
+) -> Result<Json<Value>, MatrixError> {
+    let Query(query) = query.map_err(|err| MatrixError::invalid_param(&err.body_text()))?;
+    let since = token_param("from", query.from.as_deref())?;
+    let until = token_param("to", query.to.as_deref())?;
+    let found = device_list_changes(&state.db, caller.user_id.as_str(), since, until).await?;
+    Ok(Json(
+        json!({ "changed": found.changed, "left": found.left }),
+    ))
 }

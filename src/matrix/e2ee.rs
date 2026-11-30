@@ -1,8 +1,8 @@
 //! Matrix end-to-end encryption key storage.
 //!
 //! Holds device keys, one-time and fallback keys, the upload that fills them,
-//! the query and claim that hand them out, and the to-device inbox; later
-//! cross-signing keys, key backups and device-list change tracking join them.
+//! the query and claim that hand them out, the device-list change stream and
+//! the to-device inbox; later cross-signing keys and key backups join them.
 //! The server stores and relays these and never decrypts.
 //!
 //! * [`keys`]: the queries over `matrix_device_keys`, `matrix_one_time_keys`
@@ -11,7 +11,8 @@
 //! * [`query`]: `POST /keys/query`, the device keys of other users.
 //! * [`claim`]: `POST /keys/claim`, one one-time key per device.
 //! * [`remote`]: the hooks for users of other servers.
-//! * [`device_list`]: the hook that records a device-list change.
+//! * [`device_list`]: the stream of device-list changes, whom it wakes, and
+//!   what changed for a user between two sync tokens.
 //! * [`to_device`]: the per-device to-device message inbox.
 
 pub mod claim;
