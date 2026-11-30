@@ -125,9 +125,16 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
     let state = with_matrix(state).await?;
     let listener = TcpListener::bind(state.config.bind_addr).await?;
     info!(addr = %state.config.bind_addr, "listening");
+    let registry = Arc::new(job_registry(&state.config));
+    // A job kind no enabled protocol handles (a disabled protocol's sweep) is
+    // not scheduled, so the worker never claims a row it would discard.
+    let periodic = scheduler::periodic_jobs()
+        .into_iter()
+        .filter(|job| registry.get(job.kind).is_some())
+        .collect();
     let worker = Worker::new(
         state.clone(),
-        Arc::new(job_registry(&state.config)),
+        registry,
         state.config.job_queues.clone(),
         state.config.job_concurrency,
     );
@@ -138,7 +145,7 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
     );
     let scheduler_task = tokio::spawn(scheduler::run(
         state.db.clone(),
-        scheduler::periodic_jobs(),
+        periodic,
         wait_for_shutdown(),
     ));
     let listener_task = tokio::spawn(streaming::hub::run_pg_listener(

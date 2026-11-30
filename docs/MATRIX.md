@@ -144,6 +144,7 @@ src/
     signing.rs            # canonical JSON, hashing, redaction, signing (ruma)
     state/                # state groups, auth, resolution
     e2ee/                 # device keys, one-time keys, cross-signing, backup
+    ephemeral/            # typing notifications (matrix_typing); receipts and presence to come
     push/                 # push rules, pushers, push evaluation
     sync/                 # /sync assembly and tokens
   models/matrix_*.rs      # database access, one file per table family
