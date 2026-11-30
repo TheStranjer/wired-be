@@ -44,6 +44,11 @@ const DELETE_EXPIRED_SQL: &str = "DELETE FROM matrix_federation_outbox
 /// [`delete_destination`]: everything queued for a destination.
 const DELETE_DESTINATION_SQL: &str = "DELETE FROM matrix_federation_outbox WHERE destination = $1";
 
+/// [`delete_presence_edus`]: the queued `m.presence` EDUs about one user.
+const DELETE_PRESENCE_SQL: &str = "DELETE FROM matrix_federation_outbox
+ WHERE destination = $1 AND kind = 'edu' AND payload->>'edu_type' = 'm.presence'
+   AND payload->'content'->'push'->0->>'user_id' = $2";
+
 /// [`count`]: how many rows wait for a destination.
 const COUNT_SQL: &str = "SELECT count(*) FROM matrix_federation_outbox WHERE destination = $1";
 
@@ -166,6 +171,27 @@ pub async fn delete_expired_edus(
 pub async fn delete_destination(pool: &PgPool, destination: &str) -> AppResult<u64> {
     let deleted = sqlx::query(DELETE_DESTINATION_SQL)
         .bind(destination)
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(deleted)
+}
+
+/// Removes the queued `m.presence` EDUs of `destination` about `user_id`; says how many.
+///
+/// A newer state of the user replaces the ones still waiting.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn delete_presence_edus(
+    pool: &PgPool,
+    destination: &str,
+    user_id: &str,
+) -> AppResult<u64> {
+    let deleted = sqlx::query(DELETE_PRESENCE_SQL)
+        .bind(destination)
+        .bind(user_id)
         .execute(pool)
         .await?
         .rows_affected();
@@ -317,6 +343,46 @@ mod tests {
         assert_eq!(deleted, 1, "the old EDU");
         let left = next_batch(pool, "a.test", 10, 10).await.expect("rows");
         assert_eq!(left.len(), 2, "the old PDU and the fresh EDU stay");
+    }
+
+    /// Only the presence EDUs about the named user, for the named destination, go.
+    #[tokio::test]
+    async fn presence_edus_of_one_user_are_deleted() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        let about = |user: &str| json!({"edu_type": "m.presence", "content": {"push": [{"user_id": user}]}});
+        insert_edu(pool, "a.test", &about("@u:x.test"))
+            .await
+            .expect("u for a");
+        insert_edu(pool, "a.test", &about("@v:x.test"))
+            .await
+            .expect("v for a");
+        insert_edu(pool, "b.test", &about("@u:x.test"))
+            .await
+            .expect("u for b");
+        insert_edu(
+            pool,
+            "a.test",
+            &json!({"edu_type": "m.typing", "content": {}}),
+        )
+        .await
+        .expect("typing for a");
+
+        let deleted = delete_presence_edus(pool, "a.test", "@u:x.test")
+            .await
+            .expect("deleted");
+
+        assert_eq!(deleted, 1, "u's EDU for a.test");
+        assert_eq!(
+            count(pool, "a.test").await.expect("count"),
+            2,
+            "v and typing stay"
+        );
+        assert_eq!(
+            count(pool, "b.test").await.expect("count"),
+            1,
+            "b.test stays"
+        );
     }
 
     /// Dropping a destination clears its queue and no other.
