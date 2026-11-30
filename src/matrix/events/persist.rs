@@ -13,6 +13,8 @@
 //! 3. After the commit the room's joined local users, and the target of a
 //!    membership event, are woken through the
 //!    [`MatrixNotifier`](crate::matrix::sync::notifier::MatrixNotifier).
+//! 4. A live event sent by a local user is queued for the room's other
+//!    servers (`fanout`).
 //!
 //! An event that is already stored is [`PersistOutcome::AlreadyKnown`]; the
 //! exception is an outlier persisted again as a regular event, which is
@@ -26,6 +28,7 @@
 //! make it a moment stale. The extremities and the current state are read
 //! under the lock, so they never are.
 
+mod fanout;
 mod write;
 
 use std::collections::BTreeSet;
@@ -334,6 +337,7 @@ pub async fn persist_event(
         return Ok(PersistOutcome::AlreadyKnown);
     };
     notify(&job).await;
+    fanout::fan_out(&job).await;
     Ok(PersistOutcome::Persisted {
         event_id: pdu.event_id.clone(),
         stream_ordering,
