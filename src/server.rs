@@ -125,9 +125,16 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
     let state = with_matrix(state).await?;
     let listener = TcpListener::bind(state.config.bind_addr).await?;
     info!(addr = %state.config.bind_addr, "listening");
+    let registry = Arc::new(job_registry(&state.config));
+    // A job kind no enabled protocol handles (a disabled protocol's sweep) is
+    // not scheduled, so the worker never claims a row it would discard.
+    let periodic = scheduler::periodic_jobs()
+        .into_iter()
+        .filter(|job| registry.get(job.kind).is_some())
+        .collect();
     let worker = Worker::new(
         state.clone(),
-        Arc::new(job_registry(&state.config)),
+        registry,
         state.config.job_queues.clone(),
         state.config.job_concurrency,
     );
@@ -138,7 +145,7 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
     );
     let scheduler_task = tokio::spawn(scheduler::run(
         state.db.clone(),
-        periodic_jobs_for(state.clone()),
+        periodic,
         wait_for_shutdown(),
     ));
     let listener_task = tokio::spawn(streaming::hub::run_pg_listener(
@@ -191,25 +198,6 @@ async fn with_matrix(state: AppState) -> Result<AppState, Box<dyn Error + Send +
         matrix: Some(Arc::new(matrix)),
         ..state
     })
-}
-
-/// The recurring jobs this instance schedules: the core ones, and the Matrix
-/// presence sweep when the Matrix state is loaded.
-#[cfg(feature = "matrix")]
-fn periodic_jobs_for(state: AppState) -> Vec<scheduler::PeriodicJob> {
-    let AppState { matrix, .. } = state;
-    let mut jobs = scheduler::periodic_jobs();
-    if matrix.is_some() {
-        jobs.push(crate::matrix::ephemeral::presence::periodic_job());
-    }
-    jobs
-}
-
-/// The recurring jobs this instance schedules: the core ones.
-#[cfg(not(feature = "matrix"))]
-fn periodic_jobs_for(state: AppState) -> Vec<scheduler::PeriodicJob> {
-    drop(state);
-    scheduler::periodic_jobs()
 }
 
 /// Runs the Matrix wakeup listener until shutdown when the Matrix state is loaded.

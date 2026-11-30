@@ -15,7 +15,7 @@ use std::{fmt, str::FromStr};
 
 use sqlx::{PgConnection, PgPool};
 
-use crate::matrix::error::MatrixError;
+use crate::{matrix::error::MatrixError, models::matrix_typing};
 
 /// How many streams a [`StreamToken`] carries.
 const STREAM_COUNT: usize = 9;
@@ -183,6 +183,15 @@ const ROOMS_SOURCE: Source = Source {
     max_sql: "SELECT COALESCE(MAX(stream_ordering), 0)::bigint FROM matrix_events",
 };
 
+/// The typing stream: the highest `matrix_typing.stream_id`.
+///
+/// The table and query are those of [`crate::models::matrix_typing`], which
+/// [`crate::matrix::ephemeral::typing`] reads from.
+const TYPING_SOURCE: Source = Source {
+    table: matrix_typing::POSITION_TABLE,
+    max_sql: matrix_typing::POSITION_SQL,
+};
+
 /// The account data stream: the highest `matrix_account_data.stream_id`.
 const ACCOUNT_DATA_SOURCE: Source = Source {
     table: "matrix_account_data",
@@ -286,9 +295,9 @@ impl StreamPositions {
         max_position(conn, None).await
     }
 
-    /// Typing: no source yet, so 0.
+    /// Typing: the highest `matrix_typing.stream_id`.
     async fn typing(conn: &mut PgConnection) -> Result<u64, sqlx::Error> {
-        max_position(conn, None).await
+        max_position(conn, Some(TYPING_SOURCE)).await
     }
 
     /// The highest `matrix_presence.stream_id`; 0 before that table exists.
