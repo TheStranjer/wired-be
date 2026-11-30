@@ -16,6 +16,7 @@ use std::{
 };
 
 use chrono::Utc;
+use uuid::Uuid;
 
 use super::{
     context::SyncContext,
@@ -84,6 +85,7 @@ impl<'a> Waiter<'a> {
 /// sections otherwise.
 pub async fn compute(
     state: &AppState,
+    user: Uuid,
     requester: Requester<'_>,
     params: &SyncParams,
 ) -> Result<SyncResponse, MatrixError> {
@@ -92,6 +94,7 @@ pub async fn compute(
         .map_err(AppError::from)?;
     let ctx = SyncContext {
         state,
+        user,
         user_id: requester.user_id,
         device_id: requester.device_id,
         since: params.since,
@@ -124,6 +127,7 @@ async fn note_presence(
 /// As [`compute`], and the database errors of the presence hook.
 pub async fn run_sync(
     state: &AppState,
+    user: Uuid,
     requester: Requester<'_>,
     params: &SyncParams,
 ) -> Result<SyncResponse, MatrixError> {
@@ -141,7 +145,7 @@ pub async fn run_sync(
     };
     let waiter = notifier
         .map(|notifier| Waiter::register(notifier, requester.user_id, &rooms, params.timeout));
-    let first = compute(state, requester, params).await?;
+    let first = compute(state, user, requester, params).await?;
     let Some(waiter) = waiter else {
         return Ok(first);
     };
@@ -149,5 +153,5 @@ pub async fn run_sync(
         return Ok(first);
     }
     let _reason = waiter.wake().await;
-    compute(state, requester, params).await
+    compute(state, user, requester, params).await
 }

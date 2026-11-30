@@ -1,10 +1,14 @@
 //! The `device_lists` section of a sync response.
 //!
-//! Empty until it is built; the other sections do not depend on it.
+//! An incremental sync reports the users whose device lists changed since the
+//! client's position, or who newly share a room with it, in `changed`, and
+//! the users who no longer share a room in `left`. An initial sync has no
+//! earlier state to differ from, so it reports nothing.
 
 use serde_json::{Value, json};
 
 use super::context::SyncContext;
+use crate::matrix::{e2ee::device_list::device_list_changes, error::MatrixError};
 
 /// The users whose device lists changed, and those who no longer share a room.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -29,11 +33,21 @@ impl DeviceLists {
     }
 }
 
-/// The `device_lists` section: empty until device-list changes are synced.
-#[must_use]
-pub const fn build_device_lists(_ctx: &SyncContext<'_>) -> DeviceLists {
-    DeviceLists {
-        changed: Vec::new(),
-        left: Vec::new(),
+/// The `device_lists` section: what changed between `ctx.since` and `ctx.now`.
+///
+/// # Errors
+///
+/// `M_UNKNOWN` (500) on a database failure.
+pub async fn build_device_lists(ctx: &SyncContext<'_>) -> Result<DeviceLists, MatrixError> {
+    let Some(since) = ctx.since else {
+        return Ok(DeviceLists::default());
+    };
+    if ctx.now.rooms <= since.rooms && ctx.now.device_lists <= since.device_lists {
+        return Ok(DeviceLists::default());
     }
+    let changes = device_list_changes(&ctx.state.db, ctx.user_id, since, ctx.now).await?;
+    Ok(DeviceLists {
+        changed: changes.changed.into_iter().collect(),
+        left: changes.left.into_iter().collect(),
+    })
 }

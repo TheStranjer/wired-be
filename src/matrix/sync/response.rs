@@ -4,7 +4,9 @@
 //! same [`SyncContext`]; a section that is added later gets a field here and
 //! a line in [`build_response`] and [`SyncResponse::is_empty`], and none of
 //! the other sections changes. `next_batch` is the field-wise maximum of the
-//! client's position and the current position of every stream.
+//! client's position and the current position of every stream, except for
+//! `to_device`, which is the position [`build_to_device_events`] reports: a
+//! full batch of messages stops short of the stream's end.
 
 use serde_json::{Map, Value, json};
 
@@ -14,6 +16,7 @@ use super::{
     global_account_data::build_global_account_data,
     invited_rooms::build_invited_rooms,
     joined_rooms::build_joined_rooms,
+    key_counts::{KeyCounts, build_key_counts},
     knocked_rooms::build_knocked_rooms,
     left_rooms::build_left_rooms,
     presence_events::build_presence_events,
@@ -43,6 +46,8 @@ pub struct SyncResponse {
     pub to_device: Vec<Value>,
     /// `device_lists`.
     pub device_lists: DeviceLists,
+    /// `device_one_time_keys_count` and `device_unused_fallback_key_types`.
+    pub key_counts: KeyCounts,
 }
 
 impl SyncResponse {
@@ -74,6 +79,8 @@ impl SyncResponse {
             "account_data": {"events": self.account_data},
             "to_device": {"events": self.to_device},
             "device_lists": self.device_lists.to_json(),
+            "device_one_time_keys_count": self.key_counts.one_time_json(),
+            "device_unused_fallback_key_types": self.key_counts.unused_fallback_json(),
         })
     }
 }
@@ -84,15 +91,19 @@ impl SyncResponse {
 ///
 /// The error of the first section that fails.
 pub async fn build_response(ctx: &SyncContext<'_>) -> Result<SyncResponse, MatrixError> {
+    let to_device = build_to_device_events(ctx).await?;
+    let mut next_batch = ctx.since.map_or(ctx.now, |since| since.max(ctx.now));
+    next_batch.to_device = to_device.position;
     Ok(SyncResponse {
-        next_batch: ctx.since.map_or(ctx.now, |since| since.max(ctx.now)),
+        next_batch,
         joined_rooms: build_joined_rooms(ctx).await?,
         invited_rooms: build_invited_rooms(ctx),
         left_rooms: build_left_rooms(ctx),
         knocked_rooms: build_knocked_rooms(ctx),
         presence: build_presence_events(ctx),
         account_data: build_global_account_data(ctx),
-        to_device: build_to_device_events(ctx),
-        device_lists: build_device_lists(ctx),
+        to_device: to_device.events,
+        device_lists: build_device_lists(ctx).await?,
+        key_counts: build_key_counts(ctx).await?,
     })
 }
