@@ -189,6 +189,12 @@ const ACCOUNT_DATA_SOURCE: Source = Source {
     max_sql: "SELECT COALESCE(MAX(stream_id), 0)::bigint FROM matrix_account_data",
 };
 
+/// The presence stream: the highest `matrix_presence.stream_id`.
+const PRESENCE_SOURCE: Source = Source {
+    table: "matrix_presence",
+    max_sql: "SELECT COALESCE(MAX(stream_id), 0)::bigint FROM matrix_presence",
+};
+
 /// The push-rules stream: the highest `stream_id` of any user's rule or override row.
 const PUSH_RULES_SOURCE: Source = Source {
     table: "matrix_push_rule_overrides",
@@ -275,9 +281,9 @@ impl StreamPositions {
         max_position(conn, None).await
     }
 
-    /// Presence: no source yet, so 0.
+    /// The highest `matrix_presence.stream_id`; 0 before that table exists.
     async fn presence(conn: &mut PgConnection) -> Result<u64, sqlx::Error> {
-        max_position(conn, None).await
+        max_position(conn, Some(PRESENCE_SOURCE)).await
     }
 
     /// To-device messages: no source yet, so 0.

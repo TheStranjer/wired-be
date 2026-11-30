@@ -64,6 +64,8 @@ pub mod matrix_event;
 pub mod matrix_filter;
 #[cfg(feature = "matrix")]
 pub mod matrix_media;
+#[cfg(feature = "matrix")]
+pub mod matrix_presence;
 pub mod matrix_push_rule;
 pub mod matrix_report;
 #[cfg(feature = "matrix")]
