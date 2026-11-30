@@ -107,11 +107,11 @@ struct Draft<'a> {
 
 /// The `prev_events` chosen for a new event and the depth they imply.
 #[derive(Debug)]
-struct Prevs {
+pub struct Prevs {
     /// The IDs, newest first.
-    ids: Vec<String>,
+    pub ids: Vec<String>,
     /// The new event's depth.
-    depth: i64,
+    pub depth: i64,
 }
 
 /// A failure of hashing or signing is a server fault.
@@ -198,7 +198,13 @@ fn sign_draft(
 }
 
 /// The room's version, from its current `m.room.create` event.
-async fn room_version_of(pool: &PgPool, room_id: &str) -> AppResult<SupportedRoomVersion> {
+///
+/// # Errors
+///
+/// [`AppError::NotFoundMessage`] when the room has no create event;
+/// [`AppError::Internal`] when its version is not supported; any database
+/// failure arrives as [`AppError::Database`].
+pub async fn room_version_of(pool: &PgPool, room_id: &str) -> AppResult<SupportedRoomVersion> {
     let create = matrix_room_state::current_state_event(pool, room_id, CREATE, "")
         .await?
         .ok_or_else(|| AppError::NotFoundMessage(format!("{room_id} has no create event")))?;
@@ -220,7 +226,12 @@ async fn room_version_of(pool: &PgPool, room_id: &str) -> AppResult<SupportedRoo
 /// These are the forward extremities, newest first, at most
 /// [`MAX_PREV_EVENTS`]. Newest is the deepest, then the most recently
 /// persisted. An extremity this server has not stored counts as depth 0.
-async fn choose_prevs(pool: &PgPool, room_id: &str) -> AppResult<Prevs> {
+///
+/// # Errors
+///
+/// [`AppError::Internal`] when the room has no forward extremities; any
+/// database failure arrives as [`AppError::Database`].
+pub async fn choose_prevs(pool: &PgPool, room_id: &str) -> AppResult<Prevs> {
     let extremities = matrix_event::forward_extremities(pool, room_id).await?;
     if extremities.is_empty() {
         return Err(AppError::Internal(format!(

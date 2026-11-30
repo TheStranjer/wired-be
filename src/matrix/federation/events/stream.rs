@@ -10,12 +10,13 @@ use std::io;
 use axum::body::Body;
 use bytes::Bytes;
 use futures::{Stream, StreamExt as _, TryStreamExt as _, stream};
+use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::models::matrix_event::{self, MatrixEvent};
 
 /// How many events one database round trip loads.
-pub(super) const PAGE_SIZE: usize = 1_000;
+pub(in crate::matrix::federation) const PAGE_SIZE: usize = 1_000;
 
 /// Where a stream of event pages has got to.
 struct Cursor {
@@ -99,14 +100,35 @@ pub(super) fn object_body(
     fields: Vec<(&'static str, Vec<String>)>,
     page_size: usize,
 ) -> Body {
+    object_body_with(db, &[], fields, page_size)
+}
+
+/// [`object_body`], with `scalars` written as the object's first fields.
+///
+/// A scalar is any JSON value, written as is; it is meant to be small, since
+/// it is held in memory.
+pub(in crate::matrix::federation) fn object_body_with(
+    db: &PgPool,
+    scalars: &[(&'static str, Value)],
+    fields: Vec<(&'static str, Vec<String>)>,
+    page_size: usize,
+) -> Body {
     let pool = db.clone();
-    let chunks = stream::iter(fields.into_iter().enumerate())
-        .flat_map(move |(index, (name, ids))| {
-            let opening = if index == 0 { "{" } else { "," };
-            literal(format!("{opening}\"{name}\":["))
-                .chain(pages(pool.clone(), ids, page_size))
-                .chain(literal("]".to_owned()))
-        })
+    let lead = scalars
+        .iter()
+        .map(|(name, value)| format!("\"{name}\":{value}"))
+        .collect::<Vec<String>>()
+        .join(",");
+    let has_lead = !lead.is_empty();
+    let chunks = literal(format!("{{{lead}"))
+        .chain(stream::iter(fields.into_iter().enumerate()).flat_map(
+            move |(index, (name, ids))| {
+                let opening = if index == 0 && !has_lead { "" } else { "," };
+                literal(format!("{opening}\"{name}\":["))
+                    .chain(pages(pool.clone(), ids, page_size))
+                    .chain(literal("]".to_owned()))
+            },
+        ))
         .chain(literal("}".to_owned()))
         .try_filter(|chunk| std::future::ready(!chunk.is_empty()));
     Body::from_stream(chunks)
