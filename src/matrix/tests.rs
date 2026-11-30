@@ -45,6 +45,7 @@ fn prefixes_are_the_spec_families() {
     );
     assert_eq!(KEY_PREFIX, "/_matrix/key", "key prefix");
     assert_eq!(MEDIA_PREFIX, "/_matrix/media", "media prefix");
+    assert_eq!(SYNAPSE_PREFIX, "/_synapse", "Synapse admin prefix");
 }
 
 /// Composing the router must not panic (overlapping or empty nests would).

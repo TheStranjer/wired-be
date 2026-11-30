@@ -95,6 +95,22 @@ is `WiredBE`'s own account deletion (`start_deletion`), refused while
 `matrix_accounts.deactivated_at`, sets `erased` when asked, deletes the
 devices and answers `id_server_unbind_result: "no-support"`.
 
+### Shared-secret registration
+
+When `MATRIX_REGISTRATION_SHARED_SECRET` is set, Synapse's
+`/_synapse/admin/v1/register` exists for test harnesses and operator scripts;
+without the secret the path is a 404 `M_UNRECOGNIZED`. `GET` returns a
+`nonce`, kept in the UNLOGGED `matrix_register_nonces` table for 60 seconds and
+spent by the first `POST` that names it, whatever that `POST` answers. `POST`
+takes `nonce`, `username`, `password`, `admin`, optional `displayname` and
+`mac`, the hex HMAC-SHA1 of `nonce \0 username \0 password \0 ("admin" |
+"notadmin")` keyed with the secret and compared in constant time. A bad `mac`
+or an unknown, expired or spent nonce is 403 `M_FORBIDDEN`; a taken name is
+400 `M_USER_IN_USE`. The account is made like a `/v3/register` one (no UIA, no
+policy check; a moderator-approval wait is cleared), `admin: true` sets the
+`WiredBE` admin flag, and the answer is `access_token`, `user_id`,
+`home_server` and `device_id` of a new device, signed in like a password login.
+
 ### Libraries and room versions
 
 `ruma` supplies IDs, event types, canonical JSON, signatures and state
@@ -185,6 +201,7 @@ src/
     auth.rs               # MatrixUser / MaybeMatrixUser, the access-token extractors
     cors.rs               # the spec's CORS layer and 204 preflight
     uia.rs                # user-interactive auth sessions (matrix_uia_sessions) and stages
+    synapse_admin.rs      # /_synapse/admin/v1/register: shared-secret registration (matrix_register_nonces)
     filter.rs             # client filters: parse (id or inline), match, limit, event_fields
     client.rs             # composes the client routers
     client/<area>.rs      # one router per client-API area
