@@ -1,0 +1,340 @@
+//! Sends queued PDUs and EDUs to other homeservers, as transactions.
+//!
+//! [`Sender::queue_pdu`] and [`Sender::queue_edu`] put rows in
+//! `matrix_federation_outbox` and make sure a [`KIND_SEND`] job exists for
+//! each destination: one live job per destination, so the destination's
+//! transactions are sent one after another. [`handle_send`] runs the job. It
+//! takes a permit of `MatrixState::federation_permits` (so at most
+//! `MATRIX_FEDERATION_CONCURRENCY` destinations are being sent to at once,
+//! across the process) and then, while rows remain:
+//!
+//! 1. stops if the destination is backing off (see the
+//!    [client](super::client)), and has the job run again when the window
+//!    ends;
+//! 2. drops the EDUs older than [`EDU_MAX_AGE_MS`]: typing and presence go
+//!    stale;
+//! 3. takes the oldest [`MAX_PDUS`] PDUs and [`MAX_EDUS`] EDUs and sends them
+//!    as `PUT /_matrix/federation/v1/send/{txnId}`, the transaction ID being
+//!    `<ms>-<random>`;
+//! 4. on an answer, deletes the rows it carried. A PDU the destination
+//!    refused is logged (`destination`, `event_id`, `error`) and not retried;
+//! 5. on a failure, leaves the rows. The client's back-off decides when the
+//!    job runs next; a failure that is not the destination's fault (a `4xx`
+//!    answer) is retried by the job queue's own back-off.
+//!
+//! A transaction whose answer is lost is sent again under a new ID: PDUs are
+//! idempotent, and EDUs are ephemeral.
+//!
+//! Reference: Synapse `federation/sender/per_destination_queue.py` and
+//! `transaction_manager.py`.
+
+mod transaction;
+
+#[cfg(test)]
+mod tests;
+
+use std::{collections::BTreeSet, time::Duration};
+
+use chrono::{DateTime, TimeDelta, Utc};
+use rand::{RngCore as _, rngs::OsRng};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tokio::sync::Semaphore;
+use tracing::debug;
+
+use super::client::{FederationClient, FederationError};
+use crate::{
+    error::{AppError, AppResult},
+    jobs::{AttemptInfo, HandlerFuture, JobError, QUEUE_MATRIX_FEDERATION_OUT, parse_args, retry},
+    models::{
+        job::{NewJob, enqueue},
+        matrix_federation_outbox as outbox,
+    },
+    state::AppState,
+};
+
+/// The job kind that sends a destination's queue, handled by [`handle_send`].
+pub const KIND_SEND: &str = "matrix.federation_send";
+
+/// The most PDUs one transaction carries.
+pub const MAX_PDUS: i64 = 50;
+/// The most EDUs one transaction carries.
+pub const MAX_EDUS: i64 = 100;
+/// How old a queued EDU may grow before it is dropped unsent: one hour.
+pub const EDU_MAX_AGE_MS: i64 = 60 * 60 * 1000;
+
+/// The attempts of a send job.
+///
+/// Every attempt that finds the destination still down counts, and a
+/// destination can be down for days at one attempt per back-off window, so
+/// the budget is large. A job that spends it is discarded; the next thing
+/// queued for the destination starts a new one.
+const MAX_ATTEMPTS: i32 = 100;
+
+/// The path of the transaction endpoint, up to the transaction ID.
+const SEND_PATH: &str = "/_matrix/federation/v1/send/";
+
+/// The arguments of a [`KIND_SEND`] job.
+#[derive(Debug, Deserialize)]
+struct SendArgs {
+    /// The server name whose queue to send.
+    destination: String,
+}
+
+/// How a run of the sender ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Nothing is left to send.
+    Drained,
+    /// The destination is backing off; this long remains of the window.
+    Backoff(Duration),
+    /// A transaction failed and its rows were kept.
+    Failed {
+        /// How long the destination is left alone, if it is.
+        retry_in: Option<Duration>,
+        /// What went wrong.
+        error: FederationError,
+    },
+    /// The destination can never be sent to; the failure.
+    Refused(FederationError),
+}
+
+impl Outcome {
+    /// What the job queue should do after this outcome of sending to `destination`.
+    ///
+    /// # Errors
+    ///
+    /// [`JobError::RetryAfter`] when the destination's back-off says when to
+    /// come back, [`JobError::Retry`] for a failure without one and
+    /// [`JobError::Discard`] for a destination that is refused.
+    pub fn into_job_result(self, destination: &str) -> Result<(), JobError> {
+        match self {
+            Self::Drained => Ok(()),
+            Self::Backoff(wait) => Err(JobError::RetryAfter(
+                wait,
+                format!("{destination} is backing off"),
+            )),
+            Self::Failed {
+                retry_in: Some(wait),
+                error,
+            } => Err(JobError::RetryAfter(
+                wait,
+                format!("sending to {destination} failed: {error}"),
+            )),
+            Self::Failed {
+                retry_in: None,
+                error,
+            } => Err(JobError::Retry(format!(
+                "sending to {destination} failed: {error}"
+            ))),
+            Self::Refused(error) => Err(JobError::Discard(format!(
+                "{destination} cannot be sent to: {error}"
+            ))),
+        }
+    }
+}
+
+/// What queues and sends the outbound federation traffic.
+#[derive(Clone, Copy, Debug)]
+pub struct Sender<'a> {
+    /// Where the queue and the jobs live.
+    pool: &'a PgPool,
+    /// Sends the transactions, and knows which destinations are backing off.
+    client: &'a FederationClient,
+    /// One permit per destination sent to at once.
+    permits: &'a Semaphore,
+}
+
+impl<'a> Sender<'a> {
+    /// A sender over `pool` and `client`, sending to at most `permits` destinations at once.
+    #[must_use]
+    pub const fn new(
+        pool: &'a PgPool,
+        client: &'a FederationClient,
+        permits: &'a Semaphore,
+    ) -> Self {
+        Self {
+            pool,
+            client,
+            permits,
+        }
+    }
+
+    /// The sender of `state`'s Matrix components.
+    ///
+    /// # Errors
+    ///
+    /// [`AppError::Internal`] when Matrix is not loaded.
+    pub fn of(state: &'a AppState) -> AppResult<Self> {
+        let matrix = state
+            .matrix
+            .as_deref()
+            .ok_or_else(|| AppError::Internal("the Matrix state is not loaded".to_owned()))?;
+        Ok(Self::new(
+            &state.db,
+            &matrix.federation,
+            &matrix.federation_permits,
+        ))
+    }
+
+    /// Queues the event `event_id` for each of `destinations`, and a send job for each.
+    ///
+    /// A destination that cannot be sent to (this server, or any while
+    /// federation is off) and a repeated one are skipped.
+    ///
+    /// # Errors
+    ///
+    /// Any database failure.
+    pub async fn queue_pdu(&self, destinations: &[String], event_id: &str) -> AppResult<()> {
+        let targets: Vec<String> = destinations
+            .iter()
+            .filter(|destination| self.client.can_send_to(destination))
+            .map(String::as_str)
+            .collect::<BTreeSet<&str>>()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if targets.is_empty() {
+            return Ok(());
+        }
+        outbox::insert_pdu(self.pool, &targets, event_id).await?;
+        for destination in &targets {
+            self.schedule(destination).await?;
+        }
+        Ok(())
+    }
+
+    /// Queues `edu` (its `edu_type` and `content`) for `destination`, and a send job.
+    ///
+    /// Does nothing when `destination` cannot be sent to.
+    ///
+    /// # Errors
+    ///
+    /// Any database failure.
+    pub async fn queue_edu(&self, destination: &str, edu: &Value) -> AppResult<()> {
+        if !self.client.can_send_to(destination) {
+            return Ok(());
+        }
+        outbox::insert_edu(self.pool, destination, edu).await?;
+        self.schedule(destination).await
+    }
+
+    /// Makes sure a send job of `destination` is waiting, due when its back-off ends.
+    ///
+    /// A job already waiting is kept: it sends what was just queued too.
+    async fn schedule(&self, destination: &str) -> AppResult<()> {
+        let run_at: Option<DateTime<Utc>> = self
+            .client
+            .backoff_remaining(destination)
+            .await
+            .and_then(|wait| TimeDelta::from_std(wait).ok())
+            .map(|wait| Utc::now() + wait);
+        let key = format!("{KIND_SEND}:{destination}");
+        let job = NewJob {
+            queue: QUEUE_MATRIX_FEDERATION_OUT,
+            kind: KIND_SEND,
+            args: json!({ "destination": destination }),
+            run_at,
+            max_attempts: Some(MAX_ATTEMPTS),
+            unique_key: Some(&key),
+        };
+        enqueue(self.pool, job).await.map(drop)
+    }
+
+    /// Sends everything queued for `destination`, a transaction at a time.
+    ///
+    /// Holds one of the sender's permits throughout, so only so many
+    /// destinations are sent to at once. Stops at the first failure, which
+    /// leaves the rows queued.
+    ///
+    /// # Errors
+    ///
+    /// Any database failure, or a closed permit pool.
+    pub async fn send_queued(&self, destination: &str) -> AppResult<Outcome> {
+        let _permit = self.permits.acquire().await.map_err(|_closed| {
+            AppError::Internal("the federation permits are closed".to_owned())
+        })?;
+        loop {
+            if let Some(outcome) = self.send_batch(destination).await? {
+                return Ok(outcome);
+            }
+        }
+    }
+
+    /// Sends one transaction of `destination`'s queue.
+    ///
+    /// `None` when it was sent (or nothing sendable was in it) and the queue
+    /// may hold more; the [`Outcome`] when the run is over.
+    async fn send_batch(&self, destination: &str) -> AppResult<Option<Outcome>> {
+        if let Some(wait) = self.client.backoff_remaining(destination).await {
+            return Ok(Some(Outcome::Backoff(wait)));
+        }
+        let now_ms = self.client.now_ms();
+        let cutoff = DateTime::from_timestamp_millis(now_ms.saturating_sub(EDU_MAX_AGE_MS))
+            .unwrap_or(DateTime::<Utc>::MIN_UTC);
+        let stale = outbox::delete_expired_edus(self.pool, destination, cutoff).await?;
+        if stale > 0 {
+            debug!(destination, stale, "dropped EDUs too old to send");
+        }
+        let rows = outbox::next_batch(self.pool, destination, MAX_PDUS, MAX_EDUS).await?;
+        if rows.is_empty() {
+            return Ok(Some(Outcome::Drained));
+        }
+        let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+        let txn = transaction::build(self.pool, self.client.server_name(), &rows, now_ms).await?;
+        if txn.is_empty() {
+            let _dropped = outbox::delete(self.pool, &ids).await?;
+            return Ok(None);
+        }
+        let path = format!("{SEND_PATH}{}", transaction_id(now_ms));
+        match self.client.put_json(destination, &path, &txn.body).await {
+            Ok(answer) => {
+                transaction::log_pdu_errors(destination, &answer);
+                let _sent = outbox::delete(self.pool, &ids).await?;
+                Ok(None)
+            }
+            Err(error) => self.failed(destination, error).await.map(Some),
+        }
+    }
+
+    /// The outcome of a transaction that `error` stopped.
+    async fn failed(&self, destination: &str, error: FederationError) -> AppResult<Outcome> {
+        if matches!(
+            error,
+            FederationError::OwnServer | FederationError::InvalidDestination(_)
+        ) {
+            let _dropped = outbox::delete_destination(self.pool, destination).await?;
+            return Ok(Outcome::Refused(error));
+        }
+        if matches!(error, FederationError::Disabled) {
+            return Ok(Outcome::Refused(error));
+        }
+        let retry_in = self.client.backoff_remaining(destination).await;
+        Ok(Outcome::Failed { retry_in, error })
+    }
+}
+
+/// A transaction ID unique to a send: `<ms>-<random>`.
+fn transaction_id(now_ms: i64) -> String {
+    format!("{now_ms}-{:016x}", OsRng.next_u64())
+}
+
+/// The handler of [`KIND_SEND`]: sends the queue of the job's destination.
+///
+/// Rows left by a failure stay queued and the job runs again when the
+/// destination's back-off ends. A job whose arguments are unusable, or
+/// without Matrix loaded, is discarded.
+pub fn handle_send(state: AppState, _attempt: AttemptInfo, args: Value) -> HandlerFuture {
+    Box::pin(async move {
+        const JOB: &str = "matrix federation send";
+        let args: SendArgs = parse_args(&args, JOB)?;
+        let sender =
+            Sender::of(&state).map_err(|err| JobError::Discard(format!("{JOB}: {err}")))?;
+        let outcome = sender
+            .send_queued(&args.destination)
+            .await
+            .map_err(|err| retry(JOB, &err))?;
+        outcome.into_job_result(&args.destination)
+    })
+}

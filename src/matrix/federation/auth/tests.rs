@@ -142,6 +142,7 @@ async fn state_knowing(pool: &PgPool, known: &ServerSigningKey) -> AppState {
         notifier: MatrixNotifier::new(pool),
         key_ring: ring,
         state_res_permits: Semaphore::new(1),
+        federation_permits: Semaphore::new(1),
     }));
     state
 }

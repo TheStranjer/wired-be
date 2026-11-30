@@ -15,19 +15,15 @@ use std::{
 use axum::{Json, Router, http::StatusCode, routing::get};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
 use wired_be::{
     http_client::HttpClient,
     matrix::{
         federation::{
             auth::{FederationOrigin, FederationRequest},
-            client::FederationClient,
             keyring::{KeyRing, KeyTransport, TransportError},
-            resolve::{Dns, Resolver, SrvRecord},
         },
         signing_key::ServerSigningKey,
         state_handle::MatrixState,
-        sync::notifier::MatrixNotifier,
     },
     state::AppState,
     test_db::TestDb,
@@ -103,20 +99,6 @@ impl KeyTransport for OfflineKeys {
     }
 }
 
-/// A DNS that knows no name, so the federation client resolves nothing.
-#[derive(Debug)]
-struct NoDns;
-
-impl Dns for NoDns {
-    fn srv<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Vec<SrvRecord>> {
-        Box::pin(async { Vec::new() })
-    }
-
-    fn ips<'a>(&'a self, _host: &'a str) -> BoxFuture<'a, Vec<IpAddr>> {
-        Box::pin(async { Vec::new() })
-    }
-}
-
 /// `GET` of [`PROBE_PATH`]: names the verified origin.
 async fn whoami(FederationOrigin(origin): FederationOrigin) -> Json<Value> {
     Json(json!({"origin": origin.as_str()}))
@@ -140,26 +122,11 @@ pub async fn matrix_app_federating(db: &TestDb) -> FederatingApp {
     let pool = db.pool().clone();
     let config = matrix_config_with_federation(true);
     let outbound = OutboundRecorder::start().await;
-    let signing_key = Arc::new(
-        ServerSigningKey::load_or_create(&pool, &config.matrix.server_name, None)
-            .await
-            .expect("the server signing key loads"),
-    );
     let http_client = HttpClient::new_for_tests("WiredBE federation test");
-    let federation = FederationClient::new(
-        pool.clone(),
-        http_client.clone(),
-        Resolver::new(http_client.clone(), Arc::new(NoDns)),
-        Arc::clone(&signing_key),
-        &config.matrix,
-    );
-    let matrix = MatrixState {
-        signing_key,
-        federation,
-        notifier: MatrixNotifier::new(&pool),
-        key_ring: KeyRing::new(pool.clone(), Arc::new(OfflineKeys), Vec::new()),
-        state_res_permits: Semaphore::new(1),
-    };
+    let mut matrix = MatrixState::load(&pool, &config.matrix, &http_client)
+        .await
+        .expect("the Matrix state loads");
+    matrix.key_ring = KeyRing::new(pool.clone(), Arc::new(OfflineKeys), Vec::new());
     let state = AppState {
         http_client,
         matrix: Some(Arc::new(matrix)),

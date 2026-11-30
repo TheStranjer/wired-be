@@ -630,3 +630,61 @@ async fn nothing_is_sent_while_federation_is_disabled() {
     assert_eq!(rig.hits.load(Ordering::SeqCst), 0, "nothing was sent");
     assert_eq!(health(&rig, &rig.destination).await, None, "no back-off");
 }
+
+/// `backoff_remaining` counts down the window and ends with it.
+#[tokio::test]
+async fn backoff_remaining_counts_down_the_window() {
+    let rig = rig().await;
+    let dest = rig.destination.as_str();
+    assert_eq!(
+        rig.client.backoff_remaining(dest).await,
+        None,
+        "a healthy destination has no window"
+    );
+
+    let failed = rig
+        .client
+        .get_json(dest, "/_matrix/federation/v1/boom")
+        .await;
+    assert!(failed.is_err(), "the mock fails");
+    let row = health(&rig, dest).await.expect("recorded");
+    let interval = u64::try_from(row.retry_interval_ms).expect("a positive interval");
+    let full = rig
+        .client
+        .backoff_remaining(dest)
+        .await
+        .expect("inside the window");
+    assert!(
+        full <= Duration::from_millis(interval),
+        "no more than the interval"
+    );
+
+    rig.clock
+        .advance(Duration::from_millis(interval).mul_f64(0.5));
+    let half = rig
+        .client
+        .backoff_remaining(dest)
+        .await
+        .expect("still inside");
+    assert!(half < full, "the window shrinks as the clock moves");
+
+    rig.clock.advance(Duration::from_millis(interval));
+    assert_eq!(
+        rig.client.backoff_remaining(dest).await,
+        None,
+        "the window has passed"
+    );
+}
+
+/// `can_send_to` is false for the own server in any case, and for everything when federation is off.
+#[tokio::test]
+async fn can_send_to_refuses_the_own_server_and_a_disabled_federation() {
+    let rig = rig().await;
+    let own = rig.key.server_name.clone();
+    assert!(rig.client.can_send_to(&rig.destination), "another server");
+    assert!(!rig.client.can_send_to(&own), "the own server");
+    assert!(!rig.client.can_send_to(&own.to_uppercase()), "in any case");
+
+    let off = rig_with(|config| config.federation = false.into()).await;
+    assert!(!off.client.can_send_to(&off.destination), "federation off");
+}

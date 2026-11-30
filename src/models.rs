@@ -67,6 +67,8 @@ pub mod matrix_device;
 #[cfg(feature = "matrix")]
 pub mod matrix_event;
 #[cfg(feature = "matrix")]
+pub mod matrix_federation_outbox;
+#[cfg(feature = "matrix")]
 pub mod matrix_filter;
 #[cfg(feature = "matrix")]
 pub mod matrix_media;

@@ -98,6 +98,7 @@ fn app(pool: &PgPool) -> AppState {
             notifier: MatrixNotifier::new(pool),
             key_ring: KeyRing::new(pool.clone(), Arc::new(NoTransport), Vec::new()),
             state_res_permits: Semaphore::new(1),
+            federation_permits: Semaphore::new(1),
         })),
         ..AppState::for_tests(pool.clone(), Config::for_tests())
     }
