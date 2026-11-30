@@ -21,7 +21,7 @@
 //! `on_make_join_request` and `on_send_join_request`.
 
 mod make;
-mod restricted;
+pub mod restricted;
 mod send;
 mod snapshot;
 mod verify;

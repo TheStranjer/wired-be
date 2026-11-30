@@ -30,15 +30,15 @@ const ROOM_MEMBERSHIP: &str = "m.room_membership";
 
 /// The room being joined, and who joins it.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Joining<'a> {
+pub struct Joining<'a> {
     /// The room.
-    pub(super) room_id: &'a str,
+    pub room_id: &'a str,
     /// The user who wants in.
-    pub(super) user: &'a UserId,
+    pub user: &'a UserId,
     /// The room's version.
-    pub(super) version: SupportedRoomVersion,
+    pub version: SupportedRoomVersion,
     /// The user's membership of the room now, if they have one.
-    pub(super) membership: Option<&'a str>,
+    pub membership: Option<&'a str>,
 }
 
 /// The integer at `path` below `value`, if every step exists.
@@ -126,6 +126,50 @@ async fn local_inviter(
         .find(|user| infinite.contains(user) || level_of(content, user) >= needed))
 }
 
+/// What a restricted room asks of a join to be allowed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Voucher {
+    /// The join needs no authorising user: the room is not restricted or the user is in already.
+    NotNeeded,
+    /// The join is allowed, vouched for by this local user.
+    User(String),
+    /// The join is allowed, but no local user can vouch for it.
+    Nobody,
+}
+
+/// Decides whether the join needs a local authorising user, and who that is.
+///
+/// A user who is joined or invited already needs none, and neither does a
+/// room that is not restricted. Rooms this server holds no membership of
+/// count as rooms the user is not in.
+///
+/// # Errors
+///
+/// 403 `M_FORBIDDEN` when the room is restricted and the user belongs to
+/// none of the rooms it allows.
+pub async fn voucher(state: &AppState, joining: &Joining<'_>) -> Result<Voucher, MatrixError> {
+    if matches!(joining.membership, Some("join" | "invite")) {
+        return Ok(Voucher::NotNeeded);
+    }
+    let rules =
+        matrix_room_state::current_state_event(&state.db, joining.room_id, JOIN_RULES, "").await?;
+    let Some(content) = rules.as_ref().and_then(|event| event.json.get("content")) else {
+        return Ok(Voucher::NotNeeded);
+    };
+    if !is_restricted(content) {
+        return Ok(Voucher::NotNeeded);
+    }
+    let rooms = allowed_rooms(content);
+    if !in_any_room(state, &rooms, joining.user.as_str()).await? {
+        return Err(MatrixError::forbidden(
+            "You do not belong to any of the required rooms/spaces to join this room",
+        ));
+    }
+    Ok(local_inviter(state, joining)
+        .await?
+        .map_or(Voucher::Nobody, Voucher::User))
+}
+
 /// The local user who authorises the join, or `None` when no authorisation is needed.
 ///
 /// None is needed when the user is already joined or invited, or the room is
@@ -140,31 +184,15 @@ pub(super) async fn authorising_user(
     state: &AppState,
     joining: &Joining<'_>,
 ) -> Result<Option<String>, MatrixError> {
-    if matches!(joining.membership, Some("join" | "invite")) {
-        return Ok(None);
-    }
-    let rules =
-        matrix_room_state::current_state_event(&state.db, joining.room_id, JOIN_RULES, "").await?;
-    let Some(content) = rules.as_ref().and_then(|event| event.json.get("content")) else {
-        return Ok(None);
-    };
-    if !is_restricted(content) {
-        return Ok(None);
-    }
-    let rooms = allowed_rooms(content);
-    if !in_any_room(state, &rooms, joining.user.as_str()).await? {
-        return Err(MatrixError::forbidden(
-            "You do not belong to any of the required rooms/spaces to join this room",
-        ));
-    }
-    let inviter = local_inviter(state, joining).await?;
-    inviter.map(Some).ok_or_else(|| {
-        MatrixError::new(
+    match voucher(state, joining).await? {
+        Voucher::NotNeeded => Ok(None),
+        Voucher::User(user) => Ok(Some(user)),
+        Voucher::Nobody => Err(MatrixError::new(
             StatusCode::BAD_REQUEST,
             "M_UNABLE_TO_GRANT_JOIN",
             "No user on this server can authorise the join",
-        )
-    })
+        )),
+    }
 }
 
 #[cfg(test)]
