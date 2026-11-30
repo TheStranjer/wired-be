@@ -1,14 +1,16 @@
 //! Client API end-to-end encryption key endpoints.
 //!
-//! Holds `POST /v3/keys/upload`, `/v3/keys/query` and `/v3/keys/claim`, and
-//! `GET /v3/keys/changes`; the cross-signing and signature upload endpoints
-//! join them. Storage lives in [`crate::matrix::e2ee`].
+//! Holds `POST /v3/keys/upload`, `/v3/keys/query` and `/v3/keys/claim`,
+//! `GET /v3/keys/changes`, and the cross-signing endpoints
+//! `POST /v3/keys/device_signing/upload` and `/v3/keys/signatures/upload`.
+//! Storage lives in [`crate::matrix::e2ee`].
 
 use axum::{
     Json, Router,
     extract::{Query, State, rejection::QueryRejection},
     routing::{get, post},
 };
+use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -17,6 +19,10 @@ use crate::{
         auth::MatrixUser,
         e2ee::{
             claim::{ClaimAnswer, claim_keys},
+            cross_signing::{
+                signatures::{SignedKeys, upload_signatures},
+                upload::upload_signing_keys,
+            },
             device_list::device_list_changes,
             query::{QueryAnswer, query_keys},
             remote::{ClaimRequest, DeviceFilter, NoRemoteKeys},
@@ -66,6 +72,11 @@ pub fn router() -> Router<AppState> {
         .route("/v3/keys/query", post(query))
         .route("/v3/keys/claim", post(claim))
         .route("/v3/keys/changes", get(changes))
+        .route(
+            "/v3/keys/device_signing/upload",
+            post(device_signing_upload),
+        )
+        .route("/v3/keys/signatures/upload", post(signatures_upload))
 }
 
 /// The sync token in the query parameter `name`.
@@ -93,14 +104,48 @@ async fn upload(
 }
 
 /// `POST /v3/keys/query`: the device keys of the users asked about.
+///
+/// Master and self-signing keys come with them, and the caller's own
+/// user-signing key; stored signatures are merged into every key.
 async fn query(
     State(state): State<AppState>,
-    _caller: MatrixUser,
+    caller: MatrixUser,
     MatrixJson(body): MatrixJson<QueryBody>,
 ) -> Result<Json<QueryAnswer>, MatrixError> {
     let server_name = &state.config.matrix.server_name;
-    let answer = query_keys(&state.db, server_name, &NoRemoteKeys, &body.device_keys).await?;
+    let viewer = caller.user_id.as_str();
+    let answer = query_keys(
+        &state.db,
+        server_name,
+        viewer,
+        &NoRemoteKeys,
+        &body.device_keys,
+    )
+    .await?;
     Ok(Json(answer))
+}
+
+/// `POST /v3/keys/device_signing/upload`: stores the caller's cross-signing keys.
+///
+/// The first keys need no authentication; replacing them needs
+/// user-interactive auth unless a reset is approved.
+async fn device_signing_upload(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    MatrixJson(body): MatrixJson<Value>,
+) -> Result<Json<Value>, MatrixError> {
+    upload_signing_keys(&state, &caller, &body, Utc::now()).await?;
+    Ok(Json(json!({})))
+}
+
+/// `POST /v3/keys/signatures/upload`: stores signatures over keys, reporting the refused ones.
+async fn signatures_upload(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    MatrixJson(body): MatrixJson<SignedKeys>,
+) -> Result<Json<Value>, MatrixError> {
+    let failures = upload_signatures(&state, &caller, &body).await?;
+    Ok(Json(json!({ "failures": failures })))
 }
 
 /// `POST /v3/keys/claim`: claims one one-time key per device asked about.

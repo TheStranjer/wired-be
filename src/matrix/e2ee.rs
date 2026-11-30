@@ -2,7 +2,7 @@
 //!
 //! Holds device keys, one-time and fallback keys, the upload that fills them,
 //! the query and claim that hand them out, the device-list change stream and
-//! the to-device inbox; later cross-signing keys and key backups join them.
+//! the to-device inbox and the cross-signing keys; later key backups join them.
 //! The server stores and relays these and never decrypts.
 //!
 //! * [`keys`]: the queries over `matrix_device_keys`, `matrix_one_time_keys`
@@ -14,8 +14,11 @@
 //! * [`device_list`]: the stream of device-list changes, whom it wakes, and
 //!   what changed for a user between two sync tokens.
 //! * [`to_device`]: the per-device to-device message inbox.
+//! * [`cross_signing`]: the master, self-signing and user-signing keys, and
+//!   the signatures over keys.
 
 pub mod claim;
+pub mod cross_signing;
 pub mod device_list;
 pub mod keys;
 pub mod query;

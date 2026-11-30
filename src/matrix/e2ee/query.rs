@@ -9,12 +9,13 @@
 
 use std::collections::BTreeMap;
 
-use ruma::{OwnedDeviceId, OwnedUserId, ServerName};
+use ruma::{OwnedDeviceId, ServerName};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 
 use super::{
+    cross_signing::read::{CrossSigningKeys, SignatureIndex, cross_signing_keys},
     keys::db_error,
     remote::{DeviceFilter, KeysByDevice, RemoteKeys, failure_entry},
 };
@@ -30,36 +31,6 @@ const QUERY_DEVICE_KEYS_SQL: &str = "SELECT k.device_id, k.key_json, d.display_n
 /// A stored device's keys, its device id and its display name.
 type DeviceKeysRow = (String, Value, Option<String>);
 
-/// Cross-signing keys by user, as `/keys/query` reports them.
-///
-/// The cross-signing tables do not exist yet, so [`cross_signing_keys`] leaves
-/// every map empty; the ticket that adds them fills it in.
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct CrossSigningKeys {
-    /// Each user's master key.
-    #[serde(rename = "master_keys")]
-    pub master: BTreeMap<OwnedUserId, Value>,
-    /// Each user's self-signing key.
-    #[serde(rename = "self_signing_keys")]
-    pub self_signing: BTreeMap<OwnedUserId, Value>,
-    /// Each user's user-signing key; only the requester's own is ever shown.
-    #[serde(rename = "user_signing_keys")]
-    pub user_signing: BTreeMap<OwnedUserId, Value>,
-}
-
-/// The cross-signing keys of `users` for `/keys/query`.
-///
-/// This is the extension point for cross-signing: an empty answer until the
-/// tables exist.
-#[must_use]
-pub const fn cross_signing_keys(_users: &DeviceFilter) -> CrossSigningKeys {
-    CrossSigningKeys {
-        master: BTreeMap::new(),
-        self_signing: BTreeMap::new(),
-        user_signing: BTreeMap::new(),
-    }
-}
-
 /// The answer to `/keys/query`.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct QueryAnswer {
@@ -68,6 +39,8 @@ pub struct QueryAnswer {
     /// Each queried user's devices and their keys.
     pub device_keys: KeysByDevice,
     /// The cross-signing keys, from [`cross_signing_keys`].
+    ///
+    /// Only local users have any; the signatures stored for them are merged in.
     #[serde(flatten)]
     pub cross_signing: CrossSigningKeys,
 }
@@ -132,11 +105,12 @@ async fn query_servers<R: RemoteKeys>(
     }
 }
 
-/// Answers `/keys/query` for `wanted`.
+/// Answers `/keys/query` for `wanted`, asked by the user `viewer`.
 ///
 /// Users of `server_name` are read from the database; every other server's
 /// users go to `remote` in one call. A requested local user who is unknown or
-/// has no keys appears with no devices.
+/// has no keys appears with no devices. The stored signatures are merged into
+/// the keys, and a user-signing key is shown to `viewer` only if it is theirs.
 ///
 /// # Errors
 ///
@@ -145,14 +119,22 @@ async fn query_servers<R: RemoteKeys>(
 pub async fn query_keys<R: RemoteKeys>(
     pool: &PgPool,
     server_name: &str,
+    viewer: &str,
     remote: &R,
     wanted: &DeviceFilter,
 ) -> Result<QueryAnswer, MatrixError> {
     let mut answer = QueryAnswer::default();
     let mut remote_users: BTreeMap<&ServerName, DeviceFilter> = BTreeMap::new();
+    let local: Vec<String> = wanted
+        .keys()
+        .filter(|user| user.server_name().as_str() == server_name)
+        .map(ToString::to_string)
+        .collect();
+    let signatures = SignatureIndex::load(pool, &local, viewer).await?;
     for (user, devices) in wanted {
         if user.server_name().as_str() == server_name {
-            let found = local_device_keys(pool, user.localpart(), devices).await?;
+            let mut found = local_device_keys(pool, user.localpart(), devices).await?;
+            signatures.merge_devices(user.as_str(), &mut found);
             let _previous = answer.device_keys.insert(user.clone(), found);
         } else {
             let _previous = remote_users
@@ -162,6 +144,6 @@ pub async fn query_keys<R: RemoteKeys>(
         }
     }
     query_servers(remote, remote_users, &mut answer).await;
-    answer.cross_signing = cross_signing_keys(wanted);
+    answer.cross_signing = cross_signing_keys(pool, &local, viewer, &signatures).await?;
     Ok(answer)
 }
