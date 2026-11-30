@@ -12,6 +12,9 @@
 //!    a time across processes.
 //!    The same transaction indexes the event's `m.relates_to` in
 //!    `matrix_event_relations` (see the `relation` submodule).
+//!    The same transaction applies redactions (see the `redact` submodule): a
+//!    stored `m.room.redaction` marks its target `redacted_by`, or waits in
+//!    `matrix_pending_redactions` until the target arrives.
 //! 3. After the commit the room's joined local users, and the target of a
 //!    membership event, are woken through the
 //!    [`MatrixNotifier`](crate::matrix::sync::notifier::MatrixNotifier).
@@ -33,6 +36,7 @@
 //! under the lock, so they never are.
 
 mod fanout;
+mod redact;
 mod relation;
 mod write;
 

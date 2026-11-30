@@ -8,6 +8,8 @@
 //! persists an event is [`context`] (the state before a new event), [`check`]
 //! (the three authorisation checks and their verdict) and [`persist`] (the
 //! entry point that runs them, writes the event and wakes the waiters).
+//! [`redaction`] holds the rules of who may redact what, which the pipeline
+//! applies when it stores a redaction.
 
 pub mod auth_select;
 pub mod builder;
@@ -16,5 +18,6 @@ pub mod client_format;
 pub mod clock;
 pub mod context;
 pub mod persist;
+pub mod redaction;
 pub mod render;
 pub mod visibility;
