@@ -122,6 +122,10 @@ const MATRIX_JOB_HANDLERS: &[(&str, HandlerFn)] = &[
         crate::matrix::ephemeral::typing::handle_sweep,
     ),
     (
+        crate::matrix::client::send::KIND_SWEEP,
+        crate::matrix::client::send::handle_sweep,
+    ),
+    (
         crate::matrix::media::thumbnails::KIND_GENERATE,
         crate::matrix::media::thumbnails::handle_generate,
     ),
@@ -547,6 +551,7 @@ mod tests {
             &[
                 "matrix.presence_sweep",
                 "matrix.typing_sweep",
+                "matrix.txn_sweep",
                 "matrix.media.thumbnails",
                 "matrix.avatar_sync",
                 "matrix.federation_send",

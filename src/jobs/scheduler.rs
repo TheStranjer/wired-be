@@ -198,7 +198,9 @@ pub fn periodic_jobs() -> Vec<PeriodicJob> {
 ///
 /// With the `matrix` feature that is the Matrix presence sweep
 /// ([`KIND_SWEEP`](crate::matrix::ephemeral::presence::KIND_SWEEP)) and typing
-/// sweep ([`KIND_SWEEP`](crate::matrix::ephemeral::typing::KIND_SWEEP)), on
+/// sweep ([`KIND_SWEEP`](crate::matrix::ephemeral::typing::KIND_SWEEP)) and
+/// sent-event transaction sweep
+/// ([`KIND_SWEEP`](crate::matrix::client::send::KIND_SWEEP)), on
 /// `matrix_background`. [`serve`](crate::serve) schedules only the
 /// kinds an enabled protocol registers, so a disabled protocol's job never
 /// reaches the queue.
@@ -207,6 +209,7 @@ fn protocol_jobs() -> Vec<PeriodicJob> {
     vec![
         crate::matrix::ephemeral::presence::periodic_job(),
         crate::matrix::ephemeral::typing::sweep_job(),
+        crate::matrix::client::send::sweep_job(),
     ]
 }
 

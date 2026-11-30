@@ -59,7 +59,10 @@ use crate::{
     matrix::{
         auth::MatrixUser,
         error::MatrixError,
-        events::{render::render_events, visibility::filter_for_user},
+        events::{
+            render::{Requester, render_events_for},
+            visibility::filter_for_user,
+        },
         federation::backfill::backfill_room,
         filter::{EventFilter, Filter, MAX_LIMIT, RoomFilter},
         sync::token::TopologicalToken,
@@ -152,13 +155,11 @@ async fn get_event(
     let event = visible_event(&mut conn, caller.user_id.as_str(), &room_id, &event_id)
         .await?
         .ok_or_else(event_not_found)?;
-    let rendered = render_events(
-        &mut conn,
-        Some(caller.device_id.as_str()),
-        &[event],
-        now_ms(),
-    )
-    .await?;
+    let requester = Requester {
+        user_id: caller.user_id.as_str(),
+        device_id: caller.device_id.as_str(),
+    };
+    let rendered = render_events_for(&mut conn, requester, &[event], now_ms()).await?;
     rendered
         .into_iter()
         .next()
