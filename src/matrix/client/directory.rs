@@ -1,14 +1,187 @@
-//! Client API directory endpoints.
+//! Client API directory endpoints: room aliases.
 //!
-//! Will hold room alias management (`/directory/room/{roomAlias}`) and the
-//! public room list (`/publicRooms`). The user directory search is in
+//! `PUT`, `GET` and `DELETE` of `/directory/room/{roomAlias}` and
+//! `GET /rooms/{roomId}/aliases`. Will also hold the public room list
+//! (`/publicRooms`). The user directory search is in
 //! [`user_directory`](super::user_directory).
+//!
+//! An alias is `#localpart:server_name` and only this server's own names are
+//! stored (in `matrix_room_aliases`). A room's published aliases are its
+//! `m.room.canonical_alias` event; deleting an alias that event names sends
+//! an updated event without it.
+//!
+//! - `PUT` makes an alias for a room the caller is joined to: 400
+//!   `M_INVALID_PARAM` for another server's name or a localpart a user could
+//!   not have, 403 `M_FORBIDDEN` for a caller who is not joined, 409
+//!   `M_UNKNOWN` for a taken alias.
+//! - `GET` needs no token and answers the room and the servers in it, this
+//!   one first, or 404 `M_NOT_FOUND`. An alias on another server goes to
+//!   the `resolve_remote_alias` hook, which knows none yet.
+//! - `DELETE` is for the alias's creator, a `WiredBE` admin, and a joined user
+//!   with the power to send `m.room.canonical_alias`; others get 403.
 
-use axum::Router;
+pub(in crate::matrix::client) mod alias;
+#[cfg(test)]
+mod tests;
 
-use crate::state::AppState;
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    routing::{get, put},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
 
-/// The directory area's routes; empty until they land.
+use crate::{
+    matrix::{
+        auth::MatrixUser, error::MatrixError, events::clock::SystemEventClock, json::MatrixJson,
+    },
+    models::{matrix_room_alias, matrix_room_state, user::admin::Role},
+    state::AppState,
+};
+
+/// The message of the 403 for a caller who is not in the room.
+const NOT_IN_ROOM_MESSAGE: &str = "You aren't a member of the room";
+
+/// The directory area's routes.
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route(
+            "/v3/directory/room/{room_alias}",
+            put(create_alias).get(resolve_alias).delete(delete_alias),
+        )
+        .route("/v3/rooms/{room_id}/aliases", get(room_aliases))
+}
+
+/// The body of `PUT /directory/room/{roomAlias}`.
+#[derive(Debug, Deserialize)]
+struct AliasBody {
+    /// The room the alias should name.
+    room_id: String,
+}
+
+/// What an alias names: a room and the servers to join it through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AliasTarget {
+    /// The room ID.
+    room_id: String,
+    /// Servers in the room, the first the best one to try.
+    servers: Vec<String>,
+}
+
+/// Looks `alias`, whose server is `server`, up on that server.
+///
+/// Federation lookups are not wired in yet, so every remote alias is unknown.
+fn resolve_remote_alias(alias: &str, server: &str) -> Result<AliasTarget, MatrixError> {
+    Err(MatrixError::not_found(&format!(
+        "Room alias {alias} not found: no lookups on {server} yet"
+    )))
+}
+
+/// The 404 for an alias nobody holds.
+fn unknown_alias(alias: &str) -> MatrixError {
+    MatrixError::not_found(&format!("Room alias {alias} not found"))
+}
+
+/// Whether `server` is this server's name.
+fn is_ours(state: &AppState, server: &str) -> bool {
+    server == state.config.matrix.server_name
+}
+
+/// `servers` with this server's name moved to the front.
+fn ours_first(mut servers: Vec<String>, ours: &str) -> Vec<String> {
+    servers.sort_by_key(|server| server != ours);
+    servers
+}
+
+/// `PUT /v3/directory/room/{roomAlias}`: makes an alias for a room.
+async fn create_alias(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    Path(raw): Path<String>,
+    MatrixJson(body): MatrixJson<AliasBody>,
+) -> Result<Json<Value>, MatrixError> {
+    let parsed = alias::parse(&raw)?;
+    if !is_ours(&state, parsed.server) {
+        return Err(MatrixError::invalid_param(
+            "Can only create aliases for local names",
+        ));
+    }
+    alias::check_localpart(&state, parsed.localpart)?;
+    let user_id = caller.user_id.as_str();
+    if !matrix_room_state::is_joined(&state.db, &body.room_id, user_id).await? {
+        return Err(MatrixError::forbidden(
+            "You must be in the room to create an alias for it",
+        ));
+    }
+    alias::claim(&state, &raw, &body.room_id, user_id).await?;
+    Ok(Json(json!({})))
+}
+
+/// `GET /v3/directory/room/{roomAlias}`: the room an alias names.
+async fn resolve_alias(
+    State(state): State<AppState>,
+    Path(raw): Path<String>,
+) -> Result<Json<Value>, MatrixError> {
+    let parsed = alias::parse(&raw)?;
+    let target = if is_ours(&state, parsed.server) {
+        let row = matrix_room_alias::get(&state.db, &raw)
+            .await?
+            .ok_or_else(|| unknown_alias(&raw))?;
+        let joined = matrix_room_state::joined_servers(&state.db, &row.room_id).await?;
+        if joined.is_empty() {
+            return Err(unknown_alias(&raw));
+        }
+        AliasTarget {
+            room_id: row.room_id,
+            servers: ours_first(joined, parsed.server),
+        }
+    } else {
+        resolve_remote_alias(&raw, parsed.server)?
+    };
+    Ok(Json(
+        json!({ "room_id": target.room_id, "servers": target.servers }),
+    ))
+}
+
+/// `DELETE /v3/directory/room/{roomAlias}`: removes an alias.
+async fn delete_alias(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    Path(raw): Path<String>,
+) -> Result<Json<Value>, MatrixError> {
+    let parsed = alias::parse(&raw)?;
+    if !is_ours(&state, parsed.server) {
+        return Err(MatrixError::invalid_param(
+            "Can only delete aliases of local names",
+        ));
+    }
+    let row = matrix_room_alias::get(&state.db, &raw)
+        .await?
+        .ok_or_else(|| unknown_alias(&raw))?;
+    let user_id = caller.user_id.as_str();
+    let allowed = row.creator == user_id
+        || Role::Admin.holds(&caller.user)
+        || alias::can_send_state(&state, &row.room_id, user_id, alias::CANONICAL_ALIAS).await?;
+    if !allowed {
+        return Err(MatrixError::forbidden(
+            "You don't have permission to delete this alias",
+        ));
+    }
+    alias::remove_from_canonical(&state, &SystemEventClock, &row.room_id, &raw, user_id).await?;
+    let _removed = matrix_room_alias::delete(&state.db, &raw).await?;
+    Ok(Json(json!({})))
+}
+
+/// `GET /v3/rooms/{roomId}/aliases`: the room's aliases on this server.
+async fn room_aliases(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    Path(room_id): Path<String>,
+) -> Result<Json<Value>, MatrixError> {
+    if !matrix_room_state::is_joined(&state.db, &room_id, caller.user_id.as_str()).await? {
+        return Err(MatrixError::forbidden(NOT_IN_ROOM_MESSAGE));
+    }
+    let aliases = matrix_room_alias::for_room(&state.db, &room_id).await?;
+    Ok(Json(json!({ "aliases": aliases })))
 }

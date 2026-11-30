@@ -108,6 +108,8 @@ pub mod matrix_room;
 #[cfg(feature = "matrix")]
 pub mod matrix_room_access;
 #[cfg(feature = "matrix")]
+pub mod matrix_room_alias;
+#[cfg(feature = "matrix")]
 pub mod matrix_room_state;
 #[cfg(feature = "matrix")]
 pub mod matrix_server_key;
