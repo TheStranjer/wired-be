@@ -266,6 +266,27 @@ pub async fn update_display_name(
     update_profile(pool, user.id, &fields).await
 }
 
+/// Stores `avatar_url` as the avatar of `user`, `None` clearing it, and returns the updated row.
+///
+/// Every other profile column is rewritten with the value `user` holds. The
+/// caller has stored the file `avatar_url` names, removes the one it replaced
+/// and announces the change.
+///
+/// # Errors
+///
+/// As [`update_profile`].
+pub async fn update_avatar_url(
+    pool: &PgPool,
+    user: &User,
+    avatar_url: Option<&str>,
+) -> AppResult<Option<User>> {
+    let fields = ProfileFields {
+        avatar_url: avatar_url.map(str::to_owned),
+        ..ProfileFields::from_user(user)
+    };
+    update_profile(pool, user.id, &fields).await
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -490,5 +511,32 @@ mod tests {
                 .is_empty(),
             "an empty name is stored empty"
         );
+    }
+
+    #[tokio::test]
+    async fn update_avatar_url_changes_only_the_avatar() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let alice = insert(&pool, &local_new("alice")).await.unwrap();
+        let styled = update_profile(&pool, alice.id, &all_profile_fields())
+            .await
+            .unwrap()
+            .expect("the row exists");
+        let url = format!("{BASE}/media/alice/new.png");
+
+        let replaced = update_avatar_url(&pool, &styled, Some(&url))
+            .await
+            .unwrap()
+            .expect("the row exists");
+        assert_eq!(replaced.avatar_url.as_deref(), Some(url.as_str()), "set");
+        assert_eq!(replaced.name, styled.name, "the name is kept");
+        assert_eq!(replaced.banner_url, styled.banner_url, "the banner is kept");
+
+        let cleared = update_avatar_url(&pool, &replaced, None)
+            .await
+            .unwrap()
+            .expect("the row exists");
+        assert!(cleared.avatar_url.is_none(), "None clears the avatar");
+        assert_eq!(cleared.bio, styled.bio, "the note is kept");
     }
 }

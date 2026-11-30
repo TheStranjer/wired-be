@@ -6,8 +6,9 @@
 //! Writes are for the caller's own profile only: a display name goes through
 //! [`update_display_name`], the model function behind
 //! `PATCH /api/v1/accounts/update_credentials`, with its length rules and its
-//! profile-change event; an avatar is stored as given once it is a well-formed
-//! `mxc://<server>/<id>`.
+//! profile-change event; an avatar is stored once it is a well-formed
+//! `mxc://<server>/<id>`, and one of this server's own files also becomes the
+//! `WiredBE` avatar ([`avatar_sync`]).
 //!
 //! Users of other servers answer 404 for now (federated profile queries are
 //! not served), and so does any profile field other than `displayname` and
@@ -26,7 +27,7 @@ use serde_json::{Map, Value};
 use crate::{
     api::accounts::profile_text::sanitized_name,
     error::AppError,
-    matrix::{auth::MatrixUser, error::MatrixError, json::MatrixJson},
+    matrix::{auth::MatrixUser, avatar_sync, error::MatrixError, json::MatrixJson},
     models::{
         matrix_account, matrix_profile,
         user::{self, User, update_display_name},
@@ -245,6 +246,8 @@ fn is_mxc_uri(uri: &str) -> bool {
 }
 
 /// `PUT /v3/profile/{userId}/avatar_url`: stores the caller's `mxc://` avatar.
+///
+/// A file of this server also becomes their `WiredBE` avatar; see [`avatar_sync::adopt_avatar`].
 async fn put_avatar_url(
     State(state): State<AppState>,
     caller: MatrixUser,
@@ -257,7 +260,7 @@ async fn put_avatar_url(
             "avatar_url must be an mxc://<server>/<id> URI",
         ));
     }
-    matrix_profile::set_avatar_mxc(&state.db, caller.user.id, &body.avatar_url).await?;
+    avatar_sync::adopt_avatar(&state, &caller.user, &body.avatar_url).await?;
     Ok(object([]))
 }
 

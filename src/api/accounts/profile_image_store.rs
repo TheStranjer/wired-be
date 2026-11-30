@@ -82,9 +82,7 @@ async fn delete_replaced_file(state: &AppState, stored_url: &str) {
 /// file on another host, and for a remainder that is not a usable key.
 #[must_use]
 fn own_media_key(config: &Config, stored_url: &str) -> Option<String> {
-    let prefix = format!("{}/", config.media_base_url);
-    let key = stored_url.strip_prefix(prefix.as_str())?;
-    uploads::check_key(key).is_ok().then(|| key.to_owned())
+    uploads::key_for_public_url(config, stored_url)
 }
 
 #[cfg(test)]

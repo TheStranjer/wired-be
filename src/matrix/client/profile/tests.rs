@@ -320,6 +320,46 @@ async fn setting_the_avatar_stores_the_mxc_uri() {
 }
 
 #[tokio::test]
+async fn setting_an_avatar_of_this_server_updates_the_wiredbe_avatar() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let dir = tempfile::TempDir::new().expect("uploads directory");
+    let path_buf = dir.path().to_path_buf();
+    let state = app_state_with(db.pool(), |config| config.uploads_dir = path_buf);
+    let who = signed(db.pool(), &state, "matrix_prof_adopt").await;
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("the fixture encodes");
+    let mxc = crate::matrix::media::store_upload(
+        &state,
+        &crate::matrix::media::NewUpload {
+            owner: who.user.id,
+            uploader: &who.user_id,
+            filename: None,
+            content_type: "image/png",
+        },
+        png.into(),
+    )
+    .await
+    .expect("the upload is stored");
+
+    let path = format!("/v3/profile/{}/avatar_url", who.user_id);
+    let body = json!({ "avatar_url": mxc });
+    let put = send(&state, Method::PUT, &path, Some(&who.bearer), Some(&body)).await;
+
+    assert_eq!(put, (StatusCode::OK, json!({})), "the write is accepted");
+    assert!(
+        stored(db.pool(), who.user.id).await.avatar_url.is_some(),
+        "the WiredBE avatar follows"
+    );
+    assert_eq!(
+        get_ok(&state, &path).await,
+        json!({ "avatar_url": mxc }),
+        "Matrix serves the mxc that was set"
+    );
+}
+
+#[tokio::test]
 async fn another_users_profile_cannot_be_written() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = app_state(db.pool());

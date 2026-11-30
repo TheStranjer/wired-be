@@ -26,6 +26,7 @@ use crate::{
     protocols::{
         ProtocolId,
         adapter::ProtocolAdapter,
+        events::AccountEvent,
         identity::{ClaimOutcome, Identity, IdentityStatus},
     },
     state::AppState,
@@ -95,7 +96,7 @@ fn matrix_router(_state: &AppState) -> Router<AppState> {
 /// The queues Matrix enqueues its outbound federation and background work onto.
 const MATRIX_JOB_QUEUES: &[&str] = &[QUEUE_MATRIX_FEDERATION_OUT, QUEUE_MATRIX_BACKGROUND];
 
-/// The Matrix job kinds, each with its handler: the presence and typing sweeps.
+/// The Matrix job kinds, each with its handler: the presence and typing sweeps and the avatar sync.
 ///
 /// Without the `matrix` feature there are none.
 #[cfg(feature = "matrix")]
@@ -112,7 +113,28 @@ const MATRIX_JOB_HANDLERS: &[(&str, HandlerFn)] = &[
         crate::matrix::media::thumbnails::KIND_GENERATE,
         crate::matrix::media::thumbnails::handle_generate,
     ),
+    (
+        crate::matrix::avatar_sync::KIND_SYNC,
+        crate::matrix::avatar_sync::handle_sync,
+    ),
 ];
+
+/// Queues the avatar sync a profile change calls for.
+///
+/// Without the `matrix` feature the adapter is never mounted, and nothing is queued.
+#[cfg(feature = "matrix")]
+fn after_profile_changed<'a>(state: &'a AppState, user: &'a User) -> BoxFuture<'a, AppResult<()>> {
+    Box::pin(crate::matrix::avatar_sync::queue_sync(state, user))
+}
+
+/// Without the `matrix` feature there is no avatar to sync.
+#[cfg(not(feature = "matrix"))]
+fn after_profile_changed<'a>(
+    _state: &'a AppState,
+    _user: &'a User,
+) -> BoxFuture<'a, AppResult<()>> {
+    Box::pin(async { Ok(()) })
+}
 
 /// The Matrix adapter.
 #[derive(Debug, Clone, Copy)]
@@ -135,7 +157,7 @@ impl ProtocolAdapter for Matrix {
         matrix_router(state)
     }
 
-    /// The Matrix job kinds: the presence and typing sweeps and the thumbnail pass of an upload.
+    /// The Matrix job kinds: the sweeps, the thumbnail pass of an upload and the avatar sync.
     ///
     /// Without the `matrix` feature the adapter is never mounted, and this is empty.
     fn job_handlers(&self) -> &'static [(&'static str, HandlerFn)] {
@@ -181,6 +203,28 @@ impl ProtocolAdapter for Matrix {
                 links: Vec::new(),
             })
         })
+    }
+
+    /// Queues an avatar sync for a profile change; every other event is none of Matrix's business yet.
+    ///
+    /// The sync copies the new `WiredBE` avatar into the Matrix media
+    /// repository on `matrix_background`; see `crate::matrix::avatar_sync`.
+    fn on_account_event<'a>(
+        &'a self,
+        state: &'a AppState,
+        user: &'a User,
+        event: AccountEvent,
+    ) -> BoxFuture<'a, AppResult<()>> {
+        match event {
+            AccountEvent::ProfileChanged => after_profile_changed(state, user),
+            AccountEvent::Registered
+            | AccountEvent::PasswordChanged
+            | AccountEvent::Suspended
+            | AccountEvent::Unsuspended
+            | AccountEvent::Deactivated
+            | AccountEvent::Reactivated
+            | AccountEvent::Deleted => Box::pin(async { Ok(()) }),
+        }
     }
 
     /// `matrix_identifier`.
@@ -481,6 +525,7 @@ mod tests {
                 "matrix.presence_sweep",
                 "matrix.typing_sweep",
                 "matrix.media.thumbnails",
+                "matrix.avatar_sync",
             ]
         } else {
             &[]
