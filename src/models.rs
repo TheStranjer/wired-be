@@ -74,6 +74,8 @@ pub mod matrix_profile;
 pub mod matrix_push_rule;
 #[cfg(feature = "matrix")]
 pub mod matrix_pusher;
+#[cfg(feature = "matrix")]
+pub mod matrix_receipt;
 pub mod matrix_report;
 #[cfg(feature = "matrix")]
 pub mod matrix_room_access;
