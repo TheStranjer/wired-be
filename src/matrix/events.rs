@@ -5,8 +5,9 @@
 //! ([`clock`]), and the history-visibility filter ([`visibility`]) every
 //! event-returning endpoint applies. The event graph tables' access lives in
 //! [`crate::models::matrix_event`]; the pipeline that checks, authorises and
-//! persists an event will join this module: [`context`] (the state before a
-//! new event) and [`check`] (the three authorisation checks and their verdict).
+//! persists an event is [`context`] (the state before a new event), [`check`]
+//! (the three authorisation checks and their verdict) and [`persist`] (the
+//! entry point that runs them, writes the event and wakes the waiters).
 
 pub mod auth_select;
 pub mod builder;
@@ -14,5 +15,6 @@ pub mod check;
 pub mod client_format;
 pub mod clock;
 pub mod context;
+pub mod persist;
 pub mod render;
 pub mod visibility;

@@ -98,7 +98,10 @@ fn blame(failure: &AuthFailure) -> AppResult<String> {
 /// The ID of the create event the room ID of a v12 event implies.
 ///
 /// `None` before v12, for the create event itself and for an unreadable room.
-fn implied_create(version: SupportedRoomVersion, pdu: &IncomingPdu<'_>) -> Option<OwnedEventId> {
+pub(super) fn implied_create(
+    version: SupportedRoomVersion,
+    pdu: &IncomingPdu<'_>,
+) -> Option<OwnedEventId> {
     if !version.creates_room_id_from_hash() {
         return None;
     }
