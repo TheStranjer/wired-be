@@ -12,6 +12,9 @@ use wired_be::config::{
 
 use crate::common;
 
+/// Password login against the shared Matrix helpers.
+mod auth;
+
 /// The test configuration with `PROTOCOLS` set to `protocols`.
 ///
 /// # Panics
