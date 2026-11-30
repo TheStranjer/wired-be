@@ -17,6 +17,7 @@ pub mod membership;
 pub mod messages;
 pub mod profile;
 pub mod push_rules;
+pub mod pushers;
 pub mod relations;
 pub mod reports;
 pub mod room_keys;
@@ -54,6 +55,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .merge(to_device::router())
         .merge(room_keys::router())
         .merge(push_rules::router())
+        .merge(pushers::router())
         .merge(relations::router())
         .merge(media::router())
         .merge(reports::router())
