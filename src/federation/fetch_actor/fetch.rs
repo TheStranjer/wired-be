@@ -274,7 +274,7 @@ pub(super) async fn fetch_and_store(
     let user = upsert_remote_user(&state.db, new_user)
         .await
         .map_err(FetchError::from)?;
-    featured_tags::sync_remote(state, &user, &document, signer.as_ref()).await;
+    featured_tags::enqueue_sync(state, &user, &document).await;
     featured_pins::enqueue_sync(state, &user, &document).await;
     Ok(user)
 }
