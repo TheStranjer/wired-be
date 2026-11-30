@@ -68,6 +68,7 @@ pub mod matrix_filter;
 pub mod matrix_media;
 #[cfg(feature = "matrix")]
 pub mod matrix_presence;
+pub mod matrix_profile;
 pub mod matrix_push_rule;
 #[cfg(feature = "matrix")]
 pub mod matrix_pusher;
