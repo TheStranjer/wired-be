@@ -249,7 +249,7 @@ fn with_override(mut rule: Value, overrides: &[RuleOverride]) -> Value {
 }
 
 /// The stored `stored` rule of `kind` in the spec's JSON form, or `None` if ruma cannot read it.
-fn user_rule(kind: Kind, stored: &StoredRule) -> Option<Value> {
+pub fn user_rule(kind: Kind, stored: &StoredRule) -> Option<Value> {
     let mut rule = json!({
         "rule_id": stored.rule_id,
         "default": false,
