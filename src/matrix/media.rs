@@ -38,9 +38,11 @@ use rand::{
 use serde_json::{Value, json};
 use tracing::warn;
 use url::form_urlencoded;
+use uuid::Uuid;
 
 use super::{auth::MatrixUser, error::MatrixError};
 use crate::{
+    error::AppResult,
     models::matrix_media::{self, MatrixMedia, NewMatrixMedia},
     state::AppState,
     uploads,
@@ -153,21 +155,62 @@ async fn upload(
     }
     let filename = filename_param(query.as_deref());
     let content_type = stored_content_type(&request_headers, &bytes);
-    let key = uploads::media_key(caller.user.id, filename.as_deref(), &content_type);
+    let content_uri = store_upload(
+        &state,
+        &NewUpload {
+            owner: caller.user.id,
+            uploader: caller.user_id.as_ref(),
+            filename: filename.as_deref(),
+            content_type: &content_type,
+        },
+        bytes,
+    )
+    .await?;
+    Ok(Json(json!({ "content_uri": content_uri })))
+}
+
+/// Who uploads a file, and what it is called and typed.
+#[derive(Debug, Clone, Copy)]
+pub struct NewUpload<'a> {
+    /// The account whose uploads namespace the bytes are stored under.
+    pub owner: Uuid,
+    /// The Matrix user ID recorded as the uploader.
+    pub uploader: &'a str,
+    /// The name the uploader gives the file, if any.
+    pub filename: Option<&'a str>,
+    /// The content type the file is stored and served as.
+    pub content_type: &'a str,
+}
+
+/// Stores `bytes` in the content repository and returns the new file's `mxc://` URI.
+///
+/// The bytes go through the uploader backend and a `matrix_media` row records
+/// them; a row that cannot be written takes the stored bytes back out. This is
+/// what `POST /_matrix/media/v3/upload` does after it has read and checked the
+/// body, and what the server itself calls to put a file in the repository.
+///
+/// # Errors
+///
+/// The uploader's failure to store the bytes, or the database's to record them.
+pub async fn store_upload(
+    state: &AppState,
+    upload: &NewUpload<'_>,
+    bytes: Bytes,
+) -> AppResult<String> {
+    let key = uploads::media_key(upload.owner, upload.filename, upload.content_type);
     let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
-    state.uploader.put(&key, bytes, &content_type).await?;
+    state.uploader.put(&key, bytes, upload.content_type).await?;
 
     let media_id = new_media_id();
     let server_name = &state.config.matrix.server_name;
-    let uploader = caller.user_id.to_string();
     let recorded = matrix_media::insert(
         &state.db,
         &NewMatrixMedia {
             server_name,
             media_id: &media_id,
-            uploader: &uploader,
-            content_type: &content_type,
-            filename: filename.as_deref(),
+            uploader: upload.uploader,
+            content_type: upload.content_type,
+            filename: upload.filename,
             size,
             storage_key: &key,
         },
@@ -177,14 +220,12 @@ async fn upload(
         if let Err(cleanup) = state.uploader.delete(&key).await {
             warn!(%key, error = %cleanup, "could not remove the file of a failed upload");
         }
-        return Err(err.into());
+        return Err(err);
     }
-    if thumbnails::is_thumbnailable(&content_type) {
-        thumbnails::schedule(&state, server_name, &media_id).await;
+    if thumbnails::is_thumbnailable(upload.content_type) {
+        thumbnails::schedule(state, server_name, &media_id).await;
     }
-    Ok(Json(
-        json!({ "content_uri": format!("mxc://{server_name}/{media_id}") }),
-    ))
+    Ok(format!("mxc://{server_name}/{media_id}"))
 }
 
 /// The recorded file `mxc://{server_name}/{media_id}`, if this server holds it.

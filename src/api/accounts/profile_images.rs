@@ -47,7 +47,7 @@ pub(super) const UNSUPPORTED_FILE_TYPE: &str = "Unsupported file type";
 /// [`banner_limit_bytes`](Config::banner_limit_bytes) for the banner and the
 /// background); Pleroma's `update_credentials` wording, which this
 /// endpoint's ticket pins to 422 rather than its 413.
-const FILE_TOO_LARGE: &str = "File is too large";
+pub(super) const FILE_TOO_LARGE: &str = "File is too large";
 
 /// What one profile-image parameter of an `update_credentials` body asks
 /// for, after its bytes passed the checks and before anything was stored.

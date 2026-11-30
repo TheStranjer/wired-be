@@ -84,6 +84,7 @@ pub(crate) use self::{
 };
 
 mod account_statuses;
+pub mod avatar_update;
 mod credentials;
 mod credentials_merge;
 mod credentials_pleroma;

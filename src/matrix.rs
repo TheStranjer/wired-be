@@ -10,6 +10,7 @@
 //! (404) and a wrong method (405).
 
 pub mod auth;
+pub mod avatar_sync;
 pub mod client;
 pub mod cors;
 pub mod e2ee;

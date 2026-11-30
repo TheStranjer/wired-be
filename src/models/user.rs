@@ -64,7 +64,9 @@ pub use lookup::{
 };
 pub use mrf_preload::{counts_by_ap_id, local_tags_by_ap_id, tags_by_ap_id};
 pub use new_user::NewUser;
-pub use profile::{PleromaPrefs, ProfileFields, update_display_name, update_profile};
+pub use profile::{
+    PleromaPrefs, ProfileFields, update_avatar_url, update_display_name, update_profile,
+};
 pub use record::User;
 pub use setters::{
     mark_moved, set_also_known_as, set_email_notifications, set_moved_to, set_nickname,

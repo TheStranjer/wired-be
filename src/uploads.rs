@@ -358,6 +358,17 @@ pub async fn store_public(
     Ok(state.uploader.public_url(&key))
 }
 
+/// The uploads key `stored_url` names when it is one of this instance's own media addresses.
+///
+/// That is `{MEDIA_BASE_URL}/{key}` with a `key` [`check_key`] accepts. `None`
+/// for a file on another host and for a remainder that is not a usable key.
+#[must_use]
+pub fn key_for_public_url(config: &Config, stored_url: &str) -> Option<String> {
+    let prefix = format!("{}/", config.media_base_url);
+    let key = stored_url.strip_prefix(prefix.as_str())?;
+    check_key(key).is_ok().then(|| key.to_owned())
+}
+
 /// Whether `c` may appear in a media key: the URL- and path-safe subset of
 /// ASCII that cannot encode anything else.
 const fn is_key_char(c: char) -> bool {
