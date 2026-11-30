@@ -1,17 +1,365 @@
 //! Client API room membership endpoints.
 //!
-//! Holds `POST /v3/rooms/{roomId}/leave`, which also rejects invites to rooms
-//! this server is not in. Will hold `/join`,
-//! `/rooms/{roomId}/join`, `invite`, `forget`, `kick`, `ban`, `unban` and
-//! `knock`.
+//! Holds `POST /v3/rooms/{roomId}/leave` (see the `leave` submodule), which
+//! also rejects invites to rooms this server is not in, and the moderation
+//! half: `POST /v3/rooms/{roomId}/invite`, `kick`,
+//! `ban` and `unban`, each with a body `{user_id, reason?}` and the answer
+//! `{}`. Each is an `m.room.member` event about the target, sent by the
+//! caller, and authorised by the room's power levels: the auth rules run
+//! inside [`persist_event`], and a refusal answers 403 `M_FORBIDDEN` with the
+//! rule's reason.
+//!
+//! - `invite` sends `membership: invite`. For a local target the event
+//!   content carries the target's `displayname` and `avatar_url`. A target who
+//!   is joined already is refused with 403. A target on another server is
+//!   handed to `send_remote_invite` once the event is stored.
+//! - `kick` sends `membership: leave` for a target who is joined, invited or
+//!   knocking; anyone else is not in the room and is refused with 403.
+//! - `ban` sends `membership: ban`, for a member or not.
+//! - `unban` sends `membership: leave` for a banned target; any other target
+//!   is refused with 403.
+//!
+//! Invites count against the join bucket, [`MATRIX_JOIN`].
+//!
+//! `WiredBE`'s own account blocks (a user blocking the inviter) do not apply
+//! to these endpoints: a Matrix invite is never dropped because the target
+//! blocked the sender in the fediverse-facing part of `WiredBE`.
+//!
+//! Not here yet: `/join`, `forget` and `knock`.
 
 mod leave;
+#[cfg(test)]
+mod tests;
 
-use axum::{Router, routing::post};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    routing::post,
+};
+use ruma::OwnedUserId;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use tracing::debug;
 
-use crate::state::AppState;
+use super::profile::local_profile;
+use crate::{
+    matrix::{
+        auth::MatrixUser,
+        error::MatrixError,
+        events::{
+            builder::{BuildRequest, Pdu, build_event},
+            check::Verdict,
+            clock::{EventClock, SystemEventClock},
+            persist::{PersistOptions, PersistOutcome, persist_event},
+        },
+        json::MatrixJson,
+        rate_limit::{MATRIX_JOIN, matrix_rate_limit},
+    },
+    models::matrix_room_state,
+    state::AppState,
+};
+
+/// The `m.room.member` event type.
+const MEMBER: &str = "m.room.member";
+
+/// The body of an invite, kick, ban or unban.
+#[derive(Debug, Deserialize)]
+struct TargetBody {
+    /// The user the action is about.
+    user_id: String,
+    /// Why, shown to the target; optional.
+    #[serde(default)]
+    reason: Option<String>,
+}
 
 /// The membership area's routes.
-pub fn router() -> Router<AppState> {
-    Router::new().route("/v3/rooms/{room_id}/leave", post(leave::leave))
+///
+/// `state` is handed to the rate limiter of the invite route.
+pub fn router(state: &AppState) -> Router<AppState> {
+    Router::new()
+        .route(
+            "/v3/rooms/{room_id}/invite",
+            post(invite_handler).layer(matrix_rate_limit(state, MATRIX_JOIN)),
+        )
+        .route("/v3/rooms/{room_id}/leave", post(leave::leave))
+        .route("/v3/rooms/{room_id}/kick", post(kick_handler))
+        .route("/v3/rooms/{room_id}/ban", post(ban_handler))
+        .route("/v3/rooms/{room_id}/unban", post(unban_handler))
+}
+
+/// Who does what to whom, and why.
+#[derive(Clone, Copy, Debug)]
+struct Change<'a> {
+    /// The room.
+    room_id: &'a str,
+    /// The user who sends the event.
+    sender: &'a str,
+    /// The user the event is about: its `state_key`.
+    target: &'a str,
+    /// The reason given, if any.
+    reason: Option<&'a str>,
+}
+
+/// What a change does to the target's membership.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    /// Invite the target.
+    Invite,
+    /// Remove the target from the room.
+    Kick,
+    /// Ban the target.
+    Ban,
+    /// Lift the target's ban.
+    Unban,
+}
+
+impl Action {
+    /// The `membership` the event carries.
+    const fn membership(self) -> &'static str {
+        match self {
+            Self::Invite => "invite",
+            Self::Kick | Self::Unban => "leave",
+            Self::Ban => "ban",
+        }
+    }
+
+    /// The refusal for a target whose current membership `current` does not suit the action.
+    ///
+    /// `None` when the action may go ahead.
+    fn refusal(self, current: Option<&str>, target: &str) -> Option<String> {
+        let in_room = matches!(current, Some("join" | "invite" | "knock"));
+        match self {
+            Self::Invite => {
+                (current == Some("join")).then(|| format!("{target} is already in the room"))
+            }
+            Self::Kick => (!in_room).then(|| format!("{target} is not in the room")),
+            Self::Unban => {
+                (current != Some("ban")).then(|| format!("{target} is not banned from the room"))
+            }
+            Self::Ban => None,
+        }
+    }
+}
+
+/// Turns the pipeline's outcome for a membership event into success or a 403.
+///
+/// A rejected or soft-failed event is the caller's doing: what was asked for
+/// is not allowed. An event stored already needs nothing more.
+fn accepted(outcome: &PersistOutcome) -> Result<(), MatrixError> {
+    match outcome {
+        PersistOutcome::Persisted {
+            verdict: Verdict::Rejected { reason } | Verdict::SoftFailed { reason },
+            ..
+        } => Err(MatrixError::forbidden(reason)),
+        PersistOutcome::Persisted {
+            verdict: Verdict::Accepted,
+            ..
+        }
+        | PersistOutcome::AlreadyKnown => Ok(()),
+    }
+}
+
+/// The event content of `action`: the membership, the reason and any `extra` fields.
+fn content_of(action: Action, reason: Option<&str>, extra: Map<String, Value>) -> Value {
+    let mut content = extra;
+    let _membership = content.insert("membership".to_owned(), json!(action.membership()));
+    if let Some(text) = reason {
+        let _reason = content.insert("reason".to_owned(), json!(text));
+    }
+    Value::Object(content)
+}
+
+/// Refuses `action` when the target's current membership does not suit it.
+///
+/// Only a caller who is joined learns anything about the target: for anyone
+/// else the check is skipped and the auth rules refuse the event.
+async fn check_target(
+    state: &AppState,
+    action: Action,
+    change: &Change<'_>,
+) -> Result<(), MatrixError> {
+    if !matrix_room_state::is_joined(&state.db, change.room_id, change.sender).await? {
+        return Ok(());
+    }
+    let current = matrix_room_state::membership_of(&state.db, change.room_id, change.target)
+        .await?
+        .map(|row| row.membership);
+    action
+        .refusal(current.as_deref(), change.target)
+        .map_or(Ok(()), |reason| Err(MatrixError::forbidden(&reason)))
+}
+
+/// Builds and persists the member event of `action`, which must be accepted.
+///
+/// Returns the stored event.
+async fn send(
+    state: &AppState,
+    clock: &dyn EventClock,
+    action: Action,
+    change: &Change<'_>,
+    extra: Map<String, Value>,
+) -> Result<Pdu, MatrixError> {
+    check_target(state, action, change).await?;
+    let content = content_of(action, change.reason, extra);
+    let pdu = build_event(
+        state,
+        clock,
+        &BuildRequest {
+            room_id: change.room_id,
+            sender: change.sender,
+            event_type: MEMBER,
+            state_key: Some(change.target),
+            content: &content,
+            redacts: None,
+        },
+    )
+    .await?;
+    let outcome = persist_event(state, pdu.version, &pdu, PersistOptions::default()).await?;
+    accepted(&outcome)?;
+    Ok(pdu)
+}
+
+/// The profile fields an invite of the local user `target` carries.
+async fn profile_fields(state: &AppState, target: &str) -> Result<Map<String, Value>, MatrixError> {
+    let profile = local_profile(state, target).await?;
+    let mut fields = Map::new();
+    let _name = fields.insert("displayname".to_owned(), json!(profile.displayname));
+    if let Some(avatar) = profile.avatar_url {
+        let _avatar = fields.insert("avatar_url".to_owned(), json!(avatar));
+    }
+    Ok(fields)
+}
+
+/// Whether `target` lives on this server.
+fn is_local(state: &AppState, target: &OwnedUserId) -> bool {
+    target
+        .server_name()
+        .as_str()
+        .eq_ignore_ascii_case(&state.config.matrix.server_name)
+}
+
+/// The hook for an invite of a user on another server; it does nothing yet.
+///
+/// The invite is stored locally when this is called. A remote invite is not final when it is stored here: the
+/// invitee's server has to countersign it (the federation `invite` endpoint,
+/// `/_matrix/federation/v2/invite`), and only then is the event the room
+/// holds. Until that lands the invite exists as a local event only, and
+/// persisting it already queues it for the room's other servers.
+fn send_remote_invite(room_id: &str, event: &Pdu) {
+    debug!(
+        room_id,
+        event_id = %event.event_id,
+        "remote invite stored; countersigning is not implemented yet"
+    );
+}
+
+/// Invites `target`, calling `remote_hook` when the target is on another server.
+///
+/// The hook gets the room and the stored event. A local target's display name and avatar go into the event content. The
+/// hook is a parameter so a test can see it called; the endpoint passes
+/// [`send_remote_invite`].
+///
+/// # Errors
+///
+/// 403 `M_FORBIDDEN` when the target is joined already or the auth rules
+/// refuse the invite; 404 `M_NOT_FOUND` for a local target with no account or
+/// an unknown room.
+async fn invite<H>(
+    state: &AppState,
+    clock: &dyn EventClock,
+    change: &Change<'_>,
+    target: &OwnedUserId,
+    remote_hook: H,
+) -> Result<(), MatrixError>
+where
+    H: FnOnce(&str, &Pdu) + Send,
+{
+    if is_local(state, target) {
+        let fields = profile_fields(state, change.target).await?;
+        let _event = send(state, clock, Action::Invite, change, fields).await?;
+    } else {
+        let event = send(state, clock, Action::Invite, change, Map::new()).await?;
+        remote_hook(change.room_id, &event);
+    }
+    Ok(())
+}
+
+/// Parses the target of a request.
+fn target_of(body: &TargetBody) -> Result<OwnedUserId, MatrixError> {
+    OwnedUserId::try_from(body.user_id.as_str())
+        .map_err(|_malformed| MatrixError::invalid_param("The user ID is not a valid Matrix ID"))
+}
+
+/// `POST /v3/rooms/{roomId}/invite`: invites a user.
+async fn invite_handler(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    Path(room_id): Path<String>,
+    MatrixJson(body): MatrixJson<TargetBody>,
+) -> Result<Json<Value>, MatrixError> {
+    let target = target_of(&body)?;
+    let change = Change {
+        room_id: &room_id,
+        sender: caller.user_id.as_str(),
+        target: target.as_str(),
+        reason: body.reason.as_deref(),
+    };
+    invite(
+        &state,
+        &SystemEventClock,
+        &change,
+        &target,
+        send_remote_invite,
+    )
+    .await?;
+    Ok(Json(json!({})))
+}
+
+/// Sends the member event of `action` as the caller and answers `{}`.
+async fn act(
+    state: &AppState,
+    caller: &MatrixUser,
+    room_id: &str,
+    action: Action,
+    body: &TargetBody,
+) -> Result<Json<Value>, MatrixError> {
+    let target = target_of(body)?;
+    let change = Change {
+        room_id,
+        sender: caller.user_id.as_str(),
+        target: target.as_str(),
+        reason: body.reason.as_deref(),
+    };
+    let _event = send(state, &SystemEventClock, action, &change, Map::new()).await?;
+    Ok(Json(json!({})))
+}
+
+/// `POST /v3/rooms/{roomId}/kick`: removes a user from the room.
+async fn kick_handler(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    Path(room_id): Path<String>,
+    MatrixJson(body): MatrixJson<TargetBody>,
+) -> Result<Json<Value>, MatrixError> {
+    act(&state, &caller, &room_id, Action::Kick, &body).await
+}
+
+/// `POST /v3/rooms/{roomId}/ban`: bans a user from the room.
+async fn ban_handler(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    Path(room_id): Path<String>,
+    MatrixJson(body): MatrixJson<TargetBody>,
+) -> Result<Json<Value>, MatrixError> {
+    act(&state, &caller, &room_id, Action::Ban, &body).await
+}
+
+/// `POST /v3/rooms/{roomId}/unban`: lifts a user's ban.
+async fn unban_handler(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    Path(room_id): Path<String>,
+    MatrixJson(body): MatrixJson<TargetBody>,
+) -> Result<Json<Value>, MatrixError> {
+    act(&state, &caller, &room_id, Action::Unban, &body).await
 }
