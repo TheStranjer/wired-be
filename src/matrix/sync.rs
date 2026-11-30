@@ -5,9 +5,9 @@
 //! calls one `build_*` function per section of the answer: [`joined_rooms`]
 //! (with each room's ephemeral events and account data),
 //! [`presence_events`], [`global_account_data`] and the encryption sections
-//! [`to_device_events`], [`device_lists`] and [`key_counts`] are built;
-//! [`invited_rooms`], [`left_rooms`] and [`knocked_rooms`] are empty until
-//! their own tickets fill them. Every
+//! [`to_device_events`], [`device_lists`] and [`key_counts`] are built, and so
+//! are [`invited_rooms`] and [`left_rooms`]; [`knocked_rooms`] is empty until
+//! its own ticket fills it. Every
 //! section reads the same [`context::SyncContext`]. The stream tokens that
 //! mark a client's position are in [`token`]; the [`notifier`] wakes the
 //! long-polling requests that wait for news.
