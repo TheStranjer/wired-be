@@ -1,16 +1,18 @@
 //! Client API ephemeral event endpoints.
 //!
-//! Holds presence (`/presence/{userId}/status`). Typing notifications, read
-//! receipts and read markers (`/rooms/{roomId}/typing/{userId}`, `/receipt`,
-//! `/read_markers`) will join it.
+//! Holds presence (`/presence/{userId}/status`), read receipts and read markers
+//! (`/rooms/{roomId}/receipt/{receiptType}/{eventId}`, `/rooms/{roomId}/read_markers`;
+//! the logic is in [`receipts`]). Typing notifications
+//! (`/rooms/{roomId}/typing/{userId}`) will join them.
 //!
-//! Spec: `../matrix-spec/data/api/client-server/presence.yaml` and
-//! `../matrix-spec/content/client-server-api/modules/presence.md`.
+//! Spec: `../matrix-spec/data/api/client-server/presence.yaml`,
+//! `../matrix-spec/content/client-server-api/modules/presence.md`,
+//! `receipts.yaml`, `read_markers.yaml` and `modules/receipts.md`, `read_markers.md`.
 
 use axum::{
     Json, Router,
     extract::{Path, State},
-    routing::get,
+    routing::{get, post},
 };
 use chrono::Utc;
 use serde::Deserialize;
@@ -19,7 +21,10 @@ use serde_json::{Value, json};
 use crate::{
     matrix::{
         auth::MatrixUser,
-        ephemeral::presence::{Presence, PresenceState},
+        ephemeral::{
+            presence::{Presence, PresenceState},
+            receipts::{self, ReadMarkers, ReceiptRequest},
+        },
         error::MatrixError,
         json::MatrixJson,
     },
@@ -46,12 +51,26 @@ struct SetPresenceBody {
     status_msg: Option<String>,
 }
 
+/// The body of `POST /rooms/{roomId}/receipt/{receiptType}/{eventId}`.
+#[derive(Debug, Default, Deserialize)]
+struct ReceiptBody {
+    /// The thread the receipt is for: `main` or a thread root's event ID.
+    #[serde(default)]
+    thread_id: Option<String>,
+}
+
 /// The ephemeral area's routes.
 pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/v3/presence/{user_id}/status",
-        get(get_status).put(put_status),
-    )
+    Router::new()
+        .route(
+            "/v3/presence/{user_id}/status",
+            get(get_status).put(put_status),
+        )
+        .route(
+            "/v3/rooms/{room_id}/receipt/{receipt_type}/{event_id}",
+            post(post_receipt),
+        )
+        .route("/v3/rooms/{room_id}/read_markers", post(post_read_markers))
 }
 
 /// The presence component of `state`, which a mounted Matrix router always has.
@@ -98,5 +117,34 @@ async fn put_status(
             .set_state(&user_id, wanted, body.status_msg.as_deref(), Utc::now())
             .await?;
     }
+    Ok(Json(json!({})))
+}
+
+/// `POST /v3/rooms/{roomId}/receipt/{receiptType}/{eventId}`: sets one receipt.
+async fn post_receipt(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    Path((room_id, receipt_type, event_id)): Path<(String, String, String)>,
+    MatrixJson(body): MatrixJson<ReceiptBody>,
+) -> Result<Json<Value>, MatrixError> {
+    let request = ReceiptRequest {
+        room_id: &room_id,
+        user_id: caller.user_id.as_str(),
+        receipt_type: &receipt_type,
+        event_id: &event_id,
+        thread_id: body.thread_id.as_deref(),
+    };
+    receipts::set_receipt(&state, &request).await?;
+    Ok(Json(json!({})))
+}
+
+/// `POST /v3/rooms/{roomId}/read_markers`: sets the fully-read marker and receipts.
+async fn post_read_markers(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    Path(room_id): Path<String>,
+    MatrixJson(markers): MatrixJson<ReadMarkers>,
+) -> Result<Json<Value>, MatrixError> {
+    receipts::set_read_markers(&state, &room_id, caller.user_id.as_str(), &markers).await?;
     Ok(Json(json!({})))
 }

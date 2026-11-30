@@ -29,6 +29,8 @@ use crate::{
     test_fixtures::local_user,
 };
 
+mod receipts;
+
 /// The room two of the test users share.
 const SHARED_ROOM: &str = "!shared:example.test";
 
