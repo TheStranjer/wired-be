@@ -212,6 +212,14 @@ tests/api/
   `MatrixState::key_ring`. A destination found through an SRV record is
   connected to by its target name, so its certificate is checked against the
   target, not the delegated server name.
+- **`federation/auth.rs`.** `X-Matrix` signing and verification.
+  `sign_request(key, method, uri, destination, content)` makes the header of an
+  outbound request. `FederationOrigin` (the caller's server name) and
+  `FederationRequest<T>` (the caller and the JSON body) verify an inbound one
+  through the `KeyRing`; both consume the body, so they come last in a handler,
+  and a handler with a JSON body takes `FederationRequest<T>`. With
+  `MATRIX_FEDERATION=false` they answer 403 `M_FORBIDDEN` before verifying; a
+  bad or unknown signature is 401 `M_UNAUTHORIZED`, a wrong `destination` 403.
 - **`events/`.** The event graph: storage of PDUs and their edges, the builder
   that makes and signs a local event, and the persist pipeline every event
   goes through, local or remote (checks, auth, soft failure, storage).
