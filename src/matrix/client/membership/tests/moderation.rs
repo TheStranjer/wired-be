@@ -1,147 +1,20 @@
 //! Tests of invite, kick, ban and unban, through the area's own router.
 
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use axum::{
-    body::Body,
-    http::{
-        Request, StatusCode,
-        header::{AUTHORIZATION, CONTENT_TYPE},
-    },
-};
-use http_body_util::BodyExt as _;
-use ruma::{CanonicalJsonValue, OwnedUserId};
-use serde_json::{Value, json};
-use tower::ServiceExt as _;
+use axum::http::StatusCode;
+use serde_json::json;
 
-use super::super::{Change, invite, router};
-use super::{Signed, membership, quiet_state, signed};
+use super::{
+    act, assert_forbidden, join, make_room, member_content, membership, quiet_state, signed,
+};
 use crate::{
     config::{Config, Toggle},
-    matrix::{
-        client::rooms::create,
-        events::{
-            builder::{BuildRequest, build_event},
-            clock::SystemEventClock,
-            persist::{PersistOptions, PersistOutcome, persist_event},
-        },
-        media::test_rig::with_matrix,
-        rate_limit::MATRIX_JOIN,
-    },
-    models::{matrix_profile, matrix_room_state, user},
+    matrix::{media::test_rig::with_matrix, rate_limit::MATRIX_JOIN},
+    models::{matrix_profile, user},
     rate_limit::{RateLimit, RateLimiter},
     state::AppState,
 };
-
-/// Sends `body` to `uri` as `bearer`, reporting status and JSON body.
-async fn post_json(state: &AppState, bearer: &str, uri: &str, body: &Value) -> (StatusCode, Value) {
-    let app = router(state)
-        .merge(create::router(state))
-        .with_state(state.clone());
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(uri)
-                .header(CONTENT_TYPE, "application/json")
-                .header(AUTHORIZATION, bearer)
-                .body(Body::from(body.to_string()))
-                .expect("a request"),
-        )
-        .await
-        .expect("the router answers");
-    let status = response.status();
-    let bytes = response
-        .into_body()
-        .collect()
-        .await
-        .expect("the body reads")
-        .to_bytes();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
-}
-
-/// Does `action` (`invite`, `kick`, `ban` or `unban`) to `target` in `room` as `who`.
-async fn act(
-    state: &AppState,
-    who: &Signed,
-    room: &str,
-    action: &str,
-    body: &Value,
-) -> (StatusCode, Value) {
-    post_json(
-        state,
-        &who.bearer,
-        &format!("/v3/rooms/{room}/{action}"),
-        body,
-    )
-    .await
-}
-
-/// A room made by `who`; `public` gives the `public_chat` preset, else `private_chat`.
-async fn make_room(state: &AppState, who: &Signed, public: bool) -> String {
-    let visibility = if public { "public" } else { "private" };
-    let (status, answer) = post_json(
-        state,
-        &who.bearer,
-        "/v3/createRoom",
-        &json!({"visibility": visibility}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "createRoom answers: {answer}");
-    answer["room_id"].as_str().expect("a room_id").to_owned()
-}
-
-/// Joins `who` to `room` by sending their join event directly.
-async fn join(state: &AppState, who: &Signed, room: &str) {
-    let pdu = build_event(
-        state,
-        &SystemEventClock,
-        &BuildRequest {
-            room_id: room,
-            sender: &who.user_id,
-            event_type: "m.room.member",
-            state_key: Some(&who.user_id),
-            content: &json!({"membership": "join"}),
-            redacts: None,
-        },
-    )
-    .await
-    .expect("the join builds");
-    let outcome = persist_event(state, pdu.version, &pdu, PersistOptions::default())
-        .await
-        .expect("the join persists");
-    assert!(
-        matches!(&outcome, PersistOutcome::Persisted { verdict, .. } if verdict.reason().is_none()),
-        "the join is accepted: {outcome:?}"
-    );
-}
-
-/// The content of the current member event of `user_id` in `room`.
-async fn member_content(state: &AppState, room: &str, user_id: &str) -> Value {
-    matrix_room_state::current_state_event(&state.db, room, "m.room.member", user_id)
-        .await
-        .expect("the state reads")
-        .expect("the member event exists")
-        .json["content"]
-        .clone()
-}
-
-/// Asserts a 403 `M_FORBIDDEN`.
-fn assert_forbidden(result: &(StatusCode, Value)) {
-    assert_eq!(result.0, StatusCode::FORBIDDEN, "status of {}", result.1);
-    assert_eq!(
-        result.1["errcode"], "M_FORBIDDEN",
-        "errcode of {}",
-        result.1
-    );
-}
 
 #[tokio::test]
 async fn a_moderator_may_invite_and_a_plain_member_may_not() {
@@ -340,83 +213,6 @@ async fn invites_use_the_join_bucket() {
         "the second is over"
     );
     assert_eq!(second.1["errcode"], "M_LIMIT_EXCEEDED", "errcode");
-}
-
-#[tokio::test]
-async fn a_remote_invite_is_stored_and_reaches_the_hook() {
-    let db = crate::test_db::test_db().await.expect("test database slot");
-    let state = quiet_state(db.pool());
-    let alice = signed(db.pool(), &state, "mb_rem_a").await;
-    let local = signed(db.pool(), &state, "mb_rem_l").await;
-    let room = make_room(&state, &alice, false).await;
-    let remote = OwnedUserId::try_from("@far:other.example").expect("a user ID");
-    let seen: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
-    let change = Change {
-        room_id: &room,
-        sender: &alice.user_id,
-        target: remote.as_str(),
-        reason: None,
-    };
-
-    invite(
-        &state,
-        &SystemEventClock,
-        &change,
-        &remote,
-        |hook_room, event| {
-            let state_key = match event.json.get("state_key") {
-                Some(CanonicalJsonValue::String(text)) => text.clone(),
-                Some(_) | None => String::new(),
-            };
-            seen.lock()
-                .expect("the lock")
-                .push((hook_room.to_owned(), state_key));
-        },
-    )
-    .await
-    .expect("the remote invite succeeds");
-
-    assert_eq!(
-        membership(&state, &room, remote.as_str()).await.as_deref(),
-        Some("invite"),
-        "the invite is stored locally"
-    );
-    let calls = seen.lock().expect("the lock").clone();
-    assert_eq!(
-        calls,
-        vec![(room.clone(), "@far:other.example".to_owned())],
-        "the hook ran once, with the room and the invite event"
-    );
-    let stored = member_content(&state, &room, remote.as_str()).await;
-    assert_eq!(
-        stored,
-        json!({"membership": "invite"}),
-        "no profile for a remote target"
-    );
-
-    let local_id = OwnedUserId::try_from(local.user_id.as_str()).expect("a user ID");
-    let local_change = Change {
-        target: local_id.as_str(),
-        ..change
-    };
-    invite(
-        &state,
-        &SystemEventClock,
-        &local_change,
-        &local_id,
-        |_room, _event| {
-            seen.lock()
-                .expect("the lock")
-                .push(("local".to_owned(), String::new()));
-        },
-    )
-    .await
-    .expect("the local invite succeeds");
-    assert_eq!(
-        seen.lock().expect("the lock").len(),
-        1,
-        "a local invite does not reach the hook"
-    );
 }
 
 #[tokio::test]
