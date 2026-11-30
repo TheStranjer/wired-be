@@ -1,5 +1,6 @@
 //! Tests of the history endpoints, through the real router and database.
 
+mod aggregations;
 mod backfill;
 mod context;
 mod event;

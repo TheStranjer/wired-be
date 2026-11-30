@@ -251,20 +251,23 @@ pub(super) async fn context(
     };
     let around = surroundings(&mut conn, &caller, request).await?;
     let state_events = state_of(&mut conn, &around, filter.lazy_load_members).await?;
-    let main = rendered(
-        &mut conn,
-        &caller,
-        &projection,
-        std::slice::from_ref(&around.main),
-    )
-    .await?;
-    let before = rendered(&mut conn, &caller, &projection, &around.before.events).await?;
-    let after = rendered(&mut conn, &caller, &projection, &around.after.events).await?;
-    let state_view = rendered(&mut conn, &caller, &projection, &state_events).await?;
+    let everything: Vec<MatrixEvent> = std::iter::once(&around.main)
+        .chain(&around.before.events)
+        .chain(&around.after.events)
+        .chain(&state_events)
+        .cloned()
+        .collect();
+    let mut views = rendered(&mut conn, &caller, &projection, &everything)
+        .await?
+        .into_iter();
+    let main = views.next().unwrap_or(Value::Null);
+    let before: Vec<Value> = views.by_ref().take(around.before.events.len()).collect();
+    let after: Vec<Value> = views.by_ref().take(around.after.events.len()).collect();
+    let state_view: Vec<Value> = views.collect();
     Ok(Json(json!({
         "start": side_token(&around.before, Order::TopologicalBefore, &around.main),
         "end": side_token(&around.after, Order::TopologicalAfter, &around.main),
-        "event": main.into_iter().next().unwrap_or(Value::Null),
+        "event": main,
         "events_before": before,
         "events_after": after,
         "state": state_view,

@@ -4,7 +4,8 @@
 //! [`to_client_event`]: it looks up the
 //! room version each event's redaction algorithm needs and the redaction event
 //! of every redacted event, in two batched reads, so an endpoint returning
-//! many events does not query per event.
+//! many events does not query per event. It also bundles the aggregations of
+//! the events ([`bundled_for`]), once for the whole batch.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -12,7 +13,10 @@ use ruma::CanonicalJsonObject;
 use serde_json::Value;
 use sqlx::PgConnection;
 
-use super::client_format::{EventRef, SerializeContext, StoredTransaction, to_client_event};
+use super::{
+    aggregations::{Viewer, bundled_for},
+    client_format::{EventRef, SerializeContext, StoredTransaction, to_client_event},
+};
 use crate::{
     error::{AppError, AppResult},
     matrix::{room_version::SupportedRoomVersion, signing},
@@ -24,8 +28,9 @@ use crate::{
 
 /// The `ClientEvent` of every event of `events`, in order.
 ///
-/// `device_id` is the requesting device and `now_ms` the current time in
-/// milliseconds since the epoch, for `unsigned.age`.
+/// `viewer` is the requesting user and device and `now_ms` the current time in
+/// milliseconds since the epoch, for `unsigned.age`. Each event carries its
+/// bundled aggregations in `unsigned["m.relations"]`.
 ///
 /// # Errors
 ///
@@ -34,11 +39,15 @@ use crate::{
 /// [`AppError::Database`].
 pub async fn render_events(
     conn: &mut PgConnection,
-    device_id: Option<&str>,
+    viewer: Viewer<'_>,
     events: &[MatrixEvent],
     now_ms: i64,
 ) -> AppResult<Vec<Value>> {
-    render_with(conn, device_id, &HashMap::new(), events, now_ms).await
+    let extras = Extras {
+        transactions: HashMap::new(),
+        bundles: bundles_of(conn, viewer, events, now_ms).await?,
+    };
+    render_with(conn, viewer.device_id, &extras, events, now_ms).await
 }
 
 /// The device and user whose own events carry their `unsigned.transaction_id`.
@@ -65,21 +74,50 @@ pub async fn render_events_for(
     let transactions =
         matrix_event_txn::txn_id_for(&mut *conn, requester.user_id, requester.device_id, &ids)
             .await?;
-    render_with(
-        conn,
-        Some(requester.device_id),
-        &transactions,
-        events,
-        now_ms,
-    )
-    .await
+    let viewer = Viewer {
+        user_id: requester.user_id,
+        device_id: Some(requester.device_id),
+    };
+    let extras = Extras {
+        transactions,
+        bundles: bundles_of(conn, viewer, events, now_ms).await?,
+    };
+    render_with(conn, Some(requester.device_id), &extras, events, now_ms).await
 }
 
-/// [`render_events`] given the transaction ids of the events the device sent.
-async fn render_with(
+/// What rendering adds to events beyond their stored form.
+#[derive(Default)]
+pub(super) struct Extras {
+    /// The transaction ids of the events the requesting device sent, by event ID.
+    pub(super) transactions: HashMap<String, String>,
+    /// The `m.relations` object of the events that have one, by event ID.
+    pub(super) bundles: HashMap<String, Value>,
+}
+
+/// The bundled aggregations of the events of `events` that are not redacted.
+async fn bundles_of(
+    conn: &mut PgConnection,
+    viewer: Viewer<'_>,
+    events: &[MatrixEvent],
+    now_ms: i64,
+) -> AppResult<HashMap<String, Value>> {
+    let ids: Vec<String> = events
+        .iter()
+        .filter(|event| event.redacted_by.is_none())
+        .map(|event| event.event_id.clone())
+        .collect();
+    bundled_for(conn, viewer, &ids, now_ms).await
+}
+
+/// The `ClientEvent` of every event of `events`, given what to add to them.
+///
+/// # Errors
+///
+/// As [`render_events`].
+pub(super) async fn render_with(
     conn: &mut PgConnection,
     device_id: Option<&str>,
-    transactions: &HashMap<String, String>,
+    extras: &Extras,
     events: &[MatrixEvent],
     now_ms: i64,
 ) -> AppResult<Vec<Value>> {
@@ -108,7 +146,7 @@ async fn render_with(
     let lookups = Lookups {
         versions: &versions,
         redactions: &redactions,
-        transactions,
+        extras,
     };
     events
         .iter()
@@ -122,8 +160,8 @@ struct Lookups<'a> {
     versions: &'a HashMap<String, String>,
     /// The redaction events of the redacted events, by event ID.
     redactions: &'a HashMap<String, MatrixEvent>,
-    /// The transaction ids of the events the requesting device sent, by event ID.
-    transactions: &'a HashMap<String, String>,
+    /// The transaction ids and bundles to add.
+    extras: &'a Extras,
 }
 
 /// The PDU stored in `event`.
@@ -170,13 +208,14 @@ fn render_one(
         now_ms,
         requesting_device: device_id,
         transaction: device_id
-            .zip(lookups.transactions.get(&event.event_id))
+            .zip(lookups.extras.transactions.get(&event.event_id))
             .map(|(device, txn_id)| StoredTransaction {
                 device_id: device,
                 txn_id,
             }),
         previous_state: None,
         redaction,
+        bundled_aggregations: lookups.extras.bundles.get(&event.event_id),
     };
     Ok(to_client_event(&pdu, ctx))
 }

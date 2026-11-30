@@ -11,6 +11,7 @@
 //! [`redaction`] holds the rules of who may redact what, which the pipeline
 //! applies when it stores a redaction.
 
+pub mod aggregations;
 pub mod auth_select;
 pub mod builder;
 pub mod check;

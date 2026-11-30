@@ -11,6 +11,14 @@ const ROOM: &str = "!render:example.test";
 /// The clock the tests inject.
 const NOW: i64 = 1_700_000_005_000;
 
+/// The viewer of the tests: the sender of the test events.
+const fn viewer(device_id: Option<&str>) -> Viewer<'_> {
+    Viewer {
+        user_id: "@alice:example.test",
+        device_id,
+    }
+}
+
 /// Stores the room `room` with `version`.
 async fn room(pool: &PgPool, room: &str, version: &str) {
     sqlx::query("INSERT INTO matrix_rooms (room_id, room_version, creator) VALUES ($1, $2, $3)")
@@ -92,7 +100,7 @@ async fn redaction(pool: &PgPool, room: &str, id: &str) -> MatrixEvent {
 async fn no_events_render_to_nothing() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let mut conn = db.pool().acquire().await.expect("a connection");
-    let rendered = render_events(&mut conn, None, &[], NOW).await;
+    let rendered = render_events(&mut conn, viewer(None), &[], NOW).await;
     assert_eq!(rendered.expect("renders"), Vec::<Value>::new(), "no events");
 }
 
@@ -103,7 +111,7 @@ async fn an_event_renders_as_a_client_event() {
     let stored = message(db.pool(), ROOM, "$plain", "hello").await;
     let mut conn = db.pool().acquire().await.expect("a connection");
 
-    let rendered = render_events(&mut conn, Some("DEVICE"), &[stored], NOW)
+    let rendered = render_events(&mut conn, viewer(Some("DEVICE")), &[stored], NOW)
         .await
         .expect("renders");
 
@@ -156,7 +164,7 @@ async fn the_sending_device_sees_its_transaction_id_and_others_do_not() {
     )
     .await
     .expect("renders");
-    let anonymous = render_events(&mut conn, None, &[stored], NOW)
+    let anonymous = render_events(&mut conn, viewer(None), &[stored], NOW)
         .await
         .expect("renders");
 
@@ -188,7 +196,7 @@ async fn a_redacted_event_carries_its_redaction() {
     stored.redacted_by = Some("$redaction".to_owned());
     let mut conn = db.pool().acquire().await.expect("a connection");
 
-    let rendered = render_events(&mut conn, None, &[stored], NOW)
+    let rendered = render_events(&mut conn, viewer(None), &[stored], NOW)
         .await
         .expect("renders");
 
@@ -206,7 +214,7 @@ async fn an_event_of_an_unknown_room_is_an_internal_error() {
     let stored = message(db.pool(), "!norecord:example.test", "$plain", "hello").await;
     let mut conn = db.pool().acquire().await.expect("a connection");
 
-    let rendered = render_events(&mut conn, None, &[stored], NOW).await;
+    let rendered = render_events(&mut conn, viewer(None), &[stored], NOW).await;
 
     assert!(
         matches!(rendered, Err(AppError::Internal(_))),
@@ -221,7 +229,7 @@ async fn an_event_of_an_unsupported_version_is_an_internal_error() {
     let stored = message(db.pool(), ROOM, "$plain", "hello").await;
     let mut conn = db.pool().acquire().await.expect("a connection");
 
-    let rendered = render_events(&mut conn, None, &[stored], NOW).await;
+    let rendered = render_events(&mut conn, viewer(None), &[stored], NOW).await;
 
     assert!(
         matches!(rendered, Err(AppError::Internal(_))),
