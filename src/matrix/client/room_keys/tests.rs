@@ -26,18 +26,18 @@ use crate::{
 };
 
 /// The collection path of the version endpoints.
-const VERSIONS: &str = "/v3/room_keys/version";
+pub(super) const VERSIONS: &str = "/v3/room_keys/version";
 
 /// A Matrix-capable account: its id and the access token of its device.
-struct Account {
+pub(super) struct Account {
     /// The `users` row id.
-    id: Uuid,
+    pub(super) id: Uuid,
     /// The access token string.
-    token: String,
+    pub(super) token: String,
 }
 
 /// A user named `nickname` with a Matrix account and a device bound to a token.
-async fn account(pool: &PgPool, nickname: &str) -> Account {
+pub(super) async fn account(pool: &PgPool, nickname: &str) -> Account {
     let user = local_user(pool, nickname).await;
     let app = create_app(
         pool,
@@ -80,7 +80,7 @@ async fn account(pool: &PgPool, nickname: &str) -> Account {
 }
 
 /// Sends `method` `uri` with `token` and an optional JSON `body` to the area's router.
-async fn send(
+pub(super) async fn send(
     state: &AppState,
     method: Method,
     uri: &str,
@@ -112,7 +112,7 @@ fn new_body(auth_data: &Value) -> Value {
 }
 
 /// Creates a version for `who` and returns its number as a string.
-async fn create(state: &AppState, who: &Account, auth_data: &Value) -> String {
+pub(super) async fn create(state: &AppState, who: &Account, auth_data: &Value) -> String {
     let (status, body) = send(
         state,
         Method::POST,
@@ -126,7 +126,7 @@ async fn create(state: &AppState, who: &Account, auth_data: &Value) -> String {
 }
 
 /// Asserts an error answer's status and `errcode`.
-fn assert_error(result: &(StatusCode, Value), status: StatusCode, errcode: &str) {
+pub(super) fn assert_error(result: &(StatusCode, Value), status: StatusCode, errcode: &str) {
     assert_eq!(result.0, status, "status of {}", result.1);
     assert_eq!(result.1["errcode"], errcode, "errcode of {}", result.1);
 }

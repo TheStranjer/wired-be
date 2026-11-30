@@ -2,8 +2,8 @@
 //!
 //! Holds the `/room_keys/version` endpoints: creating a backup version,
 //! reading the latest or one by number, updating its `auth_data` and deleting
-//! it. Will also hold `/room_keys/keys`, the encrypted session backup the
-//! server stores and never reads.
+//! it. The `/room_keys/keys` endpoints, the encrypted session backup the
+//! server stores and never reads, are in the `keys` submodule.
 
 use axum::{
     Json, Router,
@@ -19,6 +19,7 @@ use crate::{
     state::AppState,
 };
 
+mod keys;
 #[cfg(test)]
 mod tests;
 
@@ -38,6 +39,7 @@ pub fn router() -> Router<AppState> {
             "/v3/room_keys/version/{version}",
             get(get_version).put(update_version).delete(delete_version),
         )
+        .merge(keys::router())
 }
 
 /// The body of `POST /room_keys/version`.
