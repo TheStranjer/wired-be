@@ -17,6 +17,7 @@ pub mod ephemeral;
 pub mod error;
 pub mod events;
 pub mod federation;
+pub mod filter;
 pub mod json;
 pub mod keys_server;
 pub mod media;
@@ -86,10 +87,12 @@ where
 /// A path under a prefix that no endpoint serves answers 404 `M_UNRECOGNIZED`
 /// from the Matrix router, not the application fallback, and a wrong method
 /// 405 `M_UNRECOGNIZED`. The CORS layer wraps the whole tree.
-pub fn router() -> Router<AppState> {
+///
+/// `state` is handed to the routes that carry a rate limiter.
+pub fn router(state: &AppState) -> Router<AppState> {
     with_conventions(
         Router::new()
-            .nest(CLIENT_PREFIX, family(client::router()))
+            .nest(CLIENT_PREFIX, family(client::router(state)))
             .nest(FEDERATION_PREFIX, family(federation::router()))
             .nest(KEY_PREFIX, family(keys_server::router()))
             .nest(MEDIA_PREFIX, family(media::router())),

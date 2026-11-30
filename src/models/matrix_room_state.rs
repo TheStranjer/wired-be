@@ -95,6 +95,29 @@ const IS_JOINED_SQL: &str = "SELECT EXISTS (
      WHERE room_id = $1 AND user_id = $2 AND membership = 'join'
 )";
 
+/// [`all_members`]: every membership row of the room, whatever its membership.
+const ALL_MEMBERS_SQL: &str = "SELECT * FROM matrix_memberships
+     WHERE room_id = $1
+  ORDER BY user_id";
+
+/// [`membership_of`]: one user's membership row in the room.
+const MEMBERSHIP_OF_SQL: &str = "SELECT * FROM matrix_memberships
+     WHERE room_id = $1 AND user_id = $2";
+
+/// [`ever_joined`]: whether a stored `join` event of the user exists in the room.
+const EVER_JOINED_SQL: &str = "SELECT EXISTS (
+    SELECT 1 FROM matrix_events
+     WHERE room_id = $1
+       AND \"type\" = 'm.room.member'
+       AND state_key = $2
+       AND json -> 'content' ->> 'membership' = 'join'
+       AND NOT outlier
+       AND rejected_reason IS NULL
+)";
+
+/// [`room_version`]: the version a room was created with.
+const ROOM_VERSION_SQL: &str = "SELECT room_version FROM matrix_rooms WHERE room_id = $1";
+
 /// One row of `matrix_memberships`: a user's current membership of a room.
 #[derive(Clone, Debug, PartialEq, Eq, FromRow)]
 pub struct MatrixMembership {
@@ -311,6 +334,78 @@ pub async fn is_joined<'e, E: PgExecutor<'e>>(
         .fetch_one(executor)
         .await?;
     Ok(joined)
+}
+
+/// Every membership row of the room, of any membership, sorted by user ID.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn all_members<'e, E: PgExecutor<'e>>(
+    executor: E,
+    room_id: &str,
+) -> AppResult<Vec<MatrixMembership>> {
+    let rows = sqlx::query_as::<_, MatrixMembership>(ALL_MEMBERS_SQL)
+        .bind(room_id)
+        .fetch_all(executor)
+        .await?;
+    Ok(rows)
+}
+
+/// `user_id`'s current membership row in the room, or `None` for no row.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn membership_of<'e, E: PgExecutor<'e>>(
+    executor: E,
+    room_id: &str,
+    user_id: &str,
+) -> AppResult<Option<MatrixMembership>> {
+    let row = sqlx::query_as::<_, MatrixMembership>(MEMBERSHIP_OF_SQL)
+        .bind(room_id)
+        .bind(user_id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row)
+}
+
+/// Whether a stored, accepted `join` event of `user_id` exists in the room.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn ever_joined<'e, E: PgExecutor<'e>>(
+    executor: E,
+    room_id: &str,
+    user_id: &str,
+) -> AppResult<bool> {
+    let joined = sqlx::query_scalar::<_, bool>(EVER_JOINED_SQL)
+        .bind(room_id)
+        .bind(user_id)
+        .fetch_one(executor)
+        .await?;
+    Ok(joined)
+}
+
+/// The version string of the room, or `None` for an unknown room.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn room_version<'e, E: PgExecutor<'e>>(
+    executor: E,
+    room_id: &str,
+) -> AppResult<Option<String>> {
+    let version = sqlx::query_scalar::<_, String>(ROOM_VERSION_SQL)
+        .bind(room_id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(version)
 }
 
 #[cfg(test)]

@@ -283,6 +283,25 @@ where
     )
 }
 
+/// Deletes every device of the account and reports how many went.
+///
+/// The tokens they held are not touched: the caller revokes them.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn delete_all_for_user<'e, E>(executor: E, user_id: Uuid) -> AppResult<u64>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let removed = sqlx::query("DELETE FROM matrix_devices WHERE user_id = $1")
+        .bind(user_id)
+        .execute(executor)
+        .await?
+        .rows_affected();
+    Ok(removed)
+}
+
 /// What a request told us about the device, for [`touch_last_seen`].
 #[derive(Clone, Copy, Debug)]
 pub struct Seen<'a> {
@@ -463,6 +482,26 @@ mod tests {
         assert_eq!(gone.expect("delete"), DeleteOutcome::Missing);
         let after = get(db.pool(), user.id, "BOUND").await.expect("get");
         assert_eq!(after, None, "the row is gone");
+    }
+
+    /// `delete_all_for_user` removes the account's devices and no one else's.
+    #[tokio::test]
+    async fn delete_all_removes_only_the_accounts_devices() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let mine = local_user(db.pool(), "matrix_dev_all_mine").await;
+        let theirs = local_user(db.pool(), "matrix_dev_all_theirs").await;
+        for device in ["ONE", "TWO"] {
+            let _row = upsert(db.pool(), mine.id, device, None).await.expect("up");
+        }
+        let _other = upsert(db.pool(), theirs.id, "ONE", None).await.expect("up");
+
+        let removed = delete_all_for_user(db.pool(), mine.id).await.expect("del");
+
+        assert_eq!(removed, 2, "both devices went");
+        let left = list_for_user(db.pool(), mine.id).await.expect("list");
+        assert!(left.is_empty(), "none left");
+        let kept = list_for_user(db.pool(), theirs.id).await.expect("list");
+        assert_eq!(kept.len(), 1, "the other account keeps its device");
     }
 
     /// Devices list oldest first, and only the account's own.

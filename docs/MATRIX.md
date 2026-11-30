@@ -42,6 +42,16 @@ Both spellings are accepted and mean the same. The device id in a
 Password `POST /_matrix/client/v3/login` and `POST /_matrix/client/v3/register`
 also exist.
 
+Password login issues an ordinary OAuth token pair to the internal application
+"Matrix password login", with the Matrix API scope and the scope of one device
+(a given `device_id` is reused and its old token revoked; otherwise a new one is
+generated). It uses the OAuth password grant's account checks, refuses accounts
+with two-factor authentication, and counts in the `authentication` rate-limit
+bucket. `POST /v3/logout` revokes the token and deletes its device,
+`POST /v3/logout/all` does so for every Matrix token and device of the user, and
+`POST /v3/refresh` redeems the refresh token of a password login through the
+OAuth refresh code.
+
 ### Libraries and room versions
 
 `ruma` supplies IDs, event types, canonical JSON, signatures and state
@@ -83,6 +93,19 @@ over federation. `MATRIX_PRESENCE` turns presence off: the server then
 neither stores nor sends presence and `/sync` carries no `presence` section.
 Typing and receipts are unaffected.
 
+### Reports
+
+Users report an event (`POST /_matrix/client/v3/rooms/{roomId}/report/{eventId}`),
+a room (`.../rooms/{roomId}/report`) or a user (`.../users/{userId}/report`).
+The reports are stored in `matrix_reports`, beside the fedi `reports` (whose
+target must be a local account row, which a Matrix event, room or user need not
+have), together with a snapshot of the reported event's PDU, and appear in the
+admin report listing under `matrix_reports`, labelled "Matrix", with the
+event's body unless it is encrypted. An event that is unknown, redacted or not
+visible to the reporter is a 404, as is a room that is private and one the
+reporter was never in. Reports are limited per user by the `matrix_report`
+rate-limit bucket.
+
 ### Big rooms
 
 Large rooms are a normal case:
@@ -109,6 +132,7 @@ src/
     json.rs               # MatrixJson, the request-body extractor
     auth.rs               # MatrixUser / MaybeMatrixUser, the access-token extractors
     cors.rs               # the spec's CORS layer and 204 preflight
+    filter.rs             # client filters: parse (id or inline), match, limit, event_fields
     client.rs             # composes the client routers
     client/<area>.rs      # one router per client-API area
     federation.rs         # composes the federation routers
@@ -130,7 +154,8 @@ tests/api/
 
 - **`client/<area>.rs`.** One file and one `router() -> Router<AppState>` per
   client-API area (login, rooms, profile, account data, and so on). The
-  adapter's client routes are the merge of these.
+  adapter's client routes are the merge of these. An area that needs a rate
+  limiter takes `&AppState` in `router(state)`.
 - **`federation/<area>.rs`.** The same shape for server-server endpoints. Each
   federation request is authenticated with `X-Matrix` before its handler runs.
 - **`federation/resolve.rs`.** Outbound only: turns a server name into a

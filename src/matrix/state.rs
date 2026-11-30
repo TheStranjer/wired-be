@@ -1,11 +1,12 @@
 //! Matrix room state.
 //!
 //! Holds the [`StateMap`] type that state groups store and resolve to, the
-//! auth chain computation and the event authorisation rules (through
-//! `ruma::state_res`); state resolution will join them.
+//! auth chain computation, the event authorisation rules and state resolution
+//! (all through `ruma::state_res`).
 
 pub mod auth_chain;
 pub mod authorize;
+pub mod resolve;
 
 use std::collections::BTreeMap;
 

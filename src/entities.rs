@@ -59,6 +59,7 @@
 pub mod account;
 pub mod admin;
 pub mod admin_account;
+pub mod admin_matrix_report;
 pub mod admin_report;
 pub mod announcement;
 pub mod application;

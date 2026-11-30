@@ -61,7 +61,15 @@ pub mod matrix_device;
 #[cfg(feature = "matrix")]
 pub mod matrix_event;
 #[cfg(feature = "matrix")]
+pub mod matrix_filter;
+#[cfg(feature = "matrix")]
+pub mod matrix_media;
+pub mod matrix_push_rule;
+#[cfg(feature = "matrix")]
 pub mod matrix_receipt;
+pub mod matrix_report;
+#[cfg(feature = "matrix")]
+pub mod matrix_room_access;
 #[cfg(feature = "matrix")]
 pub mod matrix_room_state;
 #[cfg(feature = "matrix")]
