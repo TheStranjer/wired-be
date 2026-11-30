@@ -26,16 +26,26 @@ use crate::error::AppResult;
 
 /// [`insert`]: the event row.
 ///
-/// `stream_ordering` comes from the sequence; `redacted_by` and `inserted_at`
-/// from their defaults. `ON CONFLICT (event_id) DO NOTHING` makes a repeated
+/// `stream_ordering` comes from the live serial, or from the descending
+/// backfill sequence when `$13` is true; `redacted_by` and `inserted_at` from
+/// their defaults. `ON CONFLICT (event_id) DO NOTHING` makes a repeated
 /// insert a no-op that returns no row, so the caller can tell a new event from
 /// one already stored.
 const INSERT_SQL: &str = "INSERT INTO matrix_events
        (event_id, room_id, \"type\", state_key, sender, origin_server_ts, depth,
-        topological_ordering, json, outlier, rejected_reason, soft_failed)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        topological_ordering, json, outlier, rejected_reason, soft_failed, stream_ordering)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+             CASE WHEN $13::boolean THEN nextval('matrix_backfill_stream_seq')
+                  ELSE nextval(pg_get_serial_sequence('matrix_events', 'stream_ordering'))
+             END)
 ON CONFLICT (event_id) DO NOTHING
   RETURNING *";
+
+/// [`promote_outlier`]: gives a stored outlier its place in the graph.
+const PROMOTE_SQL: &str = "UPDATE matrix_events
+       SET outlier = false, rejected_reason = $2, soft_failed = $3, topological_ordering = $4
+     WHERE event_id = $1 AND outlier
+ RETURNING *";
 
 /// [`insert`]: one edge row per distinct parent in `$2`.
 const INSERT_EDGES_SQL: &str = "INSERT INTO matrix_event_edges (event_id, prev_event_id)
@@ -197,6 +207,32 @@ pub async fn insert(
     conn: &mut PgConnection,
     new: &NewMatrixEvent<'_>,
 ) -> AppResult<Option<MatrixEvent>> {
+    insert_at(conn, new, false).await
+}
+
+/// Stores a backfilled event, as [`insert`] does, at a negative `stream_ordering`.
+///
+/// The position comes from a separate descending sequence, so a backfilled
+/// event sorts before every live one and before the backfilled events stored
+/// earlier.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn insert_backfilled(
+    conn: &mut PgConnection,
+    new: &NewMatrixEvent<'_>,
+) -> AppResult<Option<MatrixEvent>> {
+    insert_at(conn, new, true).await
+}
+
+/// The body of [`insert`] and [`insert_backfilled`].
+async fn insert_at(
+    conn: &mut PgConnection,
+    new: &NewMatrixEvent<'_>,
+    backfilled: bool,
+) -> AppResult<Option<MatrixEvent>> {
     let stored = sqlx::query_as::<_, MatrixEvent>(INSERT_SQL)
         .bind(new.event_id)
         .bind(new.room_id)
@@ -210,6 +246,7 @@ pub async fn insert(
         .bind(new.outlier)
         .bind(new.rejected_reason)
         .bind(new.soft_failed)
+        .bind(backfilled)
         .fetch_optional(&mut *conn)
         .await?;
     if stored.is_some() {
@@ -217,6 +254,43 @@ pub async fn insert(
         insert_links(&mut *conn, INSERT_AUTH_SQL, new.event_id, new.auth_events).await?;
     }
     Ok(stored)
+}
+
+/// What [`promote_outlier`] sets on the stored outlier.
+#[derive(Clone, Copy, Debug)]
+pub struct Promotion<'a> {
+    /// The event to promote.
+    pub event_id: &'a str,
+    /// Why the event failed the auth rules, if it did.
+    pub rejected_reason: Option<&'a str>,
+    /// Whether the event is soft-failed.
+    pub soft_failed: bool,
+    /// The event's new topological ordering.
+    pub topological_ordering: i64,
+}
+
+/// Turns the stored outlier `promotion.event_id` into an event with a place in the graph.
+///
+/// Only the flags, the rejection and the topological ordering change; the
+/// event keeps its position, its PDU and its links. The answer is the updated
+/// row, or `None` when no event with that ID is stored or it is not an outlier.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn promote_outlier(
+    conn: &mut PgConnection,
+    promotion: &Promotion<'_>,
+) -> AppResult<Option<MatrixEvent>> {
+    let promoted = sqlx::query_as::<_, MatrixEvent>(PROMOTE_SQL)
+        .bind(promotion.event_id)
+        .bind(promotion.rejected_reason)
+        .bind(promotion.soft_failed)
+        .bind(promotion.topological_ordering)
+        .fetch_optional(&mut *conn)
+        .await?;
+    Ok(promoted)
 }
 
 /// Runs one of the link-insert statements for `event_id` and `ids`.
