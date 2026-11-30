@@ -1,10 +1,11 @@
-//! Client API push rule and pusher endpoints.
+//! Client API push rule endpoints.
 //!
 //! Serves `GET /pushrules/`, `GET /pushrules/global/` and
-//! `GET /pushrules/global/{kind}/{ruleId}`; `/pushers` and `/notifications`
-//! are still to come. A user's ruleset is built in [`crate::matrix::push::rules`],
-//! evaluation lives in [`crate::matrix::push`]. The spec writes the
-//! collection paths with a trailing slash; both forms are served.
+//! `GET /pushrules/global/{kind}/{ruleId}`; `/notifications` is still to
+//! come and pushers are in [`super::pushers`]. A user's ruleset is built in
+//! [`crate::matrix::push::rules`], evaluation lives in [`crate::matrix::push`].
+//! The spec writes the collection paths with a trailing slash; both forms are
+//! served.
 
 use axum::{
     Json, Router,

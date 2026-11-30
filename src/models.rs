@@ -69,6 +69,8 @@ pub mod matrix_media;
 #[cfg(feature = "matrix")]
 pub mod matrix_presence;
 pub mod matrix_push_rule;
+#[cfg(feature = "matrix")]
+pub mod matrix_pusher;
 pub mod matrix_report;
 #[cfg(feature = "matrix")]
 pub mod matrix_room_access;

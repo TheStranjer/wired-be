@@ -93,6 +93,15 @@ over federation. `MATRIX_PRESENCE` turns presence off: the server then
 neither stores nor sends presence and `/sync` carries no `presence` section.
 Typing and receipts are unaffected.
 
+### Pushers
+
+`POST /v3/pushers/set` and `GET /v3/pushers` store and list an account's
+pushers in `matrix_pushers`; sending to the gateways is a separate job that
+reads the table. Kind `http` needs an HTTPS `data.url` ending in
+`/_matrix/push/v1/notify`. Kind `email` is accepted and stored, but nothing
+sends to it. A pusher belongs to the device that registered it and is deleted
+with that device.
+
 ### Reports
 
 Users report an event (`POST /_matrix/client/v3/rooms/{roomId}/report/{eventId}`),
