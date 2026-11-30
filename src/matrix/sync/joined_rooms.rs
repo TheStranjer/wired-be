@@ -1,8 +1,8 @@
 //! The `rooms.join` section of a sync response: the rooms the user is in.
 //!
 //! [`build_joined_rooms`] gives each joined room its `timeline`, its `state`
-//! and empty `ephemeral` and `account_data`, as Synapse's
-//! `_generate_room_entry` does:
+//! and its `ephemeral` and `account_data` (typing, receipts, tags
+//! and read markers), as Synapse's `_generate_room_entry` does:
 //!
 //! - An initial sync, a room the user joined since `since` and `full_state`
 //!   send the room whole: the newest events up to the filter's `limit` as the
@@ -12,13 +12,15 @@
 //! - An incremental sync sends the rooms that gained events in
 //!   `(since.rooms, now.rooms]`: those events as the timeline, and the state
 //!   changes between the state at `since` and the start of the timeline. A
-//!   room whose timeline and state delta are both empty is left out.
+//!   room whose timeline, state delta, ephemeral events and account data are
+//!   all empty is left out.
 //!
 //! Events carry `unsigned.transaction_id` when the requesting device sent
 //! them. An event is positioned by its `stream_ordering`; the per-room
 //! persist lock does not order rooms against each other, so an event that
 //! commits after a later position was handed out and read can be missed.
 
+mod extras;
 mod state;
 mod timeline;
 
@@ -28,6 +30,7 @@ use ruma::events::StateEventType;
 use serde_json::{Map, Value, json};
 
 use self::{
+    extras::{Extras, RoomExtra, gather_extras},
     state::{StateRequest, state_at, state_events},
     timeline::{Timeline, gather},
 };
@@ -66,6 +69,7 @@ fn position(stream: u64) -> i64 {
 async fn plan_rooms(
     ctx: &SyncContext<'_>,
     candidates: Vec<String>,
+    extras: &Extras,
 ) -> Result<Vec<RoomPlan>, MatrixError> {
     let Some(since) = ctx.since else {
         return Ok(candidates
@@ -85,7 +89,7 @@ async fn plan_rooms(
             .collect();
     Ok(candidates
         .into_iter()
-        .filter(|room_id| ctx.full_state || changed.contains(room_id))
+        .filter(|room_id| ctx.full_state || changed.contains(room_id) || extras.has(room_id))
         .map(|room_id| RoomPlan {
             room_id,
             after,
@@ -172,7 +176,11 @@ async fn settle(
 }
 
 /// One joined room's entry, or `None` for an incremental room with nothing to report.
-async fn build_room(ctx: &SyncContext<'_>, plan: RoomPlan) -> Result<Option<Value>, MatrixError> {
+async fn build_room(
+    ctx: &SyncContext<'_>,
+    plan: RoomPlan,
+    extra: RoomExtra,
+) -> Result<Option<Value>, MatrixError> {
     let (plan, since_state) = settle(ctx, plan).await?;
     let up_to = position(ctx.now.rooms);
     let range = StreamRange {
@@ -194,15 +202,15 @@ async fn build_room(ctx: &SyncContext<'_>, plan: RoomPlan) -> Result<Option<Valu
     let state = finish(ctx, render(ctx, &state_rows).await?, |event| {
         ctx.filter.room.state.matches(event)
     });
-    if !plan.full && timeline.events.is_empty() && state.is_empty() {
+    if !plan.full && timeline.events.is_empty() && state.is_empty() && extra.is_empty() {
         return Ok(None);
     }
     let events = finish(ctx, render(ctx, &timeline.events).await?, |_event| true);
     Ok(Some(json!({
         "timeline": timeline_json(&timeline, events),
         "state": {"events": state},
-        "ephemeral": {"events": []},
-        "account_data": {"events": []},
+        "ephemeral": {"events": extra.ephemeral},
+        "account_data": {"events": extra.account_data},
     })))
 }
 
@@ -218,10 +226,12 @@ pub async fn build_joined_rooms(ctx: &SyncContext<'_>) -> Result<Map<String, Val
         .into_iter()
         .filter(|room_id| ctx.filter.room.matches_room(room_id))
         .collect();
+    let mut extras = gather_extras(ctx, &candidates).await?;
     let mut rooms = Map::new();
-    for plan in plan_rooms(ctx, candidates).await? {
+    for plan in plan_rooms(ctx, candidates, &extras).await? {
         let room_id = plan.room_id.clone();
-        if let Some(entry) = build_room(ctx, plan).await? {
+        let extra = extras.take(&room_id);
+        if let Some(entry) = build_room(ctx, plan, extra).await? {
             drop(rooms.insert(room_id, entry));
         }
     }
