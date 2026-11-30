@@ -193,11 +193,15 @@ impl Scan<'_> {
     }
 }
 
-/// A position as a value of `u64` fields, which clamps what it cannot hold.
+/// A position as a token.
+///
+/// A backfilled event has a negative stream position, which the token's
+/// unsigned field holds as its two's complement, so that the token names the
+/// event exactly and the next page does not repeat it.
 fn token_of(position: TimelinePosition) -> TopologicalToken {
     TopologicalToken {
         topological: u64::try_from(position.topological_ordering).unwrap_or(0),
-        stream: u64::try_from(position.stream_ordering).unwrap_or(0),
+        stream: u64::from_ne_bytes(position.stream_ordering.to_ne_bytes()),
     }
 }
 
@@ -205,7 +209,7 @@ fn token_of(position: TimelinePosition) -> TopologicalToken {
 fn position_of_token(token: TopologicalToken) -> TimelinePosition {
     TimelinePosition {
         topological_ordering: i64::try_from(token.topological).unwrap_or(i64::MAX),
-        stream_ordering: i64::try_from(token.stream).unwrap_or(i64::MAX),
+        stream_ordering: i64::from_ne_bytes(token.stream.to_ne_bytes()),
     }
 }
 
@@ -285,8 +289,11 @@ async fn default_start(
 }
 
 /// Walks the room from `from` until `limit` events are kept or history runs out.
-async fn collect(scan: &Scan<'_>, from: TimelinePosition) -> Result<Collected, MatrixError> {
-    let limit = scan.request.limit;
+async fn collect(
+    scan: &Scan<'_>,
+    from: TimelinePosition,
+    limit: usize,
+) -> Result<Collected, MatrixError> {
     let mut found = Collected {
         chunk: Vec::new(),
         next: from,
@@ -301,6 +308,30 @@ async fn collect(scan: &Scan<'_>, from: TimelinePosition) -> Result<Collected, M
             break;
         }
     }
+    Ok(found)
+}
+
+/// Adds what a backfill brings to a backwards walk that ran out of local history.
+///
+/// The walk goes on from where it stopped, up to the room `limit` leaves.
+/// When the page was already full, it only says that there may be more.
+async fn extend_with_backfill(
+    scan: &Scan<'_>,
+    mut found: Collected,
+) -> Result<Collected, MatrixError> {
+    let end = token_of(found.next);
+    if !maybe_backfill(scan.state, scan.request.room_id, &end).await {
+        return Ok(found);
+    }
+    let left = scan.request.limit.saturating_sub(found.chunk.len());
+    if left == 0 {
+        found.more = true;
+        return Ok(found);
+    }
+    let more = collect(scan, found.next, left).await?;
+    found.chunk.extend(more.chunk);
+    found.next = more.next;
+    found.more = more.more;
     Ok(found)
 }
 
@@ -332,11 +363,11 @@ pub(super) async fn run(
         to,
         now_ms: Utc::now().timestamp_millis(),
     };
-    let found = collect(&scan, from).await?;
-    let end = token_of(found.next);
-    if request.direction == Direction::Backwards && !found.more {
-        maybe_backfill(request.room_id, &end);
+    let mut found = collect(&scan, from, request.limit).await?;
+    if request.direction == Direction::Backwards && !found.more && request.to.is_none() {
+        found = extend_with_backfill(&scan, found).await?;
     }
+    let end = token_of(found.next);
     let loader = lazy::Lazy {
         state,
         caller,

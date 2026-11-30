@@ -13,7 +13,10 @@
 //! answer is the `chunk`, the `start` and `end` tokens (no `end` once history
 //! runs out in that direction) and, when the filter loads members lazily, the
 //! member events of the chunk's senders as `state`. A caller who is not, and
-//! never was, joined gets 403 `M_FORBIDDEN`.
+//! never was, joined gets 403 `M_FORBIDDEN`. A backwards page that runs out of
+//! local history asks the room's other servers for older events
+//! ([`maybe_backfill`]), waiting at most 10 seconds, and goes on with what
+//! arrived.
 //!
 //! Every event the other endpoints return passes the room's history
 //! visibility for the caller ([`filter_for_user`]). An event that is missing,
@@ -33,7 +36,7 @@ mod scan;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use axum::{
     Json, Router,
@@ -44,7 +47,8 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
-use tracing::debug;
+use tokio::time::timeout;
+use tracing::{debug, warn};
 
 use self::{
     page::{Page, Request},
@@ -56,6 +60,7 @@ use crate::{
         auth::MatrixUser,
         error::MatrixError,
         events::{render::render_events, visibility::filter_for_user},
+        federation::backfill::backfill_room,
         filter::{EventFilter, Filter, MAX_LIMIT, RoomFilter},
         sync::token::TopologicalToken,
     },
@@ -75,6 +80,8 @@ const NO_EVENT_FOR_TIMESTAMP: &str = "Unable to find event from the given timest
 const NOT_IN_ROOM_MESSAGE: &str = "You aren't a member of the room";
 /// The first character of an inline filter, which tells it apart from an id.
 const INLINE_START: char = '{';
+/// How long `/messages` waits for a backfill before it answers with what it has.
+const BACKFILL_WAIT: Duration = Duration::from_secs(10);
 
 /// The history area's routes.
 pub fn router() -> Router<AppState> {
@@ -235,13 +242,43 @@ struct MessagesQuery {
     filter: Option<String>,
 }
 
-/// Fetches older events of `room_id` from other servers; does nothing yet.
+/// Fetches older events of `room_id` from other servers; true when the room's history may have grown.
 ///
 /// Called when a backwards page has gone through all the room history this
-/// server holds, with the token of the oldest position reached. Federation
-/// backfill will fill the gap here.
-pub fn maybe_backfill(room_id: &str, from_token: &TopologicalToken) {
-    debug!(room_id, %from_token, "local history ended; backfill is not implemented");
+/// server holds, with the token of the oldest position reached. The backfill
+/// runs as its own task, so it goes on if the wait runs out: the request waits
+/// at most 10 seconds for it and then answers with what it has. A
+/// failed backfill is logged and counts as no news.
+pub async fn maybe_backfill(
+    state: &AppState,
+    room_id: &str,
+    from_token: &TopologicalToken,
+) -> bool {
+    if state.matrix.is_none() || !state.config.matrix.federation.get() {
+        return false;
+    }
+    debug!(room_id, %from_token, "local history ended; trying to backfill");
+    let task_state = state.clone();
+    let task_room = room_id.to_owned();
+    let task = tokio::spawn(async move { backfill_room(&task_state, &task_room).await });
+    match timeout(BACKFILL_WAIT, task).await {
+        Ok(Ok(Ok(outcome))) => outcome.persisted > 0 || outcome.waited,
+        Ok(Ok(Err(error))) => {
+            warn!(room_id, %error, "backfilling for /messages failed");
+            false
+        }
+        Ok(Err(error)) => {
+            warn!(room_id, %error, "the backfill task did not finish");
+            false
+        }
+        Err(_elapsed) => {
+            debug!(
+                room_id,
+                "the backfill is still running; answering without it"
+            );
+            false
+        }
+    }
 }
 
 /// The direction `dir` names; `M_MISSING_PARAM` when absent and `M_INVALID_PARAM` when unknown.

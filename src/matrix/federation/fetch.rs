@@ -3,8 +3,8 @@
 //! When an event refers to `prev_events` or `auth_events` we do not have, or
 //! we need the state at an event, a server in the room is asked. A
 //! [`Fetcher`] has one method per endpoint of the Server-Server API
-//! (`/event`, `/state_ids`, `/state`, `/get_missing_events` and
-//! `/event_auth`). Each takes the candidate destinations and tries them in
+//! (`/event`, `/state_ids`, `/state`, `/get_missing_events`, `/event_auth`
+//! and `/backfill`). Each takes the candidate destinations and tries them in
 //! order: a destination that is backing off
 //! ([`FederationClient::is_backing_off`]) is skipped, and the first one that
 //! answers with usable data wins. [`FetchError::Exhausted`] says why each
@@ -16,7 +16,7 @@
 //! it, and a wrong content hash keeps it in its redacted form. Events of
 //! `/event`, `/state` and `/get_missing_events` that fail the checks refuse
 //! the whole answer, so the next destination is tried; unverifiable events of
-//! an auth chain are dropped, because the servers that signed old ones may be
+//! a `/backfill` answer or of an auth chain are dropped, because the servers that signed old ones may be
 //! gone.
 //!
 //! Nothing is written to the database here; callers decide how to persist.
@@ -82,6 +82,26 @@ pub struct MissingEvents<'a> {
     pub limit: u32,
     /// The shallowest `depth` to return.
     pub min_depth: i64,
+}
+
+/// What `/backfill` is asked for.
+#[derive(Clone, Copy, Debug)]
+pub struct BackfillRequest<'a> {
+    /// The room.
+    pub room_id: &'a str,
+    /// The events to walk back from; they come back too.
+    pub from_events: &'a [String],
+    /// The most events to return.
+    pub limit: u32,
+}
+
+/// The answer of `/backfill`: who gave it, and the events that verified.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Backfilled {
+    /// The destination that answered.
+    pub server: String,
+    /// The events that verified, in the order the server sent them (newest first).
+    pub pdus: Vec<Pdu>,
 }
 
 /// Fetches events and state from other servers, and verifies them.
@@ -257,6 +277,49 @@ impl<'a> Fetcher<'a> {
             let body = self.client.get_json(&destination, path).await?;
             let chain = verifier.verify_all(array(&body, "auth_chain")?).await;
             Ok::<_, AttemptError>(accept_valid(chain, room_id))
+        })
+        .await
+    }
+
+    /// The events before `request.from_events` in a room of `version`, verified.
+    ///
+    /// Events that do not verify, or are of another room, are logged and
+    /// dropped: the answer is the rest. A destination that gives an answer,
+    /// even an empty one, ends the search.
+    ///
+    /// # Errors
+    ///
+    /// [`FetchError`] when no destination answered.
+    pub async fn backfill(
+        &self,
+        destinations: &[String],
+        request: &BackfillRequest<'_>,
+        version: SupportedRoomVersion,
+    ) -> Result<Backfilled, FetchError> {
+        let verifier = self.verifier(version)?;
+        let verifier = &verifier;
+        let mut params: Vec<String> = request
+            .from_events
+            .iter()
+            .map(|id| format!("v={}", encode(id)))
+            .collect();
+        params.push(format!("limit={}", request.limit));
+        let path = format!(
+            "{V1}/backfill/{}?{}",
+            encode(request.room_id),
+            params.join("&")
+        );
+        let path = path.as_str();
+        let limit = usize::try_from(request.limit).unwrap_or(usize::MAX);
+        self.first_success(destinations, move |destination| async move {
+            let body = self.client.get_json(&destination, path).await?;
+            let events = verifier.verify_all(array(&body, "pdus")?).await;
+            let mut pdus = accept_valid(events, request.room_id);
+            pdus.truncate(limit);
+            Ok::<_, AttemptError>(Backfilled {
+                server: destination,
+                pdus,
+            })
         })
         .await
     }

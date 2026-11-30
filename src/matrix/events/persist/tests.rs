@@ -15,6 +15,7 @@ use crate::{
             clock::FixedEventClock,
         },
         federation::{
+            backfill::Backfills,
             client::FederationClient,
             keyring::{KeyRing, KeyTransport, TransportError},
             transactions::FederationHandlers,
@@ -93,6 +94,7 @@ fn app_with(pool: &PgPool, config: Config) -> AppState {
             state_res_permits: Semaphore::new(2),
             federation_permits: Semaphore::new(1),
             inbound: FederationHandlers::default(),
+            backfills: Backfills::new(1),
         })),
         ..AppState::for_tests(pool.clone(), config)
     }

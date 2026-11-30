@@ -34,6 +34,7 @@ use crate::{
     config::MatrixSigningKey,
     matrix::{
         federation::{
+            backfill::Backfills,
             client::FederationClient,
             keyring::{KeyRing, KeyTransport, TransportError},
             transactions::FederationHandlers,
@@ -205,6 +206,7 @@ pub fn with_matrix(state: AppState, pool: &PgPool) -> AppState {
         state_res_permits: Semaphore::new(1),
         federation_permits: Semaphore::new(1),
         inbound: FederationHandlers::default(),
+        backfills: Backfills::new(1),
     };
     AppState {
         matrix: Some(Arc::new(matrix)),

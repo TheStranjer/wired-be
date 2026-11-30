@@ -17,6 +17,8 @@ use crate::common::{
     matrix_federation::{FakeRoom, FakeServer, FederatingApp, matrix_app_federating, store_room},
 };
 
+/// Retrieval of older events with `backfill`.
+mod backfill;
 /// Retrieval with `get_missing_events`.
 mod missing;
 
