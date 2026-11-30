@@ -15,6 +15,9 @@ pub mod receipt;
 pub mod signing_key_update;
 pub mod typing;
 
+#[cfg(test)]
+mod test_rig;
+
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use futures::future::BoxFuture;
@@ -30,6 +33,9 @@ mod test_world;
 /// Takes the `content` of the EDUs of one type.
 pub trait EduHandler: fmt::Debug + Send + Sync {
     /// Handles one EDU of this handler's type that `origin` sent.
+    ///
+    /// `state` is the application state of the server receiving it: the
+    /// database, the configuration and the Matrix components.
     ///
     /// # Errors
     ///
@@ -260,8 +266,8 @@ mod tests {
     /// A known type is handled, an unknown one is reported as ignored.
     #[tokio::test]
     async fn dispatch_reports_whether_a_handler_took_the_edu() {
-        let registry = EduHandlers::default();
         let state = lazy_state();
+        let registry = EduHandlers::default();
         let content = json!({});
         assert_eq!(
             registry

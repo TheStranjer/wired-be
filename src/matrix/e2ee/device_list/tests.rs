@@ -31,6 +31,8 @@ use crate::{
     test_support::app_state,
 };
 
+mod federation_out;
+
 /// A room the tests share.
 const ROOM: &str = "!room:test";
 /// A second room.

@@ -31,7 +31,7 @@ use crate::{
     matrix::{
         auth::MatrixUser,
         e2ee::{
-            device_list::{notify_device_list_change, record_device_list_change},
+            device_list::{notify_device_list_change, record_device_update},
             devices::delete_device_fully,
         },
         error::MatrixError,
@@ -170,7 +170,7 @@ async fn rename(
     if !matrix_device::rename(&mut *tx, caller.user.id, device_id, name).await? {
         return Err(unknown_device());
     }
-    record_device_list_change(&mut *tx, caller.user_id.as_str()).await?;
+    record_device_update(&mut *tx, caller.user_id.as_str(), device_id, false).await?;
     tx.commit().await.map_err(database)?;
     notify_device_list_change(state, caller.user_id.as_str()).await;
     Ok(())

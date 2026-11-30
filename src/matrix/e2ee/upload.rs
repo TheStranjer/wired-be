@@ -16,7 +16,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{
-    device_list::{notify_device_list_change, record_device_list_change},
+    device_list::{notify_device_list_change, record_device_update},
     keys::{
         DeviceKeysChange, db_error, one_time_key_counts, replace_fallback_key, store_device_keys,
         store_one_time_key,
@@ -132,7 +132,7 @@ pub async fn upload_keys(
     let change = store_uploaded_device_keys(&mut tx, uploader, body).await?;
     let changed = change.is_some_and(DeviceKeysChange::changed);
     if changed {
-        record_device_list_change(&mut *tx, uploader.user_id.as_str()).await?;
+        record_device_update(&mut *tx, uploader.user_id.as_str(), device, false).await?;
     }
     for (full_id, key) in one_time {
         store_one_time_key(&mut tx, user, device, full_id, key).await?;

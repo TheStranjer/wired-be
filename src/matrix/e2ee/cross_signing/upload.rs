@@ -13,13 +13,17 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::PgConnection;
+use tracing::warn;
 
 use super::{KeyType, bare_id, is_public_key, sole_key, store, verify_signature};
 use crate::{
     matrix::{
         auth::MatrixUser,
         e2ee::{
-            device_list::{notify_device_list_change, record_device_list_change},
+            device_list::{
+                federation::{ChangedSigningKeys, send_signing_key_update},
+                notify_device_list_change, record_device_list_change,
+            },
             keys::db_error,
         },
         error::MatrixError,
@@ -250,8 +254,37 @@ async fn write_keys(
     tx.commit().await.map_err(db_error)?;
     if changed {
         notify_device_list_change(state, user_id).await;
+        announce(state, user_id, uploaded, &stored).await;
     }
     Ok(())
+}
+
+/// Queues an `m.signing_key_update` for the master and self-signing keys of `uploaded` that changed.
+///
+/// A failure costs a log line: the keys are stored, and other servers fetch
+/// them when they next query.
+async fn announce(state: &AppState, user_id: &str, uploaded: &Keys, stored: &Keys) {
+    let changed = |kind: KeyType| {
+        uploaded
+            .get(&kind)
+            .filter(|key| !same_key(stored, kind, key))
+            .map(|key| {
+                let mut clean = key.clone();
+                if let Some(object) = clean.as_object_mut() {
+                    let _unsigned = object.remove("unsigned");
+                }
+                clean
+            })
+    };
+    let master = changed(KeyType::Master);
+    let self_signing = changed(KeyType::SelfSigning);
+    let keys = ChangedSigningKeys {
+        master: master.as_ref(),
+        self_signing: self_signing.as_ref(),
+    };
+    if let Err(err) = send_signing_key_update(state, user_id, keys).await {
+        warn!(%err, user_id, "could not queue a signing key update for federation");
+    }
 }
 
 /// Stores the cross-signing keys `body` carries for `caller`.

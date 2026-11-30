@@ -6,7 +6,7 @@
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::device_list::record_device_list_change;
+use super::device_list::record_device_update;
 use crate::{
     error::AppResult,
     models::{
@@ -45,6 +45,6 @@ pub async fn delete_device_fully(
             .await
             .map(drop)?;
     }
-    record_device_list_change(&mut *tx, matrix_user_id).await?;
+    record_device_update(&mut *tx, matrix_user_id, device_id, true).await?;
     Ok(true)
 }

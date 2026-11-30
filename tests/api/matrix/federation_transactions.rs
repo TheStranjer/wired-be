@@ -28,7 +28,7 @@ use wired_be::{
 
 use crate::common::{
     self,
-    matrix::assert_errcode,
+    matrix::{assert_errcode, matrix_user},
     matrix_federation::{FakeServer, FederatingApp, matrix_app_federating_with},
 };
 
@@ -403,6 +403,81 @@ async fn the_default_handlers_accept_every_known_edu() {
         answered,
         (StatusCode::OK, json!({"pdus": {}})),
         "accepted, empty"
+    );
+}
+
+/// How many to-device messages wait in the inboxes of the device `device_id`.
+async fn inbox_count(pool: &PgPool, device_id: &str) -> i64 {
+    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM matrix_device_inbox WHERE device_id = $1")
+        .bind(device_id)
+        .fetch_one(pool)
+        .await
+        .expect("the inbox is readable")
+}
+
+/// An `m.direct_to_device` EDU reaches the local device once, and a repeat in a later transaction does not.
+#[tokio::test]
+async fn a_direct_to_device_edu_is_delivered_once() {
+    let db = common::test_db().await;
+    let fed = matrix_app_federating_with(&db, FederationHandlers::default()).await;
+    let fake = FakeServer::new(REMOTE);
+    fake.trust(&fed.app).await;
+    let bob = matrix_user(&fed.app, "edu_bob").await;
+    let edu = json!({
+        "edu_type": "m.direct_to_device",
+        "content": {
+            "sender": ALICE,
+            "type": "m.room_key_request",
+            "message_id": "message-1",
+            "messages": { bob.user_id.clone(): { bob.device_id.clone(): {"action": "request"} } },
+        },
+    });
+
+    for txn in ["t1", "t2"] {
+        let sent = body(REMOTE, &[], std::slice::from_ref(&edu));
+        let answered = fake.request(&fed.app, "PUT", &path(txn), Some(&sent)).await;
+        assert_eq!(answered.0, StatusCode::OK, "{txn} answered {}", answered.1);
+    }
+
+    assert_eq!(
+        inbox_count(&fed.app.pool, &bob.device_id).await,
+        1,
+        "delivered once"
+    );
+}
+
+/// An `m.direct_to_device` EDU whose sender is not on the origin delivers nothing.
+#[tokio::test]
+async fn a_direct_to_device_edu_from_a_forged_sender_is_dropped() {
+    let db = common::test_db().await;
+    let fed = matrix_app_federating_with(&db, FederationHandlers::default()).await;
+    let fake = FakeServer::new(REMOTE);
+    fake.trust(&fed.app).await;
+    let bob = matrix_user(&fed.app, "edu_bob2").await;
+    let edu = json!({
+        "edu_type": "m.direct_to_device",
+        "content": {
+            "sender": "@mallory:other.test",
+            "type": "m.room_key_request",
+            "message_id": "message-1",
+            "messages": { bob.user_id.clone(): { "*": {"action": "request"} } },
+        },
+    });
+
+    let sent = body(REMOTE, &[], &[edu]);
+    let answered = fake
+        .request(&fed.app, "PUT", &path("t1"), Some(&sent))
+        .await;
+
+    assert_eq!(
+        answered.0,
+        StatusCode::OK,
+        "EDU failures do not fail the transaction"
+    );
+    assert_eq!(
+        inbox_count(&fed.app.pool, &bob.device_id).await,
+        0,
+        "nothing delivered"
     );
 }
 

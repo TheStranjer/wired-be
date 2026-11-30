@@ -32,6 +32,7 @@ use crate::{
 
 mod claim;
 mod cross_signing;
+mod federation_out;
 mod query;
 mod reset_approval;
 mod signatures;
