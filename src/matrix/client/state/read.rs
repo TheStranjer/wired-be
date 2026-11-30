@@ -13,7 +13,10 @@ use super::{NOT_IN_ROOM_MESSAGE, Slot};
 use crate::{
     error::{AppError, AppResult},
     matrix::{
-        auth::MatrixUser, error::MatrixError, events::render::render_events, state::StateMap,
+        auth::MatrixUser,
+        error::MatrixError,
+        events::render::{Requester, render_events_for},
+        state::StateMap,
     },
     models::{
         matrix_event::{self, MatrixEvent},
@@ -170,13 +173,12 @@ async fn render(
     events: &[MatrixEvent],
 ) -> Result<Vec<Value>, MatrixError> {
     let mut conn = state.db.acquire().await.map_err(AppError::from)?;
-    let rendered = render_events(
-        &mut conn,
-        Some(caller.device_id.as_str()),
-        events,
-        Utc::now().timestamp_millis(),
-    )
-    .await?;
+    let requester = Requester {
+        user_id: caller.user_id.as_str(),
+        device_id: caller.device_id.as_str(),
+    };
+    let rendered =
+        render_events_for(&mut conn, requester, events, Utc::now().timestamp_millis()).await?;
     Ok(rendered)
 }
 

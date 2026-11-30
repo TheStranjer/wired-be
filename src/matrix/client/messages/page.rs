@@ -11,6 +11,8 @@
 //! token (a stream position) is first turned into the position of the last
 //! event at or before it.
 
+use std::collections::HashMap;
+
 use chrono::Utc;
 use serde_json::Value;
 
@@ -21,7 +23,10 @@ use crate::{
         auth::MatrixUser,
         client::rooms::members::{client_event, room_version_of},
         error::MatrixError,
-        events::visibility,
+        events::{
+            aggregations::{Viewer, attach_bundle, bundled_for},
+            visibility,
+        },
         filter::Filter,
         room_version::SupportedRoomVersion,
         sync::token::{StreamToken, TopologicalToken},
@@ -178,11 +183,26 @@ impl Scan<'_> {
             .collect();
         let visible = self.visible(candidates).await?;
         let allowed: Vec<&str> = visible.iter().map(|row| row.event_id.as_str()).collect();
+        let ids: Vec<String> = allowed.iter().map(|id| (*id).to_owned()).collect();
+        let bundles = self.bundles(&ids).await?;
         Ok(rows
             .iter()
             .zip(events)
             .map(|(row, event)| event.filter(|_| allowed.contains(&row.event_id.as_str())))
+            .map(|found| {
+                found.map(|mut event| {
+                    attach_bundle(&mut event, &bundles);
+                    event
+                })
+            })
             .collect())
+    }
+
+    /// The bundled aggregations of the events `ids`, in one read for the batch.
+    async fn bundles(&self, ids: &[String]) -> Result<HashMap<String, Value>, MatrixError> {
+        let mut conn = self.state.db.acquire().await.map_err(AppError::from)?;
+        let viewer = Viewer::from(self.caller);
+        Ok(bundled_for(&mut conn, viewer, ids, self.now_ms).await?)
     }
 
     /// The events of `candidates` the caller may see by history visibility.

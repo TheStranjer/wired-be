@@ -403,6 +403,7 @@ async fn a_redacted_state_event_stays_in_the_state_with_redacted_content() {
                 event_id: &redact.event_id,
                 pdu: &redaction_pdu,
             }),
+            bundled_aggregations: None,
         },
     );
     assert_eq!(served["content"], json!({}), "the topic is gone");

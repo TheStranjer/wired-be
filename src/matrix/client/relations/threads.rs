@@ -25,8 +25,10 @@ use super::{BATCH, MAX_BATCHES, now_ms, visible_ids};
 use crate::{
     error::{AppError, AppResult},
     matrix::{
-        auth::MatrixUser, client::messages::check_access, error::MatrixError,
-        events::render::render_events,
+        auth::MatrixUser,
+        client::messages::check_access,
+        error::MatrixError,
+        events::render::{Requester, render_events_for},
     },
     models::{
         matrix_event::MatrixEvent,
@@ -224,13 +226,11 @@ pub(super) async fn list(
         collect(&mut conn, user_id, base, limit).await?
     };
     let events: Vec<MatrixEvent> = page.roots.into_iter().map(|row| row.root).collect();
-    let chunk = render_events(
-        &mut conn,
-        Some(caller.device_id.as_str()),
-        &events,
-        now_ms(),
-    )
-    .await?;
+    let requester = Requester {
+        user_id,
+        device_id: caller.device_id.as_str(),
+    };
+    let chunk = render_events_for(&mut conn, requester, &events, now_ms()).await?;
     Ok(Json(body_of(chunk, page.next.as_ref())))
 }
 

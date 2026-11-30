@@ -71,6 +71,7 @@ const fn ctx(event_id: &str, version: SupportedRoomVersion) -> SerializeContext<
         transaction: None,
         previous_state: None,
         redaction: None,
+        bundled_aggregations: None,
     }
 }
 
@@ -371,4 +372,45 @@ fn stripped_state_keeps_a_member_state_key() {
         "the target user"
     );
     assert!(stripped.get("depth").is_none(), "no federation fields");
+}
+
+#[test]
+fn bundled_aggregations_land_in_unsigned() {
+    let bundle = json!({"m.reference": {"chunk": [{"event_id": "$ref"}]}});
+    let mut bundled = ctx("$msg", SupportedRoomVersion::V11);
+    bundled.bundled_aggregations = Some(&bundle);
+
+    let client = to_client_event(&message(), bundled);
+    let sync = to_sync_event(&message(), bundled);
+
+    assert_eq!(client["unsigned"]["m.relations"], bundle, "client form");
+    assert_eq!(sync["unsigned"]["m.relations"], bundle, "sync form");
+}
+
+#[test]
+fn no_bundle_means_no_m_relations() {
+    let event = to_client_event(&message(), ctx("$msg", SupportedRoomVersion::V11));
+    assert!(
+        event["unsigned"].get("m.relations").is_none(),
+        "nothing to bundle"
+    );
+}
+
+#[test]
+fn a_redacted_event_shows_no_bundle() {
+    let bundle = json!({"m.reference": {"chunk": [{"event_id": "$ref"}]}});
+    let redacting = redaction();
+    let mut redacted = ctx("$msg", SupportedRoomVersion::V11);
+    redacted.bundled_aggregations = Some(&bundle);
+    redacted.redaction = Some(EventRef {
+        event_id: "$redact",
+        pdu: &redacting,
+    });
+
+    let event = to_client_event(&message(), redacted);
+
+    assert!(
+        event["unsigned"].get("m.relations").is_none(),
+        "a redacted event bundles nothing"
+    );
 }
