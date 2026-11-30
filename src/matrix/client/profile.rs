@@ -10,9 +10,11 @@
 //! `mxc://<server>/<id>`, and one of this server's own files also becomes the
 //! `WiredBE` avatar ([`avatar_sync`]).
 //!
-//! Users of other servers answer 404 for now (federated profile queries are
-//! not served), and so does any profile field other than `displayname` and
-//! `avatar_url`; writing such a field is 403 `M_FORBIDDEN`.
+//! Users of other servers are asked over federation (see the private `remote` module): their
+//! profile is fetched from `/v1/query/profile`, cached for ten minutes, and
+//! read from the latest member event held for them when their server cannot
+//! be reached. Any profile field other than `displayname` and `avatar_url`
+//! answers 404; writing such a field is 403 `M_FORBIDDEN`.
 //!
 //! Spec: client-server API, "Profiles".
 
@@ -36,6 +38,7 @@ use crate::{
     state::AppState,
 };
 
+mod remote;
 #[cfg(test)]
 mod tests;
 
@@ -84,28 +87,46 @@ struct AvatarBody {
 
 /// A local user's profile as Matrix serves it.
 #[derive(Debug)]
-struct LocalProfile {
+pub struct LocalProfile {
     /// The display name: the account's own, else its Matrix localpart.
-    displayname: String,
+    pub displayname: String,
     /// The `mxc://` avatar, when one was set.
+    pub avatar_url: Option<String>,
+}
+
+/// A user's profile, wherever the user lives; a field is `None` when unset.
+#[derive(Debug)]
+struct Profile {
+    /// The display name, if the user has one.
+    displayname: Option<String>,
+    /// The `mxc://` avatar, if the user has one.
     avatar_url: Option<String>,
 }
 
-/// The localpart of `user_id` when it names a user of this server.
-///
-/// `None` for a well-formed ID of another server.
+/// Where a well-formed user ID lives.
+enum Home<'a> {
+    /// This server, with the localpart.
+    Local(&'a str),
+    /// Another server, by name.
+    Remote(&'a str),
+}
+
+/// Where `user_id` lives.
 ///
 /// # Errors
 ///
 /// 400 `M_INVALID_PARAM` when `user_id` is not `@localpart:server_name`.
-fn local_localpart<'a>(state: &AppState, user_id: &'a str) -> Result<Option<&'a str>, MatrixError> {
+fn home_of<'a>(state: &AppState, user_id: &'a str) -> Result<Home<'a>, MatrixError> {
     let (localpart, server) = user_id
         .strip_prefix('@')
         .and_then(|rest| rest.split_once(':'))
         .filter(|(localpart, server)| !localpart.is_empty() && !server.is_empty())
         .ok_or_else(|| MatrixError::invalid_param("Invalid user ID"))?;
-    let local = server.eq_ignore_ascii_case(&state.config.matrix.server_name);
-    Ok(local.then_some(localpart))
+    if server.eq_ignore_ascii_case(&state.config.matrix.server_name) {
+        Ok(Home::Local(localpart))
+    } else {
+        Ok(Home::Remote(server))
+    }
 }
 
 /// The account behind `user_id`, a local and live Matrix user.
@@ -113,21 +134,52 @@ fn local_localpart<'a>(state: &AppState, user_id: &'a str) -> Result<Option<&'a 
 /// # Errors
 ///
 /// 400 `M_INVALID_PARAM` for a malformed ID; 404 `M_NOT_FOUND` for a user of
-/// another server, an unknown localpart or a deactivated account.
+/// another server, an unknown localpart, or a deactivated or erased account.
 async fn find_local_user(state: &AppState, user_id: &str) -> Result<User, MatrixError> {
     let not_found = || MatrixError::not_found(NO_PROFILE_MESSAGE);
-    let localpart = local_localpart(state, user_id)?.ok_or_else(not_found)?;
+    let Home::Local(localpart) = home_of(state, user_id)? else {
+        return Err(not_found());
+    };
     let account = matrix_account::get_by_localpart(&state.db, localpart)
         .await?
-        .filter(|account| account.deactivated_at.is_none())
+        .filter(|account| account.deactivated_at.is_none() && !account.erased)
         .ok_or_else(not_found)?;
     user::get_by_id(&state.db, account.user_id)
         .await?
         .ok_or_else(not_found)
 }
 
+/// The profile of `user_id`, local or remote.
+///
+/// # Errors
+///
+/// As [`local_profile`] for a local user, as [`remote::profile`] for a remote one.
+async fn profile_of(state: &AppState, user_id: &str) -> Result<Profile, MatrixError> {
+    match home_of(state, user_id)? {
+        Home::Local(_) => {
+            let local = local_profile(state, user_id).await?;
+            Ok(Profile {
+                displayname: Some(local.displayname),
+                avatar_url: local.avatar_url,
+            })
+        }
+        Home::Remote(server) => {
+            let remote = remote::profile(state, user_id, server).await?;
+            Ok(Profile {
+                displayname: remote.displayname,
+                avatar_url: remote.avatar_url,
+            })
+        }
+    }
+}
+
 /// The profile of the local user `user_id`.
-async fn local_profile(state: &AppState, user_id: &str) -> Result<LocalProfile, MatrixError> {
+///
+/// # Errors
+///
+/// 400 `M_INVALID_PARAM` for a malformed ID; 404 `M_NOT_FOUND` for a user of
+/// another server, an unknown localpart, or a deactivated or erased account.
+pub async fn local_profile(state: &AppState, user_id: &str) -> Result<LocalProfile, MatrixError> {
     let account = find_local_user(state, user_id).await?;
     let avatar_url = matrix_profile::avatar_mxc(&state.db, account.id).await?;
     let displayname = if account.name.is_empty() {
@@ -153,22 +205,27 @@ async fn get_profile(
     State(state): State<AppState>,
     Path(user_id): Path<String>,
 ) -> Result<Json<Value>, MatrixError> {
-    let profile = local_profile(&state, &user_id).await?;
+    let profile = profile_of(&state, &user_id).await?;
     let mut body = Map::new();
-    body.extend([("displayname".to_owned(), Value::from(profile.displayname))]);
+    if let Some(name) = profile.displayname {
+        body.extend([("displayname".to_owned(), Value::from(name))]);
+    }
     if let Some(avatar) = profile.avatar_url {
         body.extend([("avatar_url".to_owned(), Value::from(avatar))]);
     }
     Ok(Json(Value::Object(body)))
 }
 
-/// `GET /v3/profile/{userId}/displayname`.
+/// `GET /v3/profile/{userId}/displayname`: `{}` for a remote user without one.
 async fn get_displayname(
     State(state): State<AppState>,
     Path(user_id): Path<String>,
 ) -> Result<Json<Value>, MatrixError> {
-    let profile = local_profile(&state, &user_id).await?;
-    Ok(object([("displayname", Value::from(profile.displayname))]))
+    let profile = profile_of(&state, &user_id).await?;
+    Ok(profile.displayname.map_or_else(
+        || object([]),
+        |name| object([("displayname", Value::from(name))]),
+    ))
 }
 
 /// `GET /v3/profile/{userId}/avatar_url`: `{}` for a user without an avatar.
@@ -176,7 +233,7 @@ async fn get_avatar_url(
     State(state): State<AppState>,
     Path(user_id): Path<String>,
 ) -> Result<Json<Value>, MatrixError> {
-    let profile = local_profile(&state, &user_id).await?;
+    let profile = profile_of(&state, &user_id).await?;
     Ok(profile.avatar_url.map_or_else(
         || object([]),
         |avatar| object([("avatar_url", Value::from(avatar))]),

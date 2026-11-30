@@ -197,6 +197,14 @@ impl FederationClient {
         Self::new(pool.clone(), http, resolver, key, config)
     }
 
+    /// This client sending over plain HTTP, to reach a mock server on loopback.
+    #[cfg(test)]
+    #[must_use]
+    pub const fn over_plain_http(mut self) -> Self {
+        self.scheme = "http";
+        self
+    }
+
     /// This client with `clock` ageing the back-off, so tests can move time.
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
