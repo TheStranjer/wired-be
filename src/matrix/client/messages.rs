@@ -354,7 +354,7 @@ fn not_in_room() -> MatrixError {
 ///
 /// A joined caller may page, and so may one who left or was banned after
 /// joining: history visibility then cuts the history at the leave.
-async fn check_access(
+pub(in crate::matrix::client) async fn check_access(
     state: &AppState,
     caller: &MatrixUser,
     room_id: &str,
