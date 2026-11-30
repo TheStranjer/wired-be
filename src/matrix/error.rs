@@ -204,6 +204,33 @@ impl MatrixError {
         Self::new(StatusCode::FORBIDDEN, "M_USER_DEACTIVATED", error)
     }
 
+    /// 403 `M_GUEST_ACCESS_FORBIDDEN`: the endpoint is closed to guests.
+    #[must_use]
+    pub fn guest_access_forbidden(error: &str) -> Self {
+        Self::new(StatusCode::FORBIDDEN, "M_GUEST_ACCESS_FORBIDDEN", error)
+    }
+
+    /// 400 `M_WEAK_PASSWORD`: the password does not meet the server's policy.
+    #[must_use]
+    pub fn weak_password(error: &str) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "M_WEAK_PASSWORD", error)
+    }
+
+    /// 401 with no `errcode`: a user-interactive auth challenge.
+    ///
+    /// `fields` is the whole body (`flows`, `params`, `session`, `completed`).
+    /// The answer carries neither `errcode` nor `error`, as the spec's challenge
+    /// does; a failed stage is a plain 401 [`Self::new`] with these fields added.
+    #[must_use]
+    pub const fn uia_challenge(fields: Map<String, Value>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            errcode: "",
+            error: String::new(),
+            extra: fields,
+        }
+    }
+
     /// The HTTP status the error answers with.
     #[must_use]
     pub const fn status(&self) -> StatusCode {
@@ -237,10 +264,12 @@ impl IntoResponse for MatrixError {
     fn into_response(self) -> Response {
         let retry_after = self.retry_after_seconds();
         let mut body = self.extra;
-        body.extend([
-            ("errcode".to_owned(), Value::from(self.errcode)),
-            ("error".to_owned(), Value::from(self.error)),
-        ]);
+        if !self.errcode.is_empty() {
+            body.extend([
+                ("errcode".to_owned(), Value::from(self.errcode)),
+                ("error".to_owned(), Value::from(self.error)),
+            ]);
+        }
         let mut headers = HeaderMap::new();
         if let Some(seconds) = retry_after {
             headers.extend([(RETRY_AFTER, HeaderValue::from(seconds))]);

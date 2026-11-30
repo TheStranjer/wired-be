@@ -42,7 +42,7 @@
 //! write, `claims` the per-protocol identity claims made in that write's
 //! transaction, and `modes` what the two registration-mode settings decide. Those
 //! children are this module's internals; what the rest of the crate uses is
-//! here — [`create_local_user`], [`claim_identity`], [`RegisterParams`], [`FieldErrors`],
+//! here — [`create_local_user`], [`create_local_user_without_email`], [`claim_identity`], [`RegisterParams`], [`FieldErrors`],
 //! [`RegisterError`], [`authenticate`] and [`authenticate_any_status`],
 //! beside the crate-internal `is_plausible_email` — so outside paths stay
 //! `crate::models::user::register::…`.
@@ -209,11 +209,50 @@ pub async fn create_local_user(
     params: RegisterParams,
     invite: Option<&InviteToken>,
 ) -> Result<User, RegisterError> {
+    create_with_email_policy(state, params, invite, EmailPolicy::FromConfig).await
+}
+
+/// [`create_local_user`] for a registration that has no email address to give.
+///
+/// The registration path is the same, but a missing email is not an error
+/// even when the instance asks for one (`ACCOUNTS_EMAIL_OPTIONAL` unset): the
+/// Matrix client API has no field for it. An address that is given is
+/// validated as usual.
+///
+/// # Errors
+///
+/// As [`create_local_user`], except that no address is never a failure.
+pub async fn create_local_user_without_email(
+    state: &AppState,
+    params: RegisterParams,
+    invite: Option<&InviteToken>,
+) -> Result<User, RegisterError> {
+    create_with_email_policy(state, params, invite, EmailPolicy::Optional).await
+}
+
+/// Whether a registration has to give an email address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EmailPolicy {
+    /// The instance's `ACCOUNTS_EMAIL_OPTIONAL` decides.
+    FromConfig,
+    /// The address is optional whatever the instance says.
+    Optional,
+}
+
+/// The body of [`create_local_user`], under `policy`.
+async fn create_with_email_policy(
+    state: &AppState,
+    params: RegisterParams,
+    invite: Option<&InviteToken>,
+    policy: EmailPolicy,
+) -> Result<User, RegisterError> {
     let nickname = params.nickname.trim().to_owned();
     let email = normalize_email(params.email.as_deref());
     let mut errors = FieldErrors::new();
     validate_nickname(&nickname, &mut errors);
-    validate_email(email.as_deref(), &state.config, &mut errors);
+    if policy == EmailPolicy::FromConfig || email.is_some() {
+        validate_email(email.as_deref(), &state.config, &mut errors);
+    }
     validate_password(&params.password, &state.config, &mut errors);
     check_taken(state, &nickname, email.as_deref(), &mut errors).await?;
     if !errors.is_empty() {
@@ -482,5 +521,42 @@ mod tests {
             .await
             .expect("the lookup runs");
         assert!(stored.is_some(), "the account stays");
+    }
+
+    /// Without an address, the plain path refuses and the email-less one registers.
+    #[tokio::test]
+    async fn a_registration_without_email_needs_the_email_less_path() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let state = app_state(db.pool());
+        let mut params = params_for("no-address");
+        params.email = None;
+
+        let refused = create_local_user(&state, params.clone(), None).await;
+        let user = create_local_user_without_email(&state, params, None)
+            .await
+            .expect("the registration lands without an address");
+
+        let Err(RegisterError::Invalid(errors)) = refused else {
+            panic!("the plain path wanted an address: {refused:?}");
+        };
+        assert!(errors.contains_key("email"), "the address was missing");
+        assert_eq!(user.email, None, "no address is stored");
+        assert!(user.email_confirmed.get(), "and nothing waits on one");
+    }
+
+    /// An address that is given is still checked on the email-less path.
+    #[tokio::test]
+    async fn the_email_less_path_still_checks_a_given_address() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let state = app_state(db.pool());
+        let mut params = params_for("bad-address");
+        params.email = Some("not-an-address".to_owned());
+
+        let refused = create_local_user_without_email(&state, params, None).await;
+
+        let Err(RegisterError::Invalid(errors)) = refused else {
+            panic!("the address was not valid: {refused:?}");
+        };
+        assert!(errors.contains_key("email"), "the address was rejected");
     }
 }

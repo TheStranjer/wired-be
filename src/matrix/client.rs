@@ -18,6 +18,7 @@ pub mod messages;
 pub mod profile;
 pub mod push_rules;
 pub mod pushers;
+pub mod register;
 pub mod relations;
 pub mod reports;
 pub mod room_keys;
@@ -38,6 +39,7 @@ use crate::state::AppState;
 pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
         .merge(auth::router(state))
+        .merge(register::router(state))
         .merge(account::router())
         .merge(rooms::router())
         .merge(membership::router())
