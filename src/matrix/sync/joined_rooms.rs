@@ -19,13 +19,19 @@
 //!   afresh as a `limited` timeline with its state, so events of users who
 //!   were un-ignored appear and the client re-reads what it has.
 //!
+//! Each room also carries a `summary` (member counts and heroes) when it is
+//! sent whole or its memberships or name changed. A device that loads
+//! members lazily is not sent a member it already has again.
+//!
 //! Events carry `unsigned.transaction_id` when the requesting device sent
 //! them. An event is positioned by its `stream_ordering`; the per-room
 //! persist lock does not order rooms against each other, so an event that
 //! commits after a later position was handed out and read can be missed.
 
 mod extras;
+mod lazy;
 mod state;
+mod summary;
 mod timeline;
 
 use std::collections::BTreeSet;
@@ -35,7 +41,9 @@ use serde_json::{Map, Value, json};
 
 use self::{
     extras::{Extras, RoomExtra, gather_extras},
+    lazy::reset_device,
     state::{StateRequest, state_at, state_events},
+    summary::{SummaryRequest, build as build_summary},
     timeline::{Timeline, gather},
 };
 use super::{context::SyncContext, token::TopologicalToken};
@@ -216,16 +224,37 @@ async fn build_room(
     let state = finish(ctx, render(ctx, &state_rows).await?, |event| {
         ctx.filter.room.state.matches(event)
     });
-    if !plan.full && timeline.events.is_empty() && state.is_empty() && extra.is_empty() {
+    let summary = build_summary(
+        ctx,
+        &SummaryRequest {
+            room_id: &plan.room_id,
+            after: plan.after,
+            up_to,
+            fresh: plan.full,
+            timeline: &timeline.events,
+            state: &state_rows,
+        },
+    )
+    .await?;
+    if !plan.full
+        && timeline.events.is_empty()
+        && state.is_empty()
+        && extra.is_empty()
+        && summary.is_none()
+    {
         return Ok(None);
     }
     let events = finish(ctx, render(ctx, &timeline.events).await?, |_event| true);
-    Ok(Some(json!({
+    let mut entry = json!({
         "timeline": timeline_json(&timeline, events),
         "state": {"events": state},
         "ephemeral": {"events": extra.ephemeral},
         "account_data": {"events": extra.account_data},
-    })))
+    });
+    if let (Some(summary), Some(object)) = (summary, entry.as_object_mut()) {
+        drop(object.insert("summary".to_owned(), summary));
+    }
+    Ok(Some(entry))
 }
 
 /// The `rooms.join` section: room ID to joined room.
@@ -240,6 +269,9 @@ pub async fn build_joined_rooms(ctx: &SyncContext<'_>) -> Result<Map<String, Val
         .into_iter()
         .filter(|room_id| ctx.filter.room.matches_room(room_id))
         .collect();
+    if ctx.since.is_none() || ctx.full_state {
+        reset_device(ctx).await?;
+    }
     let mut extras = gather_extras(ctx, &candidates).await?;
     let mut rooms = Map::new();
     for plan in plan_rooms(ctx, candidates, &extras).await? {

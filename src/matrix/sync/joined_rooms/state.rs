@@ -4,15 +4,15 @@
 //! timeline carries: the whole state for a first sight of the room (initial
 //! sync, a room just joined, `full_state`), else only what changed since the
 //! client's position. With lazy loading of members, the `m.room.member`
-//! events are those of the timeline's senders and of the requesting user.
-//! The server does not track which members a device already has, so a
-//! sender's member event is sent again with every timeline it appears in.
+//! events are those of the timeline's senders and of the requesting user,
+//! less the ones the device already has.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
-use ruma::events::StateEventType;
-
-use super::timeline::Timeline;
+use super::{
+    lazy::{self, LazyRequest},
+    timeline::Timeline,
+};
 use crate::{
     error::AppError,
     matrix::{
@@ -74,42 +74,6 @@ async fn start_state(
     }
 }
 
-/// Whether member events are sent only for the timeline's senders.
-const fn lazy_loads_members(ctx: &SyncContext<'_>) -> bool {
-    ctx.filter.room.state.lazy_load_members || ctx.filter.room.timeline.lazy_load_members
-}
-
-/// `entries` cut down to the member events of the timeline's senders and the user.
-///
-/// The members of the senders come from `start`, the state at the start of
-/// the timeline, so a client that has not seen them gets them.
-fn lazy_entries(
-    ctx: &SyncContext<'_>,
-    entries: StateMap,
-    start: &StateMap,
-    timeline: &Timeline,
-) -> StateMap {
-    let senders: BTreeSet<&str> = timeline
-        .events
-        .iter()
-        .map(|event| event.sender.as_str())
-        .collect();
-    let is_member = |kind: &StateEventType| *kind == StateEventType::RoomMember;
-    let mut kept: StateMap = entries
-        .into_iter()
-        .filter(|((kind, key), _)| {
-            !is_member(kind) || key.as_str() == ctx.user_id || senders.contains(key.as_str())
-        })
-        .collect();
-    kept.extend(
-        start
-            .iter()
-            .filter(|((kind, key), _)| is_member(kind) && senders.contains(key.as_str()))
-            .map(|(slot, event_id)| (slot.clone(), event_id.clone())),
-    );
-    kept
-}
-
 /// The state events to send with the room's timeline, oldest first.
 pub(super) async fn state_events(
     ctx: &SyncContext<'_>,
@@ -119,8 +83,14 @@ pub(super) async fn state_events(
     let mut entries = request
         .since_state
         .map_or_else(|| start.clone(), |since| diff_maps(since, &start));
-    if lazy_loads_members(ctx) {
-        entries = lazy_entries(ctx, entries, &start, request.timeline);
+    if lazy::loads_members(ctx) {
+        let lazy_request = LazyRequest {
+            room_id: request.room_id,
+            start: &start,
+            timeline: request.timeline,
+            fresh: request.since_state.is_none(),
+        };
+        entries = lazy::narrow(ctx, entries, &lazy_request).await?;
     }
     let in_timeline: HashSet<&str> = request
         .timeline

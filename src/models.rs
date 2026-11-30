@@ -81,6 +81,8 @@ pub mod matrix_filter;
 #[cfg(feature = "matrix")]
 pub mod matrix_invite_room_state;
 #[cfg(feature = "matrix")]
+pub mod matrix_lazy_members_sent;
+#[cfg(feature = "matrix")]
 pub mod matrix_media;
 #[cfg(feature = "matrix")]
 pub mod matrix_media_thumbnail;
@@ -111,6 +113,8 @@ pub mod matrix_room_access;
 pub mod matrix_room_alias;
 #[cfg(feature = "matrix")]
 pub mod matrix_room_state;
+#[cfg(feature = "matrix")]
+pub mod matrix_room_summary;
 #[cfg(feature = "matrix")]
 pub mod matrix_server_key;
 #[cfg(feature = "matrix")]
