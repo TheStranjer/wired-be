@@ -29,6 +29,7 @@ use crate::{
     },
 };
 
+mod logs;
 mod relations;
 
 /// The server name the tests sign as.

@@ -12,7 +12,8 @@
 //!    An outlier skips this check, since its place in the graph is unknown.
 //!
 //! [`check_event`] never fetches from federation: an auth event that is not
-//! stored is a rejection. Each non-accepted verdict is logged once.
+//! stored is a rejection. It does not log: the persist step logs every
+//! verdict once, as an `event_persisted` line (see [`crate::matrix::telemetry`]).
 
 use std::collections::HashMap;
 
@@ -222,27 +223,6 @@ async fn decide(
     }
 }
 
-/// Logs a non-accepted verdict as one structured event.
-fn log_verdict(pdu: &IncomingPdu<'_>, verdict: &Verdict) {
-    let Some(reason) = verdict.reason() else {
-        return;
-    };
-    let room_id = room_of(pdu);
-    let sender = pdu
-        .json
-        .get("sender")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    tracing::warn!(
-        room_id = %room_id,
-        event_id = %pdu.event_id,
-        sender = %sender,
-        outcome = verdict.outcome(),
-        reason = %reason,
-        "matrix event failed authorisation"
-    );
-}
-
 /// Decides whether `pdu` is accepted, rejected or soft-failed.
 ///
 /// Check 1 reads exactly the events named in `auth_events`; one that is not
@@ -261,9 +241,7 @@ pub async fn check_event(
     pdu: &IncomingPdu<'_>,
     context: &EventContext,
 ) -> AppResult<Verdict> {
-    let verdict = decide(db, version, pdu, context).await?;
-    log_verdict(pdu, &verdict);
-    Ok(verdict)
+    decide(db, version, pdu, context).await
 }
 
 #[cfg(test)]

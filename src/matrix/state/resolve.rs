@@ -33,14 +33,16 @@ use ruma::{
 };
 use sqlx::PgPool;
 use tokio::sync::Semaphore;
-use tracing::{info, warn};
 
 use super::{
     StateMap,
     auth_chain::{self, AuthWalkError},
     authorize::AuthEvent,
 };
-use crate::{matrix::room_version::SupportedRoomVersion, models::matrix_event};
+use crate::{
+    matrix::{room_version::SupportedRoomVersion, telemetry},
+    models::matrix_event,
+};
 
 /// A key of a [`StateMap`]: an event type and a state key.
 type StateKey = (StateEventType, String);
@@ -457,14 +459,11 @@ pub async fn resolve_state(
             Err(_closed) => Err(ResolveError::Closed),
         }
     };
-    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let elapsed_ms = telemetry::elapsed_ms(started);
     if let Err(error) = &outcome {
-        warn!(room_id, inputs, conflicted_keys, elapsed_ms, %error, "state resolution failed");
+        telemetry::state_resolution_failed(room_id, inputs, conflicted_keys, elapsed_ms, error);
     } else {
-        info!(
-            room_id,
-            inputs, conflicted_keys, elapsed_ms, "resolved room state"
-        );
+        telemetry::state_resolved(room_id, inputs, conflicted_keys, elapsed_ms);
     }
     outcome
 }

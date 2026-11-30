@@ -27,6 +27,10 @@
 //! Shape follows Synapse's `EventsPersistenceStorageController` and
 //! `PersistEventsStore`.
 //!
+//! Every call that returns an outcome logs one `event_persisted` line through
+//! [`telemetry`]; the outcome is accepted, rejected, soft-failed or
+//! duplicate. A missing prev state logs `missing_prev_state` instead.
+//!
 //! The check against the room's current state (soft fail) runs before the
 //! room lock is taken, as in Synapse; a concurrent persist in the room can
 //! make it a moment stale. The extremities and the current state are read
@@ -36,12 +40,11 @@ mod fanout;
 mod relation;
 mod write;
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Instant};
 
-use ruma::{OwnedEventId, events::StateEventType};
+use ruma::{CanonicalJsonValue, OwnedEventId, events::StateEventType};
 use serde_json::Value;
 use sqlx::PgPool;
-use tracing::warn;
 
 use super::{
     builder::Pdu,
@@ -51,8 +54,11 @@ use super::{
 use crate::{
     error::{AppError, AppResult},
     matrix::{
-        room_version::SupportedRoomVersion, state::StateMap, state_handle::MatrixState,
+        room_version::SupportedRoomVersion,
+        state::StateMap,
+        state_handle::MatrixState,
         sync::notifier::Wakeup,
+        telemetry::{self, EventOutcome, PersistedEvent},
     },
     models::{matrix_event, matrix_room_state},
     state::AppState,
@@ -268,12 +274,33 @@ async fn notify(job: &Job<'_>) {
     }
     match wakeup_for(job).await {
         Ok(wakeup) => job.matrix.notifier.notify(wakeup),
-        Err(error) => warn!(
-            %error,
-            event_id = %job.pdu.event_id,
-            "could not work out whom to wake for a persisted matrix event"
-        ),
+        Err(error) => telemetry::wakeup_failed(&job.pdu.room_id, &job.pdu.event_id, &error),
     }
+}
+
+/// A string field of `pdu`'s JSON, or an empty string when it has none.
+fn canonical_text<'p>(pdu: &'p Pdu, name: &str) -> &'p str {
+    match pdu.json.get(name) {
+        Some(CanonicalJsonValue::String(text)) => text.as_str(),
+        _ => "",
+    }
+}
+
+/// Logs what became of `pdu` as one `event_persisted` line.
+///
+/// The origin is the sender's server until federation passes the real one.
+fn log_outcome(pdu: &Pdu, outcome: EventOutcome, reason: Option<&str>, started: Instant) {
+    let sender = canonical_text(pdu, "sender");
+    telemetry::event_persisted(&PersistedEvent {
+        room_id: &pdu.room_id,
+        event_id: &pdu.event_id,
+        event_type: canonical_text(pdu, "type"),
+        sender,
+        origin: telemetry::origin_of(sender),
+        outcome,
+        reason,
+        elapsed_ms: telemetry::elapsed_ms(started),
+    });
 }
 
 /// Checks `pdu`, stores it with all its consequences and wakes the waiters.
@@ -317,11 +344,13 @@ pub async fn persist_with_context(
     opts: PersistOptions,
     given: Option<EventContext>,
 ) -> AppResult<PersistOutcome> {
+    let started = Instant::now();
     let matrix = state
         .matrix
         .as_deref()
         .ok_or_else(|| AppError::Internal("Matrix is not enabled".to_owned()))?;
     if is_known(&state.db, &pdu.event_id, opts).await? {
+        log_outcome(pdu, EventOutcome::Duplicate, None, started);
         return Ok(PersistOutcome::AlreadyKnown);
     }
     let event_id = OwnedEventId::try_from(pdu.event_id.as_str())
@@ -344,7 +373,12 @@ pub async fn persist_with_context(
             &pdu.prev_events,
         )
         .await
-        .map_err(context_error)?,
+        .map_err(|error| {
+            if let ContextError::MissingPrevState { event_ids } = &error {
+                telemetry::missing_prev_state(&pdu.room_id, &pdu.event_id, event_ids);
+            }
+            context_error(error)
+        })?,
     };
     let verdict = check_event(&state.db, version, &incoming, &context).await?;
     let job = Job {
@@ -360,8 +394,10 @@ pub async fn persist_with_context(
         verdict: &verdict,
     };
     let Some(stream_ordering) = write::write(&job).await? else {
+        log_outcome(pdu, EventOutcome::Duplicate, None, started);
         return Ok(PersistOutcome::AlreadyKnown);
     };
+    log_outcome(pdu, EventOutcome::from(&verdict), verdict.reason(), started);
     notify(&job).await;
     fanout::fan_out(&job).await;
     Ok(PersistOutcome::Persisted {
