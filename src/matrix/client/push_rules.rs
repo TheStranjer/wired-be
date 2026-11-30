@@ -1,13 +1,70 @@
 //! Client API push rule endpoints.
 //!
-//! Will hold `/pushrules` and `/notifications`; evaluation lives in
-//! [`crate::matrix::push`]. Pushers are in [`super::pushers`].
+//! Serves `GET /pushrules/`, `GET /pushrules/global/` and
+//! `GET /pushrules/global/{kind}/{ruleId}`; `/notifications` is still to
+//! come and pushers are in [`super::pushers`]. A user's ruleset is built in
+//! [`crate::matrix::push::rules`], evaluation lives in [`crate::matrix::push`].
+//! The spec writes the collection paths with a trailing slash; both forms are
+//! served.
 
-use axum::Router;
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    routing::get,
+};
+use serde_json::{Value, json};
 
-use crate::state::AppState;
+use crate::{
+    matrix::{auth::MatrixUser, error::MatrixError, push::rules},
+    models::matrix_push_rule::Kind,
+    state::AppState,
+};
 
-/// The push-rules area's routes; empty until they land.
+#[cfg(test)]
+mod tests;
+
+/// The push-rules area's routes.
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/v3/pushrules", get(get_all))
+        .route("/v3/pushrules/", get(get_all))
+        .route("/v3/pushrules/global", get(get_global))
+        .route("/v3/pushrules/global/", get(get_global))
+        .route("/v3/pushrules/global/{kind}/{rule_id}", get(get_rule))
+}
+
+/// The caller's `global` ruleset in the spec's JSON form.
+async fn global_json(state: &AppState, caller: &MatrixUser) -> Result<Value, MatrixError> {
+    let ruleset = rules::ruleset_for(&state.db, caller).await?;
+    rules::ruleset_json(&ruleset)
+}
+
+/// `GET /v3/pushrules/`: every rule of the caller, under `global`.
+async fn get_all(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+) -> Result<Json<Value>, MatrixError> {
+    let global = global_json(&state, &caller).await?;
+    Ok(Json(json!({ "global": global })))
+}
+
+/// `GET /v3/pushrules/global/`: the caller's rules, by kind.
+async fn get_global(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+) -> Result<Json<Value>, MatrixError> {
+    global_json(&state, &caller).await.map(Json)
+}
+
+/// `GET /v3/pushrules/global/{kind}/{ruleId}`: one rule, 404 if the caller has none.
+async fn get_rule(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    Path((kind, rule_id)): Path<(String, String)>,
+) -> Result<Json<Value>, MatrixError> {
+    let kind = Kind::parse(&kind).ok_or_else(|| MatrixError::not_found("Unknown rule kind"))?;
+    let ruleset = rules::ruleset_for(&state.db, &caller).await?;
+    rules::find_rule(&ruleset, kind, &rule_id)?
+        .map(Json)
+        .ok_or_else(|| MatrixError::not_found("Push rule does not exist"))
 }

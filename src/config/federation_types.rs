@@ -319,8 +319,8 @@ mod tests {
         );
         assert_eq!(
             config.rate_limit.limits.len(),
-            17,
-            "exactly seventeen buckets"
+            18,
+            "exactly eighteen buckets"
         );
     }
 
@@ -334,7 +334,7 @@ mod tests {
         )]);
         assert_eq!(
             config.rate_limit.limits.len(),
-            17,
+            18,
             "no bucket left the table"
         );
         assert_eq!(

@@ -183,6 +183,21 @@ const ROOMS_SOURCE: Source = Source {
     max_sql: "SELECT COALESCE(MAX(stream_ordering), 0)::bigint FROM matrix_events",
 };
 
+/// The account data stream: the highest `matrix_account_data.stream_id`.
+const ACCOUNT_DATA_SOURCE: Source = Source {
+    table: "matrix_account_data",
+    max_sql: "SELECT COALESCE(MAX(stream_id), 0)::bigint FROM matrix_account_data",
+};
+
+/// The push-rules stream: the highest `stream_id` of any user's rule or override row.
+const PUSH_RULES_SOURCE: Source = Source {
+    table: "matrix_push_rule_overrides",
+    max_sql: "SELECT GREATEST(
+        (SELECT COALESCE(MAX(stream_id), 0) FROM matrix_push_rules),
+        (SELECT COALESCE(MAX(stream_id), 0) FROM matrix_push_rule_overrides)
+    )::bigint",
+};
+
 /// The highest position in `source`.
 ///
 /// It is 0 without a source, or before the source's table exists.
@@ -245,9 +260,9 @@ impl StreamPositions {
         max_position(conn, Some(ROOMS_SOURCE)).await
     }
 
-    /// Account data: no source yet, so 0.
+    /// The highest `matrix_account_data.stream_id`; 0 before any account data.
     async fn account_data(conn: &mut PgConnection) -> Result<u64, sqlx::Error> {
-        max_position(conn, None).await
+        max_position(conn, Some(ACCOUNT_DATA_SOURCE)).await
     }
 
     /// Receipts: no source yet, so 0.
@@ -275,9 +290,9 @@ impl StreamPositions {
         max_position(conn, None).await
     }
 
-    /// Push rules: no source yet, so 0.
+    /// The highest push-rules `stream_id`; 0 before those tables exist.
     async fn push_rules(conn: &mut PgConnection) -> Result<u64, sqlx::Error> {
-        max_position(conn, None).await
+        max_position(conn, Some(PUSH_RULES_SOURCE)).await
     }
 
     /// Invites: no source yet, so 0.
