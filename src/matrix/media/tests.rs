@@ -31,23 +31,23 @@ use crate::{
 const PNG_BYTES: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0";
 
 /// What a request answered: status, headers and body.
-struct Answer {
+pub(super) struct Answer {
     /// The status line's code.
-    status: StatusCode,
+    pub(super) status: StatusCode,
     /// The response headers.
-    headers: HeaderMap,
+    pub(super) headers: HeaderMap,
     /// The response body.
-    body: Bytes,
+    pub(super) body: Bytes,
 }
 
 impl Answer {
     /// The body parsed as JSON.
-    fn json(&self) -> Value {
+    pub(super) fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
 
     /// A header's value as text, `""` when absent.
-    fn header(&self, name: &str) -> &str {
+    pub(super) fn header(&self, name: &str) -> &str {
         self.headers
             .get(name)
             .and_then(|value| value.to_str().ok())
@@ -56,7 +56,7 @@ impl Answer {
 }
 
 /// A test state storing uploads in a throwaway directory, after `tweak` adjusted the config.
-fn state_with<F>(pool: &PgPool, tweak: F) -> (AppState, TempDir)
+pub(super) fn state_with<F>(pool: &PgPool, tweak: F) -> (AppState, TempDir)
 where
     F: FnOnce(&mut Config),
 {
@@ -70,7 +70,7 @@ where
 }
 
 /// Sends `request` through the Matrix router over `state`.
-async fn send(state: &AppState, request: Request<Body>) -> Answer {
+pub(super) async fn send(state: &AppState, request: Request<Body>) -> Answer {
     let response = crate::matrix::router(state)
         .with_state(state.clone())
         .oneshot(request)
@@ -92,7 +92,7 @@ async fn send(state: &AppState, request: Request<Body>) -> Answer {
 }
 
 /// A `GET` of `uri`, with a bearer token when `token` is given.
-fn get(uri: &str, token: Option<&str>) -> Request<Body> {
+pub(super) fn get(uri: &str, token: Option<&str>) -> Request<Body> {
     let mut builder = Request::get(uri);
     if let Some(token) = token {
         builder = builder.header(AUTHORIZATION, format!("Bearer {token}"));
@@ -146,7 +146,7 @@ async fn issue_token(pool: &PgPool, user_id: Uuid) -> (String, Uuid) {
 }
 
 /// A Matrix-capable account named `nickname`; returns its access token.
-async fn signed_in(pool: &PgPool, nickname: &str) -> String {
+pub(super) async fn signed_in(pool: &PgPool, nickname: &str) -> String {
     let user = local_user(pool, nickname).await;
     let (token, token_id) = issue_token(pool, user.id).await;
     let wrote = matrix_account::insert_new(pool, user.id, nickname)
@@ -164,7 +164,7 @@ async fn signed_in(pool: &PgPool, nickname: &str) -> String {
 }
 
 /// Uploads `body` and returns the `(server_name, media_id)` of the answered `mxc://` URI.
-async fn upload_ok(
+pub(super) async fn upload_ok(
     state: &AppState,
     token: &str,
     query: &str,

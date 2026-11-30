@@ -47,8 +47,10 @@ use image::{GenericImageView as _, ImageEncoder as _, Pixel as _};
 use crate::error::{AppError, AppResult};
 
 mod normalize;
+mod resize;
 
 pub use normalize::{NormalizedImage, normalize_image, normalize_upload};
+pub use resize::{ResizeMethod, ResizeRequest, resize_images};
 
 /// 422 body for bytes whose content type claims an image but which no
 /// decoder can read dimensions from, the wording the ticket fixes.

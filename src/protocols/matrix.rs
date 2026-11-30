@@ -108,6 +108,10 @@ const MATRIX_JOB_HANDLERS: &[(&str, HandlerFn)] = &[
         crate::matrix::ephemeral::typing::KIND_SWEEP,
         crate::matrix::ephemeral::typing::handle_sweep,
     ),
+    (
+        crate::matrix::media::thumbnails::KIND_GENERATE,
+        crate::matrix::media::thumbnails::handle_generate,
+    ),
 ];
 
 /// The Matrix adapter.
@@ -131,7 +135,7 @@ impl ProtocolAdapter for Matrix {
         matrix_router(state)
     }
 
-    /// The Matrix job kinds: the presence and typing sweeps.
+    /// The Matrix job kinds: the presence and typing sweeps and the thumbnail pass of an upload.
     ///
     /// Without the `matrix` feature the adapter is never mounted, and this is empty.
     fn job_handlers(&self) -> &'static [(&'static str, HandlerFn)] {
@@ -464,7 +468,7 @@ mod tests {
         assert!(discovery_resolver_config("").is_none());
     }
 
-    /// The adapter declares the two Matrix queues and the presence and typing sweeps.
+    /// The adapter declares the two Matrix queues, the presence and typing sweeps and the thumbnail job.
     #[test]
     fn declares_its_queues_and_job_kinds() {
         let kinds: Vec<&str> = Matrix
@@ -473,11 +477,18 @@ mod tests {
             .map(|&(kind, _)| kind)
             .collect();
         let expected: &[&str] = if cfg!(feature = "matrix") {
-            &["matrix.presence_sweep", "matrix.typing_sweep"]
+            &[
+                "matrix.presence_sweep",
+                "matrix.typing_sweep",
+                "matrix.media.thumbnails",
+            ]
         } else {
             &[]
         };
-        assert_eq!(kinds, expected, "the sweeps, only with the feature");
+        assert_eq!(
+            kinds, expected,
+            "the Matrix job kinds, only with the feature"
+        );
         assert_eq!(
             Matrix.job_queues(),
             ["matrix_federation_out", "matrix_background"]
