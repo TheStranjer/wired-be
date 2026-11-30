@@ -197,6 +197,26 @@ fn sign_draft(
     Ok((pdu, event_id))
 }
 
+/// The version of a room this server holds, or `None` when it has no create event of it.
+///
+/// A stub of a remote invite has none, so this is how "is this room known
+/// here?" is asked.
+///
+/// # Errors
+///
+/// [`AppError::Internal`] when the room's version is not supported; any
+/// database failure arrives as [`AppError::Database`].
+pub async fn local_room_version(
+    pool: &PgPool,
+    room_id: &str,
+) -> AppResult<Option<SupportedRoomVersion>> {
+    match room_version_of(pool, room_id).await {
+        Ok(version) => Ok(Some(version)),
+        Err(AppError::NotFoundMessage(_)) => Ok(None),
+        Err(other) => Err(other),
+    }
+}
+
 /// The room's version, from its current `m.room.create` event.
 ///
 /// # Errors
