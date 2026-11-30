@@ -17,6 +17,7 @@ use crate::{
     matrix::{
         federation::{
             client::FederationClient,
+            fetch::Fetcher,
             keyring::{HttpTransport, KeyRing},
             resolve::{HickoryDns, Resolver},
         },
@@ -88,6 +89,12 @@ impl MatrixState {
             ),
             state_res_permits: Semaphore::new(config.state_res_concurrency.max(1)),
         })
+    }
+
+    /// A fetcher of events and state from other servers, verifying with the key ring.
+    #[must_use]
+    pub const fn fetcher(&self) -> Fetcher<'_> {
+        Fetcher::new(&self.federation, &self.key_ring)
     }
 
     /// Resolves `states`, the forks of a room, into one state.
