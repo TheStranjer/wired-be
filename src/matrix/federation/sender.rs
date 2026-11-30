@@ -188,6 +188,12 @@ impl<'a> Sender<'a> {
         ))
     }
 
+    /// Whether anything can be queued for `destination`: federation is on and it is not this server.
+    #[must_use]
+    pub fn can_send_to(&self, destination: &str) -> bool {
+        self.client.can_send_to(destination)
+    }
+
     /// Queues the event `event_id` for each of `destinations`, and a send job for each.
     ///
     /// A destination that cannot be sent to (this server, or any while
