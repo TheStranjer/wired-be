@@ -13,9 +13,9 @@ permissions:
   contents: read
 
 concurrency:
-  # Every push to master gets its own run, so each landing gets a verdict;
-  # other branches still cancel a run a newer push superseded.
-  group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  # Every push to master or a target branch gets its own run, so each
+  # landing gets a verdict; ticket branches still cancel a superseded run.
+  group: ci-${{ github.workflow }}-${{ startsWith(github.ref, 'refs/heads/third-rails/ci/') && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:
