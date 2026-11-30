@@ -33,6 +33,13 @@ const INSERT_NEW_SQL: &str = "INSERT INTO matrix_accounts (user_id, localpart, s
      VALUES ($1, $2, $3)
 ON CONFLICT DO NOTHING";
 
+/// [`deactivate`]: stamps the deactivation time once and keeps `erased` once it is set.
+const DEACTIVATE_SQL: &str = "UPDATE matrix_accounts
+   SET deactivated_at = COALESCE(deactivated_at, now()),
+       erased = erased OR $2,
+       updated_at = now()
+ WHERE user_id = $1";
+
 /// Whether an account's Matrix identity is claimed (the `matrix_accounts.status` column).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
@@ -126,6 +133,28 @@ where
     Ok(inserted == 1)
 }
 
+/// Marks the account's Matrix identity deactivated, and erased too when `erase` is set.
+///
+/// The deactivation time is stamped by the first call and kept by later ones;
+/// `erased` never goes back to `false`. Returns whether the account has a row.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn deactivate<'e, E>(executor: E, user_id: Uuid, erase: bool) -> AppResult<bool>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let updated = sqlx::query(DEACTIVATE_SQL)
+        .bind(user_id)
+        .bind(erase)
+        .execute(executor)
+        .await?
+        .rows_affected();
+    Ok(updated == 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,6 +216,39 @@ mod tests {
             None,
             "no row for the localpart"
         );
+    }
+
+    /// Deactivating stamps the time once, and erasing sticks.
+    #[tokio::test]
+    async fn deactivate_stamps_once_and_erase_sticks() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let user = local_user(db.pool(), "matrix_model_deactivate").await;
+        let wrote = insert_new(db.pool(), user.id, "deactivate").await;
+        assert!(wrote.expect("insert"), "the row was written");
+
+        let first = deactivate(db.pool(), user.id, false).await;
+        let kept = get(db.pool(), user.id).await.expect("read").expect("row");
+        let second = deactivate(db.pool(), user.id, true).await;
+        let erased = get(db.pool(), user.id).await.expect("read").expect("row");
+        let third = deactivate(db.pool(), user.id, false).await;
+        let still = get(db.pool(), user.id).await.expect("read").expect("row");
+        let missing = deactivate(db.pool(), Uuid::now_v7(), true).await;
+
+        assert!(first.expect("deactivate"), "the row was updated");
+        assert!(kept.deactivated_at.is_some(), "deactivated");
+        assert!(!kept.erased, "not erased without the flag");
+        assert!(second.expect("deactivate"), "the row was updated again");
+        assert_eq!(
+            erased.deactivated_at, kept.deactivated_at,
+            "the time is kept"
+        );
+        assert!(erased.erased, "erased");
+        assert!(
+            third.expect("deactivate"),
+            "the row was updated a third time"
+        );
+        assert!(still.erased, "erasing never goes back");
+        assert!(!missing.expect("deactivate"), "no row, nothing updated");
     }
 
     /// Deleting the user removes the row.
