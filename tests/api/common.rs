@@ -30,6 +30,8 @@ mod fixtures;
 pub mod images;
 mod jobs;
 mod json;
+#[cfg(feature = "matrix")]
+pub mod matrix;
 mod request;
 mod response;
 
