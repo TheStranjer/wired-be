@@ -2,8 +2,7 @@
 //!
 //! Holds `/createRoom` ([`create`]), `/rooms/{roomId}/upgrade` ([`upgrade`])
 //! and the member listings (`/rooms/{roomId}/members` and `joined_members`).
-//! Will hold `/joined_rooms` and the room alias resolution that is not part
-//! of the directory.
+//! Will hold the room alias resolution that is not part of the directory.
 
 pub mod create;
 pub mod members;
