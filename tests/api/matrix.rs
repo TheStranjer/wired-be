@@ -16,6 +16,8 @@ use crate::common;
 mod auth;
 /// The federation endpoints that read a room's events and state.
 mod federation_events;
+/// The federation endpoints that serve our users' devices and keys.
+mod federation_keys;
 /// The fake remote server and federating app of the federation test kit.
 mod federation_kit;
 /// A remote server asks for a local user's profile.
