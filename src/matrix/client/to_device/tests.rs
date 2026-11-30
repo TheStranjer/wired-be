@@ -25,12 +25,13 @@ use crate::{
 /// An app state with the Matrix state loaded over `pool`.
 async fn app_state(pool: &PgPool) -> AppState {
     let config = Config::for_tests();
-    let matrix = MatrixState::load(pool, &config.matrix)
+    let state = AppState::for_tests(pool.clone(), config);
+    let matrix = MatrixState::load(pool, &state.config.matrix, &state.http_client)
         .await
         .expect("the Matrix state loads");
     AppState {
         matrix: Some(Arc::new(matrix)),
-        ..AppState::for_tests(pool.clone(), config)
+        ..state
     }
 }
 

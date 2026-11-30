@@ -1,33 +1,46 @@
 //! Client API ephemeral event endpoints.
 //!
-//! Holds presence (`/presence/{userId}/status`). Typing notifications, read
-//! receipts and read markers (`/rooms/{roomId}/typing/{userId}`, `/receipt`,
-//! `/read_markers`) will join it.
+//! Holds presence (`/presence/{userId}/status`) and typing notifications
+//! (`PUT /rooms/{roomId}/typing/{userId}`). Read receipts and read markers
+//! (`/receipt`, `/read_markers`) will join them. The typing state is in
+//! [`crate::matrix::ephemeral::typing`].
 //!
-//! Spec: `../matrix-spec/data/api/client-server/presence.yaml` and
-//! `../matrix-spec/content/client-server-api/modules/presence.md`.
+//! Spec: `../matrix-spec/data/api/client-server/presence.yaml`,
+//! `../matrix-spec/content/client-server-api/modules/presence.md` and the
+//! "Typing Notifications" module. Reference: Synapse's
+//! `synapse/rest/client/room.py` (`RoomTypingRestServlet`).
+
+use std::time::Duration;
 
 use axum::{
     Json, Router,
     extract::{Path, State},
-    routing::get,
+    routing::{get, put},
 };
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
+    error::AppError,
     matrix::{
         auth::MatrixUser,
-        ephemeral::presence::{Presence, PresenceState},
+        ephemeral::{
+            presence::{Presence, PresenceState},
+            typing::{self, DEFAULT_TIMEOUT},
+        },
         error::MatrixError,
         json::MatrixJson,
+        state_handle::MatrixState,
     },
+    models::matrix_room_state,
     state::AppState,
 };
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod typing_tests;
 
 /// The message of the `M_FORBIDDEN` answer to reading presence one may not see.
 const CANNOT_SEE_MESSAGE: &str = "You are not allowed to see their presence.";
@@ -35,6 +48,10 @@ const CANNOT_SEE_MESSAGE: &str = "You are not allowed to see their presence.";
 const CANNOT_SET_MESSAGE: &str = "You are not allowed to set another user's presence state.";
 /// The message of the `M_INVALID_PARAM` answer to a presence state that is not one.
 const INVALID_STATE_MESSAGE: &str = "Invalid presence state";
+/// The message of the 403 for setting another user's typing state.
+const OTHER_USER_MESSAGE: &str = "Cannot set another user's typing state";
+/// The message of the 403 for a user who is not in the room.
+const NOT_IN_ROOM_MESSAGE: &str = "User is not in the room";
 
 /// The body of `PUT /presence/{userId}/status`.
 #[derive(Debug, Deserialize)]
@@ -46,18 +63,44 @@ struct SetPresenceBody {
     status_msg: Option<String>,
 }
 
+/// The body of `PUT /rooms/{roomId}/typing/{userId}`.
+#[derive(Debug, Deserialize)]
+struct TypingBody {
+    /// Whether the user is typing.
+    typing: bool,
+    /// How long to mark the user typing, in milliseconds; 30 seconds when absent.
+    ///
+    /// Only read when `typing` is `true`, and capped at 30 seconds.
+    timeout: Option<u64>,
+}
+
 /// The ephemeral area's routes.
 pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/v3/presence/{user_id}/status",
-        get(get_status).put(put_status),
-    )
+    Router::new()
+        .route(
+            "/v3/presence/{user_id}/status",
+            get(get_status).put(put_status),
+        )
+        .route("/v3/rooms/{roomId}/typing/{userId}", put(put_typing))
 }
 
 /// The presence component of `state`, which a mounted Matrix router always has.
 fn presence_of(state: &AppState) -> Result<Presence<'_>, MatrixError> {
     Presence::from_state(state)
         .ok_or_else(|| MatrixError::unknown("Matrix is not enabled on this server"))
+}
+
+/// The Matrix state, which a mounted client router always has.
+fn matrix_of(state: &AppState) -> Result<&MatrixState, MatrixError> {
+    state
+        .matrix
+        .as_deref()
+        .ok_or_else(|| MatrixError::unknown("Matrix is not enabled on this server"))
+}
+
+/// A database failure in a handler: a 500 `M_UNKNOWN` whose cause is only logged.
+fn database_error(err: sqlx::Error) -> MatrixError {
+    MatrixError::from(AppError::from(err))
 }
 
 /// `GET /presence/{userId}/status`: the presence of the caller or of a user they share a room with.
@@ -97,6 +140,38 @@ async fn put_status(
         presence
             .set_state(&user_id, wanted, body.status_msg.as_deref(), Utc::now())
             .await?;
+    }
+    Ok(Json(json!({})))
+}
+
+/// `PUT /rooms/{roomId}/typing/{userId}`: starts or stops the caller's typing.
+///
+/// A user may only set their own state (403 otherwise), and only in a room
+/// they are joined to (403). The room's waiting `/sync` requests are woken
+/// when the room's typers changed.
+async fn put_typing(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    Path((room_id, user_id)): Path<(String, String)>,
+    MatrixJson(body): MatrixJson<TypingBody>,
+) -> Result<Json<Value>, MatrixError> {
+    if user_id != caller.user_id.as_str() {
+        return Err(MatrixError::forbidden(OTHER_USER_MESSAGE));
+    }
+    if !matrix_room_state::is_joined(&state.db, &room_id, &user_id).await? {
+        return Err(MatrixError::forbidden(NOT_IN_ROOM_MESSAGE));
+    }
+    let notifier = &matrix_of(&state)?.notifier;
+    let now = Utc::now();
+    let outcome = if body.typing {
+        let timeout = body.timeout.map_or(DEFAULT_TIMEOUT, Duration::from_millis);
+        typing::start_typing(&state.db, &room_id, &user_id, timeout, now).await
+    } else {
+        typing::stop_typing(&state.db, &room_id, &user_id, now).await
+    };
+    let changed = outcome.map_err(database_error)?;
+    if changed {
+        typing::wake_rooms(notifier, vec![room_id]);
     }
     Ok(Json(json!({})))
 }
