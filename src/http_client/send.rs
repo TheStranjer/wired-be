@@ -350,4 +350,78 @@ mod tests {
         assert_eq!(roomy.body.len(), 2048, "the same answer fits a 4 KiB cap");
         server.abort();
     }
+
+    #[tokio::test]
+    async fn execute_sends_the_method_headers_and_body() {
+        let listener = bind().await;
+        let url = url_for(&listener, "/echo");
+        let server = spawn_server(listener, Router::new().route("/echo", any(echo_body)));
+        let client = HttpClient::new_for_tests(TEST_UA);
+
+        let response = client
+            .execute(RequestSpec {
+                method: Method::PUT,
+                url: &url,
+                headers: &[("x-marker", "m")],
+                body: Some(b"payload".to_vec()),
+                max_bytes: 1024,
+                timeout: None,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(response.status, 200, "status");
+        assert_eq!(&*response.body, b"payload", "the body arrived");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn execute_timeout_replaces_the_client_default() {
+        let listener = bind().await;
+        let url = url_for(&listener, "/slow");
+        let server = spawn_server(listener, Router::new().route("/slow", get(slow)));
+        // The client's own total timeout is 20 s; only the per-request one
+        // can make this fail within the test.
+        let client = HttpClient::new_for_tests(TEST_UA);
+
+        let result = client
+            .execute(RequestSpec {
+                method: Method::GET,
+                url: &url,
+                headers: &[],
+                body: None,
+                max_bytes: 1024,
+                timeout: Some(SHORT_TIMEOUT),
+            })
+            .await;
+
+        assert_eq!(
+            result.unwrap_err(),
+            HttpError::Timeout,
+            "the per-request timeout applies"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn execute_caps_the_response_body() {
+        let listener = bind().await;
+        let url = url_for(&listener, "/answer");
+        let server = spawn_server(listener, Router::new().route("/answer", any(two_kib)));
+        let client = HttpClient::new_for_tests(TEST_UA);
+
+        let result = client
+            .execute(RequestSpec {
+                method: Method::GET,
+                url: &url,
+                headers: &[],
+                body: None,
+                max_bytes: 1024,
+                timeout: None,
+            })
+            .await;
+
+        assert_eq!(result.unwrap_err(), HttpError::TooLarge, "over the cap");
+        server.abort();
+    }
 }

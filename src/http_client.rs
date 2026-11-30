@@ -24,6 +24,7 @@ pub mod ssrf;
 
 mod error;
 mod headers;
+mod request;
 mod response;
 mod send;
 
@@ -40,7 +41,9 @@ use crate::config::Config;
 
 use self::headers::{header_map, read_body};
 
-pub use self::{error::HttpError, response::HttpResponse, ssrf::is_blocked_ip};
+pub use self::{
+    error::HttpError, request::RequestSpec, response::HttpResponse, ssrf::is_blocked_ip,
+};
 
 /// Time allowed to establish the TCP connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -298,6 +301,30 @@ impl HttpClient {
     ) -> Result<HttpResponse, HttpError> {
         let request = self.build_request(method, url, headers).await?;
         read_body(request.send().await?, max_bytes).await
+    }
+
+    /// Sends the request `spec` describes and reads the full response.
+    ///
+    /// The one call that takes a body and a per-request timeout together:
+    /// `spec.timeout` replaces the client's total timeout for this request
+    /// (the body read included), so a caller may allow longer or shorter
+    /// than the default.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`HttpClient::post_bytes`]; a `spec.timeout` that elapses is
+    /// [`HttpError::Timeout`].
+    pub async fn execute(&self, spec: RequestSpec<'_>) -> Result<HttpResponse, HttpError> {
+        let mut request = self
+            .build_request(spec.method, spec.url, spec.headers)
+            .await?;
+        if let Some(body) = spec.body {
+            request = request.body(body);
+        }
+        if let Some(timeout) = spec.timeout {
+            request = request.timeout(timeout);
+        }
+        read_body(request.send().await?, spec.max_bytes).await
     }
 
     /// Validates `url` (`http`/`https` only), passes it through the SSRF

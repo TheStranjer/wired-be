@@ -23,7 +23,10 @@ use super::{FederationOrigin, FederationRequest, request_object, sign_request};
 use crate::{
     config::{Config, MatrixSigningKey},
     matrix::{
-        federation::keyring::{KeyRing, KeyTransport, TransportError},
+        federation::{
+            client::FederationClient,
+            keyring::{KeyRing, KeyTransport, TransportError},
+        },
         signing::{sign_json, to_canonical_object},
         signing_key::ServerSigningKey,
         state_handle::MatrixState,
@@ -130,8 +133,12 @@ async fn state_knowing(pool: &PgPool, known: &ServerSigningKey) -> AppState {
     .expect("the key is cached");
     let mut state = app_state(pool);
     let ring = KeyRing::new(pool.clone(), Arc::new(Offline), Vec::new());
+    let signing_key = Arc::new(key_of(&state.config.matrix.server_name, 9));
+    let federation =
+        FederationClient::for_tests(pool, Arc::clone(&signing_key), &state.config.matrix);
     state.matrix = Some(Arc::new(MatrixState {
-        signing_key: key_of(&state.config.matrix.server_name, 9),
+        signing_key,
+        federation,
         notifier: MatrixNotifier::new(pool),
         key_ring: ring,
         state_res_permits: Semaphore::new(1),

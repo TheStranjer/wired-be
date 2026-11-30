@@ -16,6 +16,7 @@ use crate::{
     http_client::HttpClient,
     matrix::{
         federation::{
+            client::FederationClient,
             keyring::{HttpTransport, KeyRing},
             resolve::{HickoryDns, Resolver},
         },
@@ -33,7 +34,9 @@ use crate::{
 #[derive(Debug)]
 pub struct MatrixState {
     /// The key this server signs events and federation requests with.
-    pub signing_key: ServerSigningKey,
+    pub signing_key: Arc<ServerSigningKey>,
+    /// Sends signed requests to other homeservers.
+    pub federation: FederationClient,
     /// Wakes the `/sync` requests waiting for news, across processes.
     pub notifier: MatrixNotifier,
     /// Other servers' signing keys, fetched and cached.
@@ -54,19 +57,29 @@ impl MatrixState {
     /// As [`ServerSigningKey::load_or_create`]; [`AppError::Internal`] when
     /// the DNS client cannot be built.
     pub async fn load(pool: &PgPool, config: &MatrixConfig, http: &HttpClient) -> AppResult<Self> {
-        let signing_key = ServerSigningKey::load_or_create(
-            pool,
-            &config.server_name,
-            config.signing_key.as_ref(),
-        )
-        .await?;
+        let signing_key = Arc::new(
+            ServerSigningKey::load_or_create(
+                pool,
+                &config.server_name,
+                config.signing_key.as_ref(),
+            )
+            .await?,
+        );
         let dns = HickoryDns::new().ok_or_else(|| {
             AppError::Internal("the Matrix DNS client cannot be built".to_owned())
         })?;
         let resolver = Resolver::new(http.clone(), Arc::new(dns));
+        let federation = FederationClient::new(
+            pool.clone(),
+            http.clone(),
+            resolver.clone(),
+            Arc::clone(&signing_key),
+            config,
+        );
         let transport = HttpTransport::new(http.clone(), resolver);
         Ok(Self {
             signing_key,
+            federation,
             notifier: MatrixNotifier::new(pool),
             key_ring: KeyRing::new(
                 pool.clone(),
