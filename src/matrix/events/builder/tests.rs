@@ -7,6 +7,7 @@ use ruma::{
     signatures::{PublicKeyMap, PublicKeySet},
 };
 use sqlx::PgPool;
+use tokio::sync::Semaphore;
 
 use super::*;
 use crate::{
@@ -61,6 +62,7 @@ fn app(pool: &PgPool) -> AppState {
         matrix: Some(Arc::new(MatrixState {
             signing_key: key(),
             notifier: MatrixNotifier::new(pool),
+            state_res_permits: Semaphore::new(1),
         })),
         ..AppState::for_tests(pool.clone(), Config::for_tests())
     }
