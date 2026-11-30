@@ -8,7 +8,9 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::context::SyncContext;
-use crate::matrix::{ephemeral::presence::Presence, error::MatrixError};
+use crate::matrix::{
+    ephemeral::presence::Presence, error::MatrixError, ignored_users::sender_ignored,
+};
 
 /// The `presence` events.
 ///
@@ -22,5 +24,14 @@ pub async fn build_presence_events(ctx: &SyncContext<'_>) -> Result<Vec<Value>, 
     let since = ctx.since.map_or(0, |token| token.presence);
     let now = DateTime::from_timestamp_millis(ctx.now_ms).unwrap_or_else(Utc::now);
     let events = presence.presence_since(ctx.user_id, since, now).await?.0;
-    Ok(ctx.filter.presence.filter_events(events))
+    let visible: Vec<Value> = events
+        .into_iter()
+        .filter(|event| {
+            !event
+                .get("sender")
+                .and_then(Value::as_str)
+                .is_some_and(|sender| sender_ignored(ctx.ignored, ctx.user_id, sender))
+        })
+        .collect();
+    Ok(ctx.filter.presence.filter_events(visible))
 }

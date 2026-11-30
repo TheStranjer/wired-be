@@ -39,6 +39,7 @@ use crate::{
         error::MatrixError,
         events::render::{Requester, render_events_for},
         filter::{DEFAULT_LIMIT, EventFilter, Filter, MAX_LIMIT},
+        ignored_users::{hides_event, ignored_users},
         sync::token::TopologicalToken,
     },
     models::{
@@ -147,8 +148,10 @@ async fn surroundings(
         limit,
     } = request;
     let user_id = caller.user_id.as_str();
+    let ignored = ignored_users(&mut *conn, user_id).await?;
     let main = visible_event(conn, user_id, room_id, event_id)
         .await?
+        .filter(|event| !hides_event(&ignored, user_id, event))
         .ok_or_else(event_not_found)?;
     let accept = |event: &MatrixEvent| filter.matches(&filter_view(event));
     let before_count = limit.div_euclid(2);
@@ -158,6 +161,7 @@ async fn surroundings(
         order,
         from: order.position_of(&main),
         want,
+        ignored: &ignored,
     };
     let before = scan::collect(
         conn,

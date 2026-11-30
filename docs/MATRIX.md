@@ -152,6 +152,13 @@ notifier first, computes, and parks; when woken (or at the timeout, at most
 30 s) it computes once more. `unsigned.transaction_id` comes from
 `matrix_event_txns`, which `/send` fills, and only the sending device sees it.
 
+An ignored user's non-state events (not the viewer's own, not server notices) are
+left out of timelines, `/messages`, `/context` and `/event` (`ignored_users.rs`),
+and the list is read once per request. When the list changed since the client's
+position, every joined room is sent afresh as a `limited` timeline. The helpers
+for ignored invites, typing, receipts and presence are there for those sections
+when they are built.
+
 ### End-to-end encryption
 
 The server stores and relays keys and never decrypts. It holds device keys,
@@ -243,6 +250,7 @@ src/
     e2ee/                 # device keys, one-time keys, cross-signing, backup
     push/                 # push rules, pushers, push evaluation
     sync/                 # /sync assembly and tokens
+    ignored_users.rs      # the m.ignored_user_list: hides ignored senders from sync, /messages, /context, /event
     ephemeral/            # presence, typing (receipts to follow)
   models/matrix_*.rs      # database access, one file per table family
 tests/api/

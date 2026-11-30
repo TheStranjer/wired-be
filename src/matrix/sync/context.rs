@@ -1,5 +1,8 @@
 //! What every section of a sync response is built from.
 
+use std::collections::HashSet;
+
+use ruma::OwnedUserId;
 use uuid::Uuid;
 
 use super::token::StreamToken;
@@ -29,4 +32,11 @@ pub struct SyncContext<'a> {
     pub full_state: bool,
     /// The current time in milliseconds since the epoch, for `unsigned.age`.
     pub now_ms: i64,
+    /// The users the requesting user ignores, read once for this computation.
+    pub ignored: &'a HashSet<OwnedUserId>,
+    /// Whether the ignore list changed since the client's position.
+    ///
+    /// Events of the users it names appear or vanish, so every joined room is
+    /// sent afresh, as a `limited` timeline.
+    pub ignore_list_changed: bool,
 }

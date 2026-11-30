@@ -4,7 +4,10 @@ use serde_json::{Value, json};
 
 use crate::{
     error::AppError,
-    matrix::{error::MatrixError, events::visibility::filter_for_user, sync::context::SyncContext},
+    matrix::{
+        error::MatrixError, events::visibility::filter_for_user, ignored_users::retain_visible,
+        sync::context::SyncContext,
+    },
     models::{
         matrix_event::MatrixEvent,
         matrix_event_stream::{StreamRange, events_in_range},
@@ -71,7 +74,8 @@ pub(super) async fn gather(
             .into_iter()
             .filter(|row| filter.matches(&probe(row)))
             .collect();
-        kept.extend(filter_for_user(&mut conn, ctx.user_id, candidates).await?);
+        let visible = filter_for_user(&mut conn, ctx.user_id, candidates).await?;
+        kept.extend(retain_visible(ctx.ignored, ctx.user_id, visible));
         if kept.len() > limit {
             kept.truncate(limit);
             break;
