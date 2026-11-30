@@ -21,7 +21,10 @@ use crate::{
         signing_key::ServerSigningKey,
         sync::notifier::{MatrixNotifier, WakeReason},
     },
-    models::matrix_state_group::{self, StateAt},
+    models::{
+        matrix_federation_outbox as outbox,
+        matrix_state_group::{self, StateAt},
+    },
 };
 
 /// The server name the tests sign as.
@@ -73,9 +76,13 @@ impl KeyTransport for NoTransport {
 
 /// An app state over `pool` with Matrix enabled.
 fn app(pool: &PgPool) -> AppState {
+    app_with(pool, Config::for_tests())
+}
+
+/// An app state over `pool` with Matrix enabled, configured by `config`.
+fn app_with(pool: &PgPool, config: Config) -> AppState {
     let signing_key = Arc::new(key());
-    let federation =
-        FederationClient::for_tests(pool, Arc::clone(&signing_key), &Config::for_tests().matrix);
+    let federation = FederationClient::for_tests(pool, Arc::clone(&signing_key), &config.matrix);
     AppState {
         matrix: Some(Arc::new(MatrixState {
             signing_key,
@@ -85,7 +92,7 @@ fn app(pool: &PgPool) -> AppState {
             state_res_permits: Semaphore::new(2),
             federation_permits: Semaphore::new(1),
         })),
-        ..AppState::for_tests(pool.clone(), Config::for_tests())
+        ..AppState::for_tests(pool.clone(), config)
     }
 }
 
@@ -127,7 +134,11 @@ struct Room {
 impl Room {
     /// Builds and persists the room's first four events.
     async fn new(pool: &PgPool) -> Self {
-        let state = app(pool);
+        Self::on(app(pool)).await
+    }
+
+    /// Builds and persists the room's first four events on `state`.
+    async fn on(state: AppState) -> Self {
         let create =
             build_create_event(&key(), &CLOCK, SupportedRoomVersion::V11, ALICE, &json!({}))
                 .expect("the create event builds");
@@ -221,6 +232,29 @@ impl Room {
             )
             .await;
         self.accept(&join).await;
+    }
+
+    /// Makes the remote user `user` join the room, as if their server sent it.
+    async fn remote_joins(&self, user: &str) {
+        let join = self
+            .send(
+                user,
+                "m.room.member",
+                Some(user),
+                &json!({"membership": "join"}),
+            )
+            .await;
+        self.accept(&join).await;
+    }
+
+    /// The event IDs queued for `destination`, oldest first.
+    async fn queued(&self, destination: &str) -> Vec<String> {
+        outbox::next_batch(&self.state.db, destination, 100, 100)
+            .await
+            .expect("the outbox reads")
+            .into_iter()
+            .filter_map(|row| row.payload.as_str().map(str::to_owned))
+            .collect()
     }
 
     /// The room's forward extremities, sorted bytewise (the database sorts by collation).
@@ -687,4 +721,152 @@ fn only_users_of_this_server_are_local() {
     assert!(is_local(ALICE, SERVER), "a local user");
     assert!(!is_local("@alice:other.test", SERVER), "a remote user");
     assert!(!is_local("alice", SERVER), "not a user ID");
+}
+
+/// The first remote user.
+const REMOTE_A: &str = "@ann:a.test";
+/// A second user of the first remote server.
+const REMOTE_A2: &str = "@amy:a.test";
+/// A user of the second remote server.
+const REMOTE_B: &str = "@ben:b.test";
+
+#[tokio::test]
+async fn a_message_is_queued_for_each_remote_server_but_not_for_ours() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let room = Room::new(db.pool()).await;
+    room.bob_joins().await;
+    room.remote_joins(REMOTE_A).await;
+    room.remote_joins(REMOTE_A2).await;
+    room.remote_joins(REMOTE_B).await;
+    assert!(
+        room.queued("a.test").await.is_empty() && room.queued("b.test").await.is_empty(),
+        "events of remote users and the setup are not sent"
+    );
+    let message = room.message(ALICE, "hello").await;
+    room.accept(&message).await;
+    let expected = vec![message.event_id.clone()];
+    assert_eq!(room.queued("a.test").await, expected, "first remote server");
+    assert_eq!(
+        room.queued("b.test").await,
+        expected,
+        "second remote server"
+    );
+    assert!(room.queued(SERVER).await.is_empty(), "not our own server");
+}
+
+#[tokio::test]
+async fn a_kick_is_queued_for_the_kicked_users_server_too() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let room = Room::new(db.pool()).await;
+    room.remote_joins(REMOTE_A).await;
+    room.remote_joins(REMOTE_B).await;
+    let kick = room
+        .send(
+            ALICE,
+            "m.room.member",
+            Some(REMOTE_A),
+            &json!({"membership": "leave"}),
+        )
+        .await;
+    room.accept(&kick).await;
+    assert!(
+        !matrix_room_state::is_joined(db.pool(), &room.id, REMOTE_A)
+            .await
+            .expect("membership reads"),
+        "the user is out of the room"
+    );
+    let expected = vec![kick.event_id.clone()];
+    assert_eq!(
+        room.queued("a.test").await,
+        expected,
+        "the kicked user's server"
+    );
+    assert_eq!(
+        room.queued("b.test").await,
+        expected,
+        "the remaining server"
+    );
+    assert!(room.queued(SERVER).await.is_empty(), "not our own server");
+}
+
+#[tokio::test]
+async fn an_invite_is_queued_for_the_invitees_server() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let room = Room::new(db.pool()).await;
+    let invite = room
+        .send(
+            ALICE,
+            "m.room.member",
+            Some(REMOTE_A),
+            &json!({"membership": "invite"}),
+        )
+        .await;
+    room.accept(&invite).await;
+    assert_eq!(room.queued("a.test").await, vec![invite.event_id.clone()]);
+}
+
+#[tokio::test]
+async fn nothing_is_queued_while_federation_is_off() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let mut config = Config::for_tests();
+    config.matrix.federation = false.into();
+    let room = Room::on(app_with(db.pool(), config)).await;
+    room.remote_joins(REMOTE_A).await;
+    let message = room.message(ALICE, "hello").await;
+    room.accept(&message).await;
+    assert!(room.queued("a.test").await.is_empty(), "nothing queued");
+}
+
+#[tokio::test]
+async fn an_outlier_is_not_queued() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let room = Room::new(db.pool()).await;
+    room.remote_joins(REMOTE_A).await;
+    let message = room.message(ALICE, "hello").await;
+    let outlier = PersistOptions {
+        outlier: true,
+        backfilled: false,
+    };
+    let _outcome = persist_with(&room.state, &message, outlier).await;
+    assert!(room.queued("a.test").await.is_empty(), "not sent");
+}
+
+#[tokio::test]
+async fn a_backfilled_event_is_not_queued() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let room = Room::new(db.pool()).await;
+    room.remote_joins(REMOTE_A).await;
+    let message = room.message(ALICE, "old news").await;
+    let backfilled = PersistOptions {
+        outlier: false,
+        backfilled: true,
+    };
+    let _outcome = persist_with(&room.state, &message, backfilled).await;
+    assert!(room.queued("a.test").await.is_empty(), "not sent");
+}
+
+#[tokio::test]
+async fn a_rejected_event_is_not_queued() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let room = Room::new(db.pool()).await;
+    room.remote_joins(REMOTE_A).await;
+    let message = room.message(CAROL, "I am not in the room").await;
+    let (_position, verdict) = stored(persist(&room.state, &message).await);
+    assert!(
+        matches!(verdict, Verdict::Rejected { .. }),
+        "a non-member's message is rejected: {verdict:?}"
+    );
+    assert!(room.queued("a.test").await.is_empty(), "not sent");
+}
+
+#[tokio::test]
+async fn an_event_from_a_remote_sender_is_not_queued() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let room = Room::new(db.pool()).await;
+    room.remote_joins(REMOTE_A).await;
+    room.remote_joins(REMOTE_B).await;
+    let message = room.message(REMOTE_A, "from afar").await;
+    room.accept(&message).await;
+    assert!(room.queued("a.test").await.is_empty(), "not echoed back");
+    assert!(room.queued("b.test").await.is_empty(), "not relayed");
 }
