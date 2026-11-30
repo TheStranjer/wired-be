@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use ruma::{OwnedDeviceId, ServerName};
+use ruma::{OwnedDeviceId, OwnedUserId, ServerName};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -17,7 +17,7 @@ use sqlx::PgPool;
 use super::{
     cross_signing::read::{CrossSigningKeys, SignatureIndex, cross_signing_keys},
     keys::db_error,
-    remote::{DeviceFilter, KeysByDevice, RemoteKeys, failure_entry},
+    remote::{DeviceFilter, KeysByDevice, RemoteKeys, RemoteQueryAnswer, failure_entry},
 };
 use crate::{matrix::error::MatrixError, models::matrix_account};
 
@@ -46,7 +46,7 @@ pub struct QueryAnswer {
 }
 
 /// `keys` with `unsigned.device_display_name` set to `name`, when there is one.
-fn with_display_name(mut keys: Value, name: Option<String>) -> Value {
+pub(super) fn with_display_name(mut keys: Value, name: Option<String>) -> Value {
     if let (Some(name), Some(object)) = (name, keys.as_object_mut()) {
         let unsigned = object
             .entry("unsigned")
@@ -83,19 +83,49 @@ async fn local_device_keys(
         .collect())
 }
 
+/// Adds the stored signatures over `user`'s cross-signing `key` to it.
+fn merge_key_signatures(signatures: &SignatureIndex, user: &OwnedUserId, key: &mut Value) {
+    let id = key
+        .get("keys")
+        .and_then(Value::as_object)
+        .and_then(|keys| keys.keys().next())
+        .and_then(|id| id.strip_prefix("ed25519:"))
+        .map(str::to_owned);
+    if let Some(id) = id {
+        signatures.merge_into(user.as_str(), &id, key);
+    }
+}
+
+/// Files what a remote server answered in `answer`, with the stored signatures merged in.
+fn file_remote_answer(
+    answer: &mut QueryAnswer,
+    signatures: &SignatureIndex,
+    found: RemoteQueryAnswer,
+) {
+    for (user, mut devices) in found.devices {
+        signatures.merge_devices(user.as_str(), &mut devices);
+        answer.device_keys.entry(user).or_default().extend(devices);
+    }
+    for (user, mut key) in found.master {
+        merge_key_signatures(signatures, &user, &mut key);
+        let _previous = answer.cross_signing.master.insert(user, key);
+    }
+    for (user, mut key) in found.self_signing {
+        merge_key_signatures(signatures, &user, &mut key);
+        let _previous = answer.cross_signing.self_signing.insert(user, key);
+    }
+}
+
 /// Asks each server in `remote_users` and files what comes back in `answer`.
 async fn query_servers<R: RemoteKeys>(
     remote: &R,
     remote_users: BTreeMap<&ServerName, DeviceFilter>,
+    signatures: &SignatureIndex,
     answer: &mut QueryAnswer,
 ) {
     for (server, users) in remote_users {
         match remote.query_remote_keys(server, &users).await {
-            Ok(found) => {
-                for (user, devices) in found {
-                    answer.device_keys.entry(user).or_default().extend(devices);
-                }
-            }
+            Ok(found) => file_remote_answer(answer, signatures, found),
             Err(err) => {
                 let _previous = answer
                     .failures
@@ -130,7 +160,8 @@ pub async fn query_keys<R: RemoteKeys>(
         .filter(|user| user.server_name().as_str() == server_name)
         .map(ToString::to_string)
         .collect();
-    let signatures = SignatureIndex::load(pool, &local, viewer).await?;
+    let everyone: Vec<String> = wanted.keys().map(ToString::to_string).collect();
+    let signatures = SignatureIndex::load(pool, &everyone, viewer).await?;
     for (user, devices) in wanted {
         if user.server_name().as_str() == server_name {
             let mut found = local_device_keys(pool, user.localpart(), devices).await?;
@@ -143,7 +174,7 @@ pub async fn query_keys<R: RemoteKeys>(
                 .insert(user.clone(), devices.clone());
         }
     }
-    query_servers(remote, remote_users, &mut answer).await;
     answer.cross_signing = cross_signing_keys(pool, &local, viewer, &signatures).await?;
+    query_servers(remote, remote_users, &signatures, &mut answer).await;
     Ok(answer)
 }

@@ -25,7 +25,8 @@ use crate::{
             },
             device_list::device_list_changes,
             query::{QueryAnswer, query_keys},
-            remote::{ClaimRequest, DeviceFilter, NoRemoteKeys},
+            remote::{ClaimRequest, DeviceFilter},
+            remote_devices::FederatedKeys,
             upload::{UploadBody, Uploader, upload_keys},
         },
         error::MatrixError,
@@ -118,7 +119,7 @@ async fn query(
         &state.db,
         server_name,
         viewer,
-        &NoRemoteKeys,
+        &FederatedKeys::new(&state),
         &body.device_keys,
     )
     .await?;
@@ -155,7 +156,8 @@ async fn claim(
     MatrixJson(body): MatrixJson<ClaimBody>,
 ) -> Result<Json<ClaimAnswer>, MatrixError> {
     let server_name = &state.config.matrix.server_name;
-    let answer = claim_keys(&state.db, server_name, &NoRemoteKeys, &body.one_time_keys).await?;
+    let remote = FederatedKeys::new(&state);
+    let answer = claim_keys(&state.db, server_name, &remote, &body.one_time_keys).await?;
     Ok(Json(answer))
 }
 
