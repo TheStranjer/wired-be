@@ -42,7 +42,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .merge(auth::router(state))
         .merge(register::router(state))
         .merge(account::router())
-        .merge(rooms::router())
+        .merge(rooms::router(state))
         .merge(membership::router())
         .merge(send::router())
         .merge(state::router())
