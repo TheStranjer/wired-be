@@ -71,7 +71,7 @@ where
 
 /// Sends `request` through the Matrix router over `state`.
 async fn send(state: &AppState, request: Request<Body>) -> Answer {
-    let response = crate::matrix::router()
+    let response = crate::matrix::router(state)
         .with_state(state.clone())
         .oneshot(request)
         .await

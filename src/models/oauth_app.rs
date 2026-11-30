@@ -34,6 +34,7 @@ use crate::{
 };
 
 pub mod client_metadata;
+pub mod internal;
 
 /// One row of `oauth_apps`: a registered client application.
 #[derive(sqlx::FromRow)]

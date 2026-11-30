@@ -93,6 +93,29 @@ const RELEASE_KEY_ID_SQL: &str = "UPDATE activitypub_actors SET public_key_id = 
      WHERE public_key_id = $1
        AND user_id NOT IN (SELECT id FROM users WHERE ap_id = $2)";
 
+/// Takes a transaction-scoped advisory lock on one key.
+///
+/// The keys are lower-cased text, so the citext nickname and the `ap_id` map
+/// to one lock each.
+const LOCK_KEY_SQL: &str = "SELECT pg_advisory_xact_lock(hashtextextended(lower($1), 0))";
+
+/// Serialises upserts that claim the same `ap_id` or the same nickname.
+///
+/// A first insert has no row to lock, so two racing inserts of one actor
+/// would both pass the nickname probe and one would fail the unique nickname
+/// index instead of converging on the `ap_id` conflict. The locks are held
+/// until the transaction ends; `ap_id` is always taken before the nickname,
+/// so two upserts never wait on each other in a cycle.
+async fn lock_claims(tx: &mut sqlx::PgConnection, new: &NewRemoteUser) -> Result<(), sqlx::Error> {
+    for key in [new.ap_id.as_str(), new.nickname.as_str()] {
+        let _locked = sqlx::query(LOCK_KEY_SQL)
+            .bind(key)
+            .execute(&mut *tx)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Stores `new` as this instance's mirror of the actor, exactly once per
 /// actor id (decision 7).
 ///
@@ -135,6 +158,7 @@ const RELEASE_KEY_ID_SQL: &str = "UPDATE activitypub_actors SET public_key_id = 
 /// record.
 pub async fn upsert_remote_user(pool: &PgPool, new: NewRemoteUser) -> Result<User, ActorError> {
     let mut tx = pool.begin().await?;
+    lock_claims(&mut tx, &new).await?;
     let holder: Option<(String, bool)> = sqlx::query_as(NICKNAME_HOLDER_SQL)
         .bind(new.nickname.as_str())
         .bind(new.ap_id.as_str())

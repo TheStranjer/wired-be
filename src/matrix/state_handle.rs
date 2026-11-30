@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use sqlx::PgPool;
+use tokio::sync::Semaphore;
 
 use crate::{
     config::MatrixConfig,
@@ -18,7 +19,12 @@ use crate::{
             keyring::{HttpTransport, KeyRing},
             resolve::{HickoryDns, Resolver},
         },
+        room_version::SupportedRoomVersion,
         signing_key::ServerSigningKey,
+        state::{
+            StateMap,
+            resolve::{self, ResolveError},
+        },
         sync::notifier::MatrixNotifier,
     },
 };
@@ -32,6 +38,10 @@ pub struct MatrixState {
     pub notifier: MatrixNotifier,
     /// Other servers' signing keys, fetched and cached.
     pub key_ring: KeyRing,
+    /// One permit per state resolution allowed to run at once.
+    ///
+    /// Sized by `MATRIX_STATE_RES_CONCURRENCY`.
+    pub state_res_permits: Semaphore,
 }
 
 impl MatrixState {
@@ -63,7 +73,25 @@ impl MatrixState {
                 Arc::new(transport),
                 config.trusted_key_servers.clone(),
             ),
+            state_res_permits: Semaphore::new(config.state_res_concurrency.max(1)),
         })
+    }
+
+    /// Resolves `states`, the forks of a room, into one state.
+    ///
+    /// Runs under this state's resolution permits, see [`resolve::resolve_state`].
+    ///
+    /// # Errors
+    ///
+    /// As [`resolve::resolve_state`].
+    pub async fn resolve_state(
+        &self,
+        pool: &PgPool,
+        version: SupportedRoomVersion,
+        room_id: &str,
+        states: Vec<StateMap>,
+    ) -> Result<StateMap, ResolveError> {
+        resolve::resolve_state(pool, &self.state_res_permits, version, room_id, states).await
     }
 }
 
@@ -82,5 +110,58 @@ mod tests {
             .expect("the state loads");
         assert_eq!(state.signing_key.server_name, config.server_name);
         assert!(state.signing_key.key_id.starts_with("ed25519:a_"));
+    }
+
+    /// `load` sizes the resolution permits by the configured concurrency, at least one.
+    #[tokio::test]
+    async fn load_sizes_the_resolution_permits() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let mut config = crate::config::Config::for_tests().matrix;
+        let http = HttpClient::from(&crate::config::Config::for_tests());
+        config.state_res_concurrency = 3;
+        let state = MatrixState::load(db.pool(), &config, &http)
+            .await
+            .expect("the state loads");
+        assert_eq!(state.state_res_permits.available_permits(), 3, "configured");
+        config.state_res_concurrency = 0;
+        let floor = MatrixState::load(db.pool(), &config, &http)
+            .await
+            .expect("the state loads");
+        assert_eq!(
+            floor.state_res_permits.available_permits(),
+            1,
+            "at least one"
+        );
+    }
+
+    /// `resolve_state` hands a lone state back and keeps every permit free.
+    #[tokio::test]
+    async fn resolve_state_returns_a_single_state_unchanged() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let config = crate::config::Config::for_tests().matrix;
+        let http = HttpClient::from(&crate::config::Config::for_tests());
+        let state = MatrixState::load(db.pool(), &config, &http)
+            .await
+            .expect("the state loads");
+        let create = ruma::OwnedEventId::try_from("$create:example.test").expect("an event id");
+        let single = StateMap::from([(
+            (ruma::events::StateEventType::RoomCreate, String::new()),
+            create,
+        )]);
+        let resolved = state
+            .resolve_state(
+                db.pool(),
+                SupportedRoomVersion::V11,
+                "!room:example.test",
+                vec![single.clone()],
+            )
+            .await
+            .expect("one state resolves to itself");
+        assert_eq!(resolved, single, "the state, as is");
+        assert_eq!(
+            state.state_res_permits.available_permits(),
+            config.state_res_concurrency.max(1),
+            "no permit is left taken"
+        );
     }
 }

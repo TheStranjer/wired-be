@@ -1,0 +1,278 @@
+//! `GET /v3/rooms/{roomId}/members` and `GET /v3/rooms/{roomId}/joined_members`.
+//!
+//! `members` lists the room's `m.room.member` events, as of now for a joined
+//! caller and as of the caller's leaving for a former member. A sync or
+//! `/messages` token in `at` reads the state of the last event at or before
+//! that stream position instead, which the caller must be allowed to see.
+//! `joined_members` is the cheap form: the joined users with their profile.
+//!
+//! A caller who is not, and never was, joined gets 403 `M_FORBIDDEN`.
+
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State, rejection::QueryRejection},
+    routing::get,
+};
+use chrono::Utc;
+use ruma::{CanonicalJsonObject, events::StateEventType};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::{
+    error::AppError,
+    matrix::{
+        auth::MatrixUser,
+        error::MatrixError,
+        events::{
+            client_format::{EventRef, SerializeContext, to_client_event},
+            visibility,
+        },
+        room_version::SupportedRoomVersion,
+        signing,
+        sync::token::{StreamToken, TopologicalToken},
+    },
+    models::{
+        matrix_event::{self, MatrixEvent},
+        matrix_room_state,
+        matrix_state_group::{self, StateAt},
+    },
+    state::AppState,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// The message of the 403 for a caller who is not in the room.
+const NOT_IN_ROOM_MESSAGE: &str = "You aren't a member of the room";
+/// The message of the 403 for a token the caller may not read the room at.
+const NOT_VISIBLE_MESSAGE: &str = "User not allowed to view events in room at token";
+
+/// The members area's routes.
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/v3/rooms/{room_id}/members", get(members))
+        .route("/v3/rooms/{room_id}/joined_members", get(joined_members))
+}
+
+/// The query string of `GET /rooms/{roomId}/members`.
+#[derive(Debug, Default, Deserialize)]
+struct MembersQuery {
+    /// A sync or `/messages` token naming the point to read the members at.
+    at: Option<String>,
+    /// Only the members with this membership.
+    membership: Option<String>,
+    /// Only the members without this membership.
+    not_membership: Option<String>,
+}
+
+/// Where the member list is read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    /// The room's current memberships.
+    Current,
+    /// The room's state after its last event at or before this stream position.
+    At(i64),
+}
+
+/// The 403 `M_FORBIDDEN` of a caller who is not in the room.
+fn not_in_room() -> MatrixError {
+    MatrixError::forbidden(NOT_IN_ROOM_MESSAGE)
+}
+
+/// The rooms-stream position `at` names: a sync token or a `/messages` token.
+fn parse_at(at: &str) -> Result<i64, MatrixError> {
+    let stream = if at.starts_with('t') {
+        at.parse::<TopologicalToken>()?.stream
+    } else {
+        at.parse::<StreamToken>()?.rooms
+    };
+    Ok(i64::try_from(stream).unwrap_or(i64::MAX))
+}
+
+/// Where `caller` may read the member list of `room_id` from, given `at`.
+///
+/// A joined caller reads now, or at `at`. A former member, one who left or
+/// was banned after having joined, reads as of that leave: `at` can only
+/// move the position earlier. Anyone else is refused.
+async fn read_source(
+    state: &AppState,
+    caller: &MatrixUser,
+    room_id: &str,
+    at: Option<&str>,
+) -> Result<Source, MatrixError> {
+    let at = at.map(parse_at).transpose()?;
+    let user_id = caller.user_id.as_str();
+    let row = matrix_room_state::membership_of(&state.db, room_id, user_id)
+        .await?
+        .ok_or_else(not_in_room)?;
+    if row.membership == "join" {
+        return Ok(at.map_or(Source::Current, Source::At));
+    }
+    let left = matches!(row.membership.as_str(), "leave" | "ban");
+    if left && matrix_room_state::ever_joined(&state.db, room_id, user_id).await? {
+        let left_at = row.stream_ordering;
+        return Ok(Source::At(at.map_or(left_at, |pos| pos.min(left_at))));
+    }
+    Err(not_in_room())
+}
+
+/// The IDs of the member events of the room's state at stream position `position`.
+///
+/// The state is that after the room's last event at or before `position`,
+/// which `caller` must be allowed to see.
+async fn member_ids_at(
+    state: &AppState,
+    caller: &MatrixUser,
+    room_id: &str,
+    position: i64,
+) -> Result<Vec<String>, MatrixError> {
+    let last = matrix_event::last_at_or_before(&state.db, room_id, position)
+        .await?
+        .ok_or_else(|| MatrixError::not_found("No event in the room at or before that token"))?;
+    let mut conn = state.db.acquire().await.map_err(AppError::from)?;
+    let visible =
+        visibility::filter_for_user(&mut conn, caller.user_id.as_str(), vec![last.clone()]).await?;
+    if visible.is_empty() {
+        return Err(MatrixError::forbidden(NOT_VISIBLE_MESSAGE));
+    }
+    let room_state = matrix_state_group::state_for_event(&mut conn, &last.event_id, StateAt::After)
+        .await?
+        .ok_or_else(|| {
+            AppError::Internal(format!("event {} has no recorded state", last.event_id))
+        })?;
+    Ok(room_state
+        .into_iter()
+        .filter(|((kind, _), _)| *kind == StateEventType::RoomMember)
+        .map(|(_, event_id)| event_id.to_string())
+        .collect())
+}
+
+/// The IDs of the member events to list from `source`.
+async fn member_ids(
+    state: &AppState,
+    caller: &MatrixUser,
+    room_id: &str,
+    source: Source,
+) -> Result<Vec<String>, MatrixError> {
+    match source {
+        Source::Current => Ok(matrix_room_state::all_members(&state.db, room_id)
+            .await?
+            .into_iter()
+            .map(|member| member.event_id)
+            .collect()),
+        Source::At(position) => member_ids_at(state, caller, room_id, position).await,
+    }
+}
+
+/// Whether the member `event` passes the `membership` and `not_membership` filters.
+fn passes_filters(event: &MatrixEvent, query: &MembersQuery) -> bool {
+    let membership = event
+        .json
+        .pointer("/content/membership")
+        .and_then(Value::as_str);
+    let included = query
+        .membership
+        .as_deref()
+        .is_none_or(|wanted| membership == Some(wanted));
+    let excluded = query
+        .not_membership
+        .as_deref()
+        .is_some_and(|unwanted| membership == Some(unwanted));
+    included && !excluded
+}
+
+/// The PDU of a stored event.
+fn pdu_of(event: &MatrixEvent) -> Result<CanonicalJsonObject, AppError> {
+    signing::to_canonical_object(&event.json)
+        .map_err(|err| AppError::Internal(format!("event {} is not a PDU: {err}", event.event_id)))
+}
+
+/// The version of the room `room_id`.
+async fn room_version_of(
+    state: &AppState,
+    room_id: &str,
+) -> Result<SupportedRoomVersion, MatrixError> {
+    let raw = matrix_room_state::room_version(&state.db, room_id)
+        .await?
+        .ok_or_else(|| AppError::Internal(format!("room {room_id} has no stored version")))?;
+    let version = SupportedRoomVersion::parse(&raw).map_err(|err| {
+        AppError::Internal(format!("room {room_id} has an unusable version: {err}"))
+    })?;
+    Ok(version)
+}
+
+/// The client form of the stored member `event`, with its redaction if it has one.
+async fn client_event(
+    state: &AppState,
+    caller: &MatrixUser,
+    event: &MatrixEvent,
+    room_version: SupportedRoomVersion,
+    now_ms: i64,
+) -> Result<Value, MatrixError> {
+    let pdu = pdu_of(event)?;
+    let redaction = match event.redacted_by.as_deref() {
+        Some(id) => matrix_event::get(&state.db, id).await?,
+        None => None,
+    };
+    let redaction_pdu = redaction.as_ref().map(pdu_of).transpose()?;
+    let ctx = SerializeContext {
+        event_id: &event.event_id,
+        room_id: &event.room_id,
+        room_version,
+        now_ms,
+        requesting_device: Some(caller.device_id.as_str()),
+        transaction: None,
+        previous_state: None,
+        redaction: redaction
+            .as_ref()
+            .zip(redaction_pdu.as_ref())
+            .map(|(stored, raw)| EventRef {
+                event_id: &stored.event_id,
+                pdu: raw,
+            }),
+    };
+    Ok(to_client_event(&pdu, ctx))
+}
+
+/// `GET /v3/rooms/{roomId}/members`: the room's member events.
+async fn members(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    Path(room_id): Path<String>,
+    query: Result<Query<MembersQuery>, QueryRejection>,
+) -> Result<Json<Value>, MatrixError> {
+    let Query(query) = query.map_err(|err| MatrixError::invalid_param(&err.body_text()))?;
+    let source = read_source(&state, &caller, &room_id, query.at.as_deref()).await?;
+    let ids = member_ids(&state, &caller, &room_id, source).await?;
+    let stored = matrix_event::get_many(&state.db, &ids).await?;
+    let version = room_version_of(&state, &room_id).await?;
+    let now_ms = Utc::now().timestamp_millis();
+    let mut chunk = Vec::with_capacity(stored.len());
+    for event in stored.iter().filter(|event| passes_filters(event, &query)) {
+        chunk.push(client_event(&state, &caller, event, version, now_ms).await?);
+    }
+    Ok(Json(json!({ "chunk": chunk })))
+}
+
+/// `GET /v3/rooms/{roomId}/joined_members`: the joined users and their profiles.
+async fn joined_members(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    Path(room_id): Path<String>,
+) -> Result<Json<Value>, MatrixError> {
+    if !matrix_room_state::is_joined(&state.db, &room_id, caller.user_id.as_str()).await? {
+        return Err(not_in_room());
+    }
+    let joined: Map<String, Value> = matrix_room_state::members(&state.db, &room_id, "join")
+        .await?
+        .into_iter()
+        .map(|member| {
+            let profile = json!({
+                "display_name": member.display_name,
+                "avatar_url": member.avatar_url,
+            });
+            (member.user_id, profile)
+        })
+        .collect();
+    Ok(Json(json!({ "joined": joined })))
+}
