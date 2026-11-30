@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use ruma::events::StateEventType;
 use sqlx::PgConnection;
 
-use super::Job;
+use super::{Job, relation};
 use crate::{
     error::{AppError, AppResult},
     matrix::{
@@ -276,6 +276,7 @@ pub(super) async fn write(job: &Job<'_>) -> AppResult<Option<i64>> {
         return Ok(None);
     };
     if !job.opts.outlier {
+        relation::index(&mut tx, job).await?;
         let after = store_state(&mut tx, job).await?;
         if let Some(ids) = &extremities {
             advance_room(&mut tx, job, ids, &after).await?;
