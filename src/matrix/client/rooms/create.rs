@@ -18,7 +18,7 @@
 
 mod plan;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use axum::{Json, Router, extract::State, routing::post};
 use serde_json::{Value, json};
@@ -67,7 +67,7 @@ async fn create_room(
 ///
 /// A rejected event is the client's doing (what it asked for is not allowed)
 /// and answers 403; anything else not accepted is a server fault.
-async fn persist_accepted(
+pub(super) async fn persist_accepted(
     state: &AppState,
     version: SupportedRoomVersion,
     pdu: &Pdu,

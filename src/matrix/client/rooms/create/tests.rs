@@ -30,15 +30,15 @@ use crate::{
 };
 
 /// A Matrix-capable account with an access token.
-struct Signed {
+pub(in crate::matrix::client::rooms) struct Signed {
     /// The Matrix user ID of the account.
-    user_id: String,
+    pub(in crate::matrix::client::rooms) user_id: String,
     /// The `Authorization` header value of its token.
-    bearer: String,
+    pub(in crate::matrix::client::rooms) bearer: String,
 }
 
 /// Test state with Matrix on and the rate limiter off.
-fn quiet_state(pool: &PgPool) -> AppState {
+pub(in crate::matrix::client::rooms) fn quiet_state(pool: &PgPool) -> AppState {
     with_matrix(
         app_state_with(pool, |config: &mut Config| {
             config.rate_limit.enabled = Toggle::new(false);
@@ -48,7 +48,11 @@ fn quiet_state(pool: &PgPool) -> AppState {
 }
 
 /// A user named `nickname` with a Matrix identity, a device and a token.
-async fn signed(pool: &PgPool, state: &AppState, nickname: &str) -> Signed {
+pub(in crate::matrix::client::rooms) async fn signed(
+    pool: &PgPool,
+    state: &AppState,
+    nickname: &str,
+) -> Signed {
     let account = local_user(pool, nickname).await;
     let app = create_app(
         pool,
@@ -122,7 +126,11 @@ async fn create(state: &AppState, bearer: Option<&str>, body: &Value) -> (Status
 }
 
 /// A successful request as `who`; returns the new room's ID.
-async fn create_ok(state: &AppState, who: &Signed, body: &Value) -> String {
+pub(in crate::matrix::client::rooms) async fn create_ok(
+    state: &AppState,
+    who: &Signed,
+    body: &Value,
+) -> String {
     let (status, answer) = create(state, Some(&who.bearer), body).await;
     assert_eq!(status, StatusCode::OK, "createRoom answers: {answer}");
     answer["room_id"]
@@ -132,7 +140,12 @@ async fn create_ok(state: &AppState, who: &Signed, body: &Value) -> String {
 }
 
 /// The content of the current state event in a slot of the room.
-async fn current(state: &AppState, room_id: &str, kind: &str, key: &str) -> Value {
+pub(in crate::matrix::client::rooms) async fn current(
+    state: &AppState,
+    room_id: &str,
+    kind: &str,
+    key: &str,
+) -> Value {
     matrix_room_state::current_state_event(&state.db, room_id, kind, key)
         .await
         .expect("the current state reads")
@@ -142,7 +155,12 @@ async fn current(state: &AppState, room_id: &str, kind: &str, key: &str) -> Valu
 }
 
 /// Whether the room has any current state event in the slot.
-async fn has_current(state: &AppState, room_id: &str, kind: &str, key: &str) -> bool {
+pub(in crate::matrix::client::rooms) async fn has_current(
+    state: &AppState,
+    room_id: &str,
+    kind: &str,
+    key: &str,
+) -> bool {
     matrix_room_state::current_state_event(&state.db, room_id, kind, key)
         .await
         .expect("the current state reads")
@@ -150,7 +168,10 @@ async fn has_current(state: &AppState, room_id: &str, kind: &str, key: &str) -> 
 }
 
 /// The `(type, state_key)` of every event of the room, in the order stored.
-async fn event_order(state: &AppState, room_id: &str) -> Vec<(String, String)> {
+pub(in crate::matrix::client::rooms) async fn event_order(
+    state: &AppState,
+    room_id: &str,
+) -> Vec<(String, String)> {
     sqlx::query_as::<_, (String, Option<String>)>(
         "SELECT \"type\", state_key FROM matrix_events WHERE room_id = $1
           ORDER BY stream_ordering",

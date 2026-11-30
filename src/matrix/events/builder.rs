@@ -363,6 +363,21 @@ fn create_content(
     Ok(Value::Object(object))
 }
 
+/// What [`build_create_event_in`] needs to know about the room to create.
+#[derive(Clone, Copy, Debug)]
+pub struct CreateRequest<'a> {
+    /// The room version.
+    pub version: SupportedRoomVersion,
+    /// The user ID of the creator, the sender of the event.
+    pub creator: &'a str,
+    /// The create content, a JSON object, before `room_version` is set.
+    pub content: &'a Value,
+    /// The room ID to use in v10 and v11; `None` picks a random one.
+    ///
+    /// v12 ignores it: its room ID is the event's own reference hash.
+    pub room_id: Option<&'a str>,
+}
+
 /// Builds the `m.room.create` event that starts a new room.
 ///
 /// It has no `prev_events` and no `auth_events`, depth 1 and the state key
@@ -382,14 +397,45 @@ pub fn build_create_event(
     creator: &str,
     content: &Value,
 ) -> AppResult<Pdu> {
+    build_create_event_in(
+        key,
+        clock,
+        &CreateRequest {
+            version,
+            creator,
+            content,
+            room_id: None,
+        },
+    )
+}
+
+/// Builds the `m.room.create` event of a room whose v10 or v11 ID is already chosen.
+///
+/// Like [`build_create_event`], but the room ID comes from
+/// [`CreateRequest::room_id`] when it is set.
+///
+/// # Errors
+///
+/// [`AppError::BadRequest`] when the content is not a JSON object;
+/// [`AppError::Internal`] when hashing or signing fails.
+pub fn build_create_event_in(
+    key: &ServerSigningKey,
+    clock: &dyn EventClock,
+    request: &CreateRequest<'_>,
+) -> AppResult<Pdu> {
+    let version = request.version;
     let depth = next_depth(&[]);
-    let room_id = (!version.creates_room_id_from_hash()).then(|| random_room_id(&key.server_name));
+    let room_id = (!version.creates_room_id_from_hash()).then(|| {
+        request
+            .room_id
+            .map_or_else(|| random_room_id(&key.server_name), str::to_owned)
+    });
     let draft = Draft {
         room_id: room_id.as_deref(),
-        sender: creator,
+        sender: request.creator,
         event_type: CREATE,
         state_key: Some(""),
-        content: create_content(version, creator, content)?,
+        content: create_content(version, request.creator, request.content)?,
         redacts: None,
         prev_events: &[],
         auth_events: &[],
