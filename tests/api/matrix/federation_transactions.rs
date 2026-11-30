@@ -17,7 +17,7 @@ use wired_be::{
             edu::{EduHandler, EduHandlers},
             transactions::{
                 FederationHandlers,
-                pdu::{PduHandler, PduOutcome},
+                pdu::{AcceptingPduHandler, PduHandler, PduOutcome},
             },
         },
         room_version::SupportedRoomVersion,
@@ -82,6 +82,7 @@ impl Recorder {
 impl PduHandler for Recorder {
     fn handle_pdu<'a>(
         &'a self,
+        _state: &'a AppState,
         origin: &'a str,
         pdu: &'a Value,
     ) -> BoxFuture<'a, Option<PduOutcome>> {
@@ -177,11 +178,15 @@ async fn stored(pool: &PgPool, origin: &str) -> i64 {
 
 /// A transaction of real signed PDUs is answered `200` with each event's ID and `{}`.
 ///
-/// The default handlers name each PDU by its hash.
+/// The accepting handler names each PDU by its hash and stores nothing.
 #[tokio::test]
 async fn a_valid_transaction_is_answered_per_event() {
     let db = common::test_db().await;
-    let fed = matrix_app_federating_with(&db, FederationHandlers::default()).await;
+    let handlers = FederationHandlers {
+        pdu: Arc::new(AcceptingPduHandler),
+        edu: EduHandlers::default(),
+    };
+    let fed = matrix_app_federating_with(&db, handlers).await;
     let fake = FakeServer::new(REMOTE);
     fake.trust(&fed.app).await;
     let mut room = fake.make_room(SupportedRoomVersion::DEFAULT, ALICE);
@@ -203,6 +208,29 @@ async fn a_valid_transaction_is_answered_per_event() {
     for id in ids {
         assert_eq!(results.get(id), Some(&json!({})), "{id} is accepted");
     }
+}
+
+/// With the default handlers, PDUs of a room this server is not in are refused per event.
+#[tokio::test]
+async fn the_default_handler_refuses_pdus_of_an_unknown_room() {
+    let db = common::test_db().await;
+    let fed = matrix_app_federating_with(&db, FederationHandlers::default()).await;
+    let fake = FakeServer::new(REMOTE);
+    fake.trust(&fed.app).await;
+    let mut room = fake.make_room(SupportedRoomVersion::DEFAULT, ALICE);
+    let said = room.message(ALICE, "hello").event_id.clone();
+
+    let sent = body(REMOTE, &room.pdus(), &[]);
+    let (status, answer) = fake
+        .request(&fed.app, "PUT", &path("t1"), Some(&sent))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "answered {answer}");
+    assert_eq!(
+        answer["pdus"][said.as_str()],
+        json!({"error": "not in room"}),
+        "refused as an event of an unknown room"
+    );
 }
 
 /// A repeated transaction ID gets the stored answer and is not processed again.

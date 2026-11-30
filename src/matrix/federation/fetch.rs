@@ -150,6 +150,27 @@ impl<'a> Fetcher<'a> {
         .await
     }
 
+    /// The PDU in `raw`, a room event another server pushed to us, verified.
+    ///
+    /// The event ID is computed from the PDU, as nothing names it. Its
+    /// signatures must verify; one whose content hash is wrong comes back
+    /// redacted.
+    ///
+    /// # Errors
+    ///
+    /// [`PduError`] when the event is malformed or its signatures do not verify.
+    pub async fn verify_pdu(
+        &self,
+        raw: &Value,
+        version: SupportedRoomVersion,
+    ) -> Result<Pdu, PduError> {
+        let verifier = Verifier::new(self.key_ring, version)?;
+        let mut results = verifier.verify_all(std::slice::from_ref(raw)).await;
+        results
+            .pop()
+            .unwrap_or_else(|| Err(PduError::Malformed("no event to verify".to_owned())))
+    }
+
     /// The IDs of the state of `room_id` at `event_id`, and of its auth chain.
     ///
     /// The IDs are not checked: they only say what to fetch.

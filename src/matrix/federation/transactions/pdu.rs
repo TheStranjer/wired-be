@@ -5,9 +5,12 @@ use std::fmt;
 use futures::future::{BoxFuture, ready};
 use serde_json::Value;
 
-use crate::matrix::{
-    room_version::{SupportedRoomVersion, event_id_for},
-    signing::to_canonical_object,
+use crate::{
+    matrix::{
+        room_version::{SupportedRoomVersion, event_id_for},
+        signing::to_canonical_object,
+    },
+    state::AppState,
 };
 
 /// What became of one PDU: its event ID and whether it was accepted.
@@ -26,24 +29,28 @@ pub trait PduHandler: fmt::Debug + Send + Sync {
     /// The event ID comes from hashing the PDU per its room's version, which
     /// only the handler knows, so it returns the ID with the result. `None`
     /// is for a PDU so malformed that it has no ID: it is left out of the
-    /// answer, as Synapse does.
+    /// answer, as Synapse does. `state` is the application state, for the
+    /// database and the federation client.
     fn handle_pdu<'a>(
         &'a self,
+        state: &'a AppState,
         origin: &'a str,
         pdu: &'a Value,
     ) -> BoxFuture<'a, Option<PduOutcome>>;
 }
 
-/// The handler until PDUs are persisted: accepts every PDU and stores nothing.
+/// A handler that accepts every PDU and stores nothing.
 ///
 /// It cannot look up a room's version, so it hashes as the default room
-/// version; the handler that replaces it names the right ID.
+/// version. The real handler is
+/// [`ReceivingPduHandler`](super::receive::ReceivingPduHandler).
 #[derive(Clone, Copy, Debug)]
 pub struct AcceptingPduHandler;
 
 impl PduHandler for AcceptingPduHandler {
     fn handle_pdu<'a>(
         &'a self,
+        _state: &'a AppState,
         _origin: &'a str,
         pdu: &'a Value,
     ) -> BoxFuture<'a, Option<PduOutcome>> {
@@ -63,10 +70,12 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::config::Config;
 
     /// A PDU gets an ID and is accepted.
     #[tokio::test]
     async fn an_event_is_accepted_under_its_hash() {
+        let state = AppState::lazy_for_tests(Config::for_tests());
         let pdu = json!({
             "type": "m.room.message",
             "room_id": "!r:a.test",
@@ -78,7 +87,7 @@ mod tests {
             "auth_events": [],
         });
         let outcome = AcceptingPduHandler
-            .handle_pdu("a.test", &pdu)
+            .handle_pdu(&state, "a.test", &pdu)
             .await
             .expect("an event has an ID");
         assert!(outcome.event_id.starts_with('$'), "a reference hash");
@@ -88,8 +97,11 @@ mod tests {
     /// Something that is not an object has no ID.
     #[tokio::test]
     async fn a_non_object_has_no_id() {
+        let state = AppState::lazy_for_tests(Config::for_tests());
         assert_eq!(
-            AcceptingPduHandler.handle_pdu("a.test", &json!(7)).await,
+            AcceptingPduHandler
+                .handle_pdu(&state, "a.test", &json!(7))
+                .await,
             None,
             "left out"
         );

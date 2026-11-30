@@ -14,6 +14,7 @@
 //! `federation_server.py` (`on_incoming_transaction`).
 
 pub mod pdu;
+pub mod receive;
 mod store;
 
 #[cfg(test)]
@@ -31,7 +32,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tracing::{info, warn};
 
-use self::pdu::{AcceptingPduHandler, PduHandler};
+use self::{pdu::PduHandler, receive::ReceivingPduHandler};
 use super::{auth::FederationRequest, edu::EduHandlers};
 use crate::{matrix::error::MatrixError, state::AppState};
 
@@ -50,10 +51,10 @@ pub struct FederationHandlers {
 }
 
 impl Default for FederationHandlers {
-    /// The handlers until the changes that fill them land: PDUs are accepted unstored.
+    /// The handlers of a running server: PDUs are checked and persisted.
     fn default() -> Self {
         Self {
-            pdu: Arc::new(AcceptingPduHandler),
+            pdu: Arc::new(ReceivingPduHandler::default()),
             edu: EduHandlers::default(),
         }
     }
@@ -107,10 +108,15 @@ fn result_json(result: Result<(), String>) -> Value {
 }
 
 /// Hands every PDU to the PDU handler and builds the answer from the results.
-async fn process_pdus(handlers: &FederationHandlers, origin: &str, pdus: &[Value]) -> Value {
+async fn process_pdus(
+    state: &AppState,
+    handlers: &FederationHandlers,
+    origin: &str,
+    pdus: &[Value],
+) -> Value {
     let mut results = Map::new();
     for pdu in pdus {
-        let Some(outcome) = handlers.pdu.handle_pdu(origin, pdu).await else {
+        let Some(outcome) = handlers.pdu.handle_pdu(state, origin, pdu).await else {
             warn!(%origin, "ignoring a PDU that has no event ID");
             continue;
         };
@@ -164,7 +170,7 @@ async fn receive(
     if let Some(stored) = store::find(&mut db, origin, txn_id).await? {
         return Ok(stored);
     }
-    let response = process_pdus(handlers, origin, &transaction.pdus).await;
+    let response = process_pdus(state, handlers, origin, &transaction.pdus).await;
     process_edus(state, handlers, origin, &transaction.edus).await;
     store::save(&mut db, origin, txn_id, &response).await?;
     db.commit().await.map_err(|err| store::db_failure(&err))?;
