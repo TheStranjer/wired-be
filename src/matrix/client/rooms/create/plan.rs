@@ -17,6 +17,8 @@ use crate::matrix::{error::MatrixError, room_version::SupportedRoomVersion};
 const MEMBER: &str = "m.room.member";
 /// The `m.room.power_levels` event type.
 const POWER_LEVELS: &str = "m.room.power_levels";
+/// The `m.room.canonical_alias` event type.
+const CANONICAL_ALIAS: &str = "m.room.canonical_alias";
 /// The `power_level` of an `m.room.tombstone` in room versions before 12.
 const TOMBSTONE_LEVEL: u32 = 100;
 /// The `power_level` of an `m.room.tombstone` in v12, which must exceed `state_default`.
@@ -77,6 +79,8 @@ pub(super) struct Step {
     pub(super) state_key: String,
     /// The event content.
     pub(super) content: Value,
+    /// Whether the room's new alias is made just before this event is sent.
+    pub(super) claims_alias: bool,
 }
 
 impl Step {
@@ -86,6 +90,15 @@ impl Step {
             kind: kind.to_owned(),
             state_key: state_key.to_owned(),
             content,
+            claims_alias: false,
+        }
+    }
+
+    /// The canonical alias event that names `alias`, sent once the alias exists.
+    fn canonical_alias(alias: &str) -> Self {
+        Self {
+            claims_alias: true,
+            ..Self::new(CANONICAL_ALIAS, "", json!({"alias": alias}))
         }
     }
 }
@@ -101,6 +114,8 @@ pub(super) struct Plan {
     pub(super) create_content: Value,
     /// The events after the create event, in the order they are sent.
     pub(super) steps: Vec<Step>,
+    /// The full alias to make for the room, when the request named one.
+    pub(super) alias: Option<String>,
 }
 
 /// The presets of `/createRoom`.
@@ -356,20 +371,23 @@ fn invite_steps(invitees: &[String], is_direct: bool) -> Vec<Step> {
 
 /// The events to send for `body`, with `creator` as the creating user.
 ///
+/// `alias` is the full alias to make for the room, already checked: its
+/// canonical alias event follows the power levels.
+///
 /// # Errors
 ///
 /// `M_UNSUPPORTED_ROOM_VERSION` for a room version this server does not run;
 /// `M_INVALID_PARAM` for an unknown preset or visibility or a malformed user
-/// ID; `M_UNKNOWN` for `room_alias_name` and `invite_3pid`, which are not
-/// supported yet.
-pub(super) fn plan(body: &CreateRoomBody, creator: &str) -> Result<Plan, MatrixError> {
+/// ID; `M_UNKNOWN` for `invite_3pid`, which is not supported yet.
+pub(super) fn plan(
+    body: &CreateRoomBody,
+    creator: &str,
+    alias: Option<&str>,
+) -> Result<Plan, MatrixError> {
     let version = body.room_version.as_deref().map_or(
         Ok(SupportedRoomVersion::DEFAULT),
         SupportedRoomVersion::parse,
     )?;
-    if body.room_alias_name.is_some() {
-        return Err(unsupported("aliases not supported yet"));
-    }
     if !body.invite_3pid.is_empty() {
         return Err(unsupported("third-party invites not supported yet"));
     }
@@ -393,6 +411,7 @@ pub(super) fn plan(body: &CreateRoomBody, creator: &str) -> Result<Plan, MatrixE
             power_levels(body, version, preset, creator, trusted),
         ),
     ];
+    steps.extend(alias.map(Step::canonical_alias));
     steps.extend(preset_steps(preset));
     steps.extend(
         body.initial_state
@@ -413,6 +432,7 @@ pub(super) fn plan(body: &CreateRoomBody, creator: &str) -> Result<Plan, MatrixE
         is_public: public,
         create_content: create_content(body, version, creator, trusted)?,
         steps,
+        alias: alias.map(str::to_owned),
     })
 }
 
@@ -432,7 +452,7 @@ mod tests {
 
     /// The plan of the body `value`.
     fn planned(value: &Value) -> Plan {
-        plan(&body(value), ALICE).expect("the request plans")
+        plan(&body(value), ALICE, None).expect("the request plans")
     }
 
     /// The event types of a plan, in order.
@@ -634,8 +654,36 @@ mod tests {
     }
 
     #[test]
+    fn an_alias_adds_a_canonical_alias_step_after_the_power_levels() {
+        let plan = plan(&body(&json!({})), ALICE, Some("#pub:example.test")).expect("plans");
+
+        assert_eq!(
+            kinds(&plan).into_iter().take(3).collect::<Vec<_>>(),
+            [
+                "m.room.member",
+                "m.room.power_levels",
+                "m.room.canonical_alias"
+            ],
+            "the alias event is third"
+        );
+        let step = plan.steps.get(2).expect("the third step");
+        assert_eq!(
+            step.content,
+            json!({"alias": "#pub:example.test"}),
+            "it names the alias"
+        );
+        assert!(step.claims_alias, "the alias is made before it is sent");
+        assert_eq!(plan.alias.as_deref(), Some("#pub:example.test"), "the plan");
+        assert!(
+            planned(&json!({})).alias.is_none(),
+            "no alias without a request"
+        );
+    }
+
+    #[test]
     fn bad_requests_are_refused() {
-        let refused = |value: Value| plan(&body(&value), ALICE).expect_err("the request fails");
+        let refused =
+            |value: Value| plan(&body(&value), ALICE, None).expect_err("the request fails");
 
         assert_eq!(
             refused(json!({"room_version": "1"})).errcode,
@@ -656,16 +704,6 @@ mod tests {
             refused(json!({"invite": ["bob"]})).errcode,
             "M_INVALID_PARAM",
             "a malformed user ID"
-        );
-        let alias = refused(json!({"room_alias_name": "pub"}));
-        assert_eq!(
-            (alias.status, alias.errcode, alias.error.as_str()),
-            (
-                StatusCode::BAD_REQUEST,
-                "M_UNKNOWN",
-                "aliases not supported yet"
-            ),
-            "an alias is not supported yet"
         );
         assert_eq!(
             refused(json!({"invite_3pid": [{}]})).errcode,

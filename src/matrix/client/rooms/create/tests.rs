@@ -19,7 +19,7 @@ use crate::{
     config::{Config, Toggle},
     matrix::{media::test_rig::with_matrix, rate_limit::MATRIX_JOIN},
     models::{
-        matrix_account, matrix_device, matrix_room_state, matrix_state_group,
+        matrix_account, matrix_device, matrix_room_alias, matrix_room_state, matrix_state_group,
         oauth_app::{NewOauthApp, create as create_app},
         oauth_token::{NewToken, create_token},
     },
@@ -491,21 +491,86 @@ async fn unsupported_version_is_refused_and_nothing_is_stored() {
 }
 
 #[tokio::test]
-async fn alias_is_refused_until_aliases_exist() {
+async fn alias_name_makes_the_alias_and_publishes_it() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = quiet_state(db.pool());
     let alice = signed(db.pool(), &state, "mk_alias").await;
+    let alias = format!("#thepub:{}", state.config.matrix.server_name);
+
+    let room = create_ok(&state, &alice, &json!({"room_alias_name": "thepub"})).await;
+
+    let stored = matrix_room_alias::get(&state.db, &alias)
+        .await
+        .expect("the alias reads")
+        .expect("the alias exists");
+    assert_eq!(
+        (stored.room_id.as_str(), stored.creator.as_str()),
+        (room.as_str(), alice.user_id.as_str()),
+        "the alias names the room and the creator"
+    );
+    assert_eq!(
+        current(&state, &room, "m.room.canonical_alias", "").await,
+        json!({"alias": alias}),
+        "the canonical alias event names it"
+    );
+    let order = event_order(&state, &room).await;
+    assert_eq!(
+        order
+            .iter()
+            .map(|(kind, _)| kind.as_str())
+            .take(4)
+            .collect::<Vec<_>>(),
+        [
+            "m.room.create",
+            "m.room.member",
+            "m.room.power_levels",
+            "m.room.canonical_alias"
+        ],
+        "the alias event follows the power levels"
+    );
+}
+
+#[tokio::test]
+async fn a_taken_alias_name_is_refused_before_a_room_is_made() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let alice = signed(db.pool(), &state, "mk_alias_taken").await;
+    let _first = create_ok(&state, &alice, &json!({"room_alias_name": "dup"})).await;
 
     let (status, answer) = create(
         &state,
         Some(&alice.bearer),
-        &json!({"room_alias_name": "thepub"}),
+        &json!({"room_alias_name": "dup"}),
     )
     .await;
 
-    assert_eq!(status, StatusCode::BAD_REQUEST, "400");
+    assert_eq!(status, StatusCode::CONFLICT, "409");
     assert_eq!(answer["errcode"], "M_UNKNOWN", "errcode");
-    assert_eq!(answer["error"], "aliases not supported yet", "message");
+    assert_eq!(answer["error"], "Room alias already exists", "message");
+    let rooms: i64 = sqlx::query_scalar("SELECT count(*) FROM matrix_rooms")
+        .fetch_one(db.pool())
+        .await
+        .expect("the count reads");
+    assert_eq!(rooms, 1, "only the first room exists");
+}
+
+#[tokio::test]
+async fn a_bad_alias_name_is_refused_and_nothing_is_stored() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let alice = signed(db.pool(), &state, "mk_alias_bad").await;
+
+    for name in ["Upper", "has space", "with:colon", "#hash", ""] {
+        let (status, answer) = create(
+            &state,
+            Some(&alice.bearer),
+            &json!({"room_alias_name": name}),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}: 400");
+        assert_eq!(answer["errcode"], "M_INVALID_PARAM", "{name:?}: errcode");
+    }
     let events: i64 = sqlx::query_scalar("SELECT count(*) FROM matrix_events")
         .fetch_one(db.pool())
         .await

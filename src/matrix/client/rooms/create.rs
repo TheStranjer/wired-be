@@ -10,11 +10,16 @@
 //!
 //! The room's row in `matrix_rooms` is written before its first event, and
 //! the events are not one transaction: a request that fails half way leaves
-//! the room as far as it got. Not supported yet, and refused with 400
-//! `M_UNKNOWN` before anything is written: `room_alias_name` (alias creation
-//! is not part of this endpoint) and `invite_3pid`. An invitee on another
+//! the room as far as it got. `invite_3pid` is not supported yet, and refused
+//! with 400 `M_UNKNOWN` before anything is written. An invitee on another
 //! server only gets a local invite event; sending it on is a separate step.
 //! Rooms count against the join bucket, [`MATRIX_JOIN`].
+//!
+//! A `room_alias_name` is checked before anything is written: 400
+//! `M_INVALID_PARAM` unless it follows the rules of a user localpart, 409
+//! `M_UNKNOWN` when the alias exists. The alias is made once the creator has
+//! joined and the power levels are set, and the `m.room.canonical_alias`
+//! event that names it follows.
 
 mod plan;
 #[cfg(test)]
@@ -27,6 +32,7 @@ use self::plan::{CreateRoomBody, Plan};
 use crate::{
     matrix::{
         auth::MatrixUser,
+        client::directory::alias,
         error::MatrixError,
         events::{
             builder::{BuildRequest, Pdu, build_create_event, build_event},
@@ -38,7 +44,10 @@ use crate::{
         rate_limit::{MATRIX_JOIN, matrix_rate_limit},
         room_version::SupportedRoomVersion,
     },
-    models::matrix_room::{self, NewMatrixRoom},
+    models::{
+        matrix_room::{self, NewMatrixRoom},
+        matrix_room_alias,
+    },
     state::AppState,
 };
 
@@ -58,16 +67,38 @@ async fn create_room(
     caller: MatrixUser,
     MatrixJson(body): MatrixJson<CreateRoomBody>,
 ) -> Result<Json<Value>, MatrixError> {
-    let layout = plan::plan(&body, caller.user_id.as_str())?;
+    let wanted = requested_alias(&state, &body).await?;
+    let layout = plan::plan(&body, caller.user_id.as_str(), wanted.as_deref())?;
     let room_id = make_room(&state, &SystemEventClock, caller.user_id.as_str(), &layout).await?;
     Ok(Json(json!({ "room_id": room_id })))
+}
+
+/// The full alias the request's `room_alias_name` asks for, once it is valid and free.
+///
+/// # Errors
+///
+/// 400 `M_INVALID_PARAM` for a name no user localpart could be, 409
+/// `M_UNKNOWN` for an alias that exists.
+async fn requested_alias(
+    state: &AppState,
+    body: &CreateRoomBody,
+) -> Result<Option<String>, MatrixError> {
+    let Some(name) = body.room_alias_name.as_deref() else {
+        return Ok(None);
+    };
+    alias::check_localpart(state, name)?;
+    let full = alias::full(name, &state.config.matrix.server_name);
+    if matrix_room_alias::get(&state.db, &full).await?.is_some() {
+        return Err(alias::already_exists());
+    }
+    Ok(Some(full))
 }
 
 /// Persists `pdu`, which must be accepted.
 ///
 /// A rejected event is the client's doing (what it asked for is not allowed)
 /// and answers 403; anything else not accepted is a server fault.
-pub(super) async fn persist_accepted(
+pub(in crate::matrix::client) async fn persist_accepted(
     state: &AppState,
     version: SupportedRoomVersion,
     pdu: &Pdu,
@@ -126,6 +157,9 @@ async fn make_room(
     .await?;
     persist_accepted(state, layout.version, &create).await?;
     for step in &layout.steps {
+        if let Some(name) = layout.alias.as_deref().filter(|_| step.claims_alias) {
+            alias::claim(state, name, &create.room_id, creator).await?;
+        }
         let pdu = build_event(
             state,
             clock,
