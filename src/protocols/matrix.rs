@@ -80,6 +80,18 @@ fn is_localpart_char(c: char) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit() || LOCALPART_SPECIALS.contains(c)
 }
 
+/// The Matrix routes, handing `state` to those with a rate limiter.
+#[cfg(feature = "matrix")]
+fn matrix_router(state: &AppState) -> Router<AppState> {
+    crate::matrix::router(state)
+}
+
+/// Without the `matrix` feature the adapter has no routes.
+#[cfg(not(feature = "matrix"))]
+fn matrix_router(_state: &AppState) -> Router<AppState> {
+    Router::new()
+}
+
 /// The queues Matrix enqueues its outbound federation and background work onto.
 const MATRIX_JOB_QUEUES: &[&str] = &[QUEUE_MATRIX_FEDERATION_OUT, QUEUE_MATRIX_BACKGROUND];
 
@@ -109,15 +121,8 @@ impl ProtocolAdapter for Matrix {
     ///
     /// Without the `matrix` feature the adapter exists but is never mounted,
     /// and this is empty.
-    fn router(&self, _state: &AppState) -> Router<AppState> {
-        #[cfg(feature = "matrix")]
-        {
-            crate::matrix::router()
-        }
-        #[cfg(not(feature = "matrix"))]
-        {
-            Router::new()
-        }
+    fn router(&self, state: &AppState) -> Router<AppState> {
+        matrix_router(state)
     }
 
     /// The Matrix job kinds: the presence sweep.

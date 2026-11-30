@@ -1,17 +1,30 @@
 //! Client API login and session endpoints.
 //!
 //! Holds `GET /auth_metadata`, the OAuth 2.0 server metadata document clients
-//! read to sign in. Will also hold `/login`, `/register`, `/logout`, the
-//! `/login` flow listing and the OAuth 2.0 scope handling that ties a token to
-//! a Matrix device.
+//! read to sign in, and the password login for bots, test suites and older
+//! clients: `/v3/login`, `/v3/logout`, `/v3/logout/all` and `/v3/refresh`.
 
-use axum::{Json, Router, extract::State, routing::get};
+mod login;
+mod logout;
+mod refresh;
+#[cfg(test)]
+mod session_tests;
+
+use axum::{
+    Json, Router,
+    extract::State,
+    routing::{get, post},
+};
 use serde_json::{Value, json};
 
 use crate::{
     config::{Config, MatrixRegistration},
+    matrix::rate_limit::matrix_rate_limit,
     state::AppState,
 };
+
+/// The rate-limit bucket of the login endpoint, the one the OAuth password grant uses too.
+const AUTHENTICATION_BUCKET: &str = "authentication";
 
 /// The account management actions the frontend's account page supports.
 const ACCOUNT_MANAGEMENT_ACTIONS: [&str; 5] = [
@@ -23,8 +36,19 @@ const ACCOUNT_MANAGEMENT_ACTIONS: [&str; 5] = [
 ];
 
 /// The auth area's routes.
-pub fn router() -> Router<AppState> {
-    Router::new().route("/v1/auth_metadata", get(auth_metadata))
+///
+/// `state` is handed to the rate limiter of `POST /v3/login`.
+pub fn router(state: &AppState) -> Router<AppState> {
+    Router::new()
+        .route("/v1/auth_metadata", get(auth_metadata))
+        .route("/v3/login", get(login::flows))
+        .route(
+            "/v3/login",
+            post(login::login).layer(matrix_rate_limit(state, AUTHENTICATION_BUCKET)),
+        )
+        .route("/v3/logout", post(logout::logout))
+        .route("/v3/logout/all", post(logout::logout_all))
+        .route("/v3/refresh", post(refresh::refresh))
 }
 
 /// The absolute URL of `path` on the instance, `path` starting with a slash.
@@ -137,9 +161,9 @@ mod tests {
         );
     }
 
-    /// The router builds with its route.
-    #[test]
-    fn the_router_builds() {
-        let _router: Router<AppState> = router();
+    /// The router builds with its routes.
+    #[tokio::test]
+    async fn the_router_builds() {
+        let _router: Router<AppState> = router(&crate::test_support::lazy_state());
     }
 }

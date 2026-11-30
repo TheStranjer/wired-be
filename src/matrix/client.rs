@@ -10,6 +10,7 @@ pub mod auth;
 pub mod devices;
 pub mod directory;
 pub mod ephemeral;
+pub mod filter;
 pub mod keys;
 pub mod media;
 pub mod membership;
@@ -31,9 +32,11 @@ use axum::Router;
 use crate::state::AppState;
 
 /// The client-server API: every area's router, merged.
-pub fn router() -> Router<AppState> {
+///
+/// `state` is handed to the areas whose routes carry a rate limiter.
+pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
-        .merge(auth::router())
+        .merge(auth::router(state))
         .merge(account::router())
         .merge(rooms::router())
         .merge(membership::router())
@@ -45,6 +48,7 @@ pub fn router() -> Router<AppState> {
         .merge(directory::router())
         .merge(account_data::router())
         .merge(ephemeral::router())
+        .merge(filter::router())
         .merge(keys::router())
         .merge(devices::router())
         .merge(to_device::router())
