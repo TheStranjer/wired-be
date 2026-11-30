@@ -12,13 +12,13 @@ use ruma::CanonicalJsonObject;
 use serde_json::Value;
 use sqlx::PgConnection;
 
-use super::client_format::{EventRef, SerializeContext, to_client_event};
+use super::client_format::{EventRef, SerializeContext, StoredTransaction, to_client_event};
 use crate::{
     error::{AppError, AppResult},
     matrix::{room_version::SupportedRoomVersion, signing},
     models::{
         matrix_event::{self, MatrixEvent},
-        matrix_timeline,
+        matrix_event_txn, matrix_timeline,
     },
 };
 
@@ -35,6 +35,51 @@ use crate::{
 pub async fn render_events(
     conn: &mut PgConnection,
     device_id: Option<&str>,
+    events: &[MatrixEvent],
+    now_ms: i64,
+) -> AppResult<Vec<Value>> {
+    render_with(conn, device_id, &HashMap::new(), events, now_ms).await
+}
+
+/// The device and user whose own events carry their `unsigned.transaction_id`.
+#[derive(Clone, Copy, Debug)]
+pub struct Requester<'a> {
+    /// The full Matrix user ID of the requester.
+    pub user_id: &'a str,
+    /// The requesting device.
+    pub device_id: &'a str,
+}
+
+/// [`render_events`] for a requester: the events the device sent carry their `transaction_id`.
+///
+/// # Errors
+///
+/// As [`render_events`].
+pub async fn render_events_for(
+    conn: &mut PgConnection,
+    requester: Requester<'_>,
+    events: &[MatrixEvent],
+    now_ms: i64,
+) -> AppResult<Vec<Value>> {
+    let ids: Vec<String> = events.iter().map(|event| event.event_id.clone()).collect();
+    let transactions =
+        matrix_event_txn::txn_id_for(&mut *conn, requester.user_id, requester.device_id, &ids)
+            .await?;
+    render_with(
+        conn,
+        Some(requester.device_id),
+        &transactions,
+        events,
+        now_ms,
+    )
+    .await
+}
+
+/// [`render_events`] given the transaction ids of the events the device sent.
+async fn render_with(
+    conn: &mut PgConnection,
+    device_id: Option<&str>,
+    transactions: &HashMap<String, String>,
     events: &[MatrixEvent],
     now_ms: i64,
 ) -> AppResult<Vec<Value>> {
@@ -60,10 +105,25 @@ pub async fn render_events(
             .map(|event| (event.event_id.clone(), event))
             .collect()
     };
+    let lookups = Lookups {
+        versions: &versions,
+        redactions: &redactions,
+        transactions,
+    };
     events
         .iter()
-        .map(|event| render_one(event, &versions, &redactions, device_id, now_ms))
+        .map(|event| render_one(event, &lookups, device_id, now_ms))
         .collect()
+}
+
+/// What rendering reads besides the event: the batched lookups.
+struct Lookups<'a> {
+    /// Each room's version, by room ID.
+    versions: &'a HashMap<String, String>,
+    /// The redaction events of the redacted events, by event ID.
+    redactions: &'a HashMap<String, MatrixEvent>,
+    /// The transaction ids of the events the requesting device sent, by event ID.
+    transactions: &'a HashMap<String, String>,
 }
 
 /// The PDU stored in `event`.
@@ -75,12 +135,11 @@ fn pdu_of(event: &MatrixEvent) -> AppResult<CanonicalJsonObject> {
 /// The `ClientEvent` of one event, given the batched lookups.
 fn render_one(
     event: &MatrixEvent,
-    versions: &HashMap<String, String>,
-    redactions: &HashMap<String, MatrixEvent>,
+    lookups: &Lookups<'_>,
     device_id: Option<&str>,
     now_ms: i64,
 ) -> AppResult<Value> {
-    let raw = versions.get(&event.room_id).ok_or_else(|| {
+    let raw = lookups.versions.get(&event.room_id).ok_or_else(|| {
         AppError::Internal(format!("room {} has no stored version", event.room_id))
     })?;
     let room_version = SupportedRoomVersion::parse(raw).map_err(|err| {
@@ -93,7 +152,7 @@ fn render_one(
     let redaction_pdu = event
         .redacted_by
         .as_ref()
-        .and_then(|id| redactions.get(id))
+        .and_then(|id| lookups.redactions.get(id))
         .map(pdu_of)
         .transpose()?;
     let redaction = event
@@ -110,7 +169,12 @@ fn render_one(
         room_version,
         now_ms,
         requesting_device: device_id,
-        transaction: None,
+        transaction: device_id
+            .zip(lookups.transactions.get(&event.event_id))
+            .map(|(device, txn_id)| StoredTransaction {
+                device_id: device,
+                txn_id,
+            }),
         previous_state: None,
         redaction,
     };

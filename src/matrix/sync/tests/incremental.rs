@@ -1,0 +1,250 @@
+//! Tests of an incremental sync (with `since`).
+
+use serde_json::{Value, json};
+
+use super::support::{
+    DEVICE, Room, filter_query, joined, next_batch, ok_sync, other_device, sorted, state_ids,
+    timeline_ids, world,
+};
+use crate::{
+    matrix::sync::token::TopologicalToken,
+    models::{
+        matrix_event,
+        matrix_event_txn::{self, EventTxn},
+    },
+};
+
+/// The event `event_id` of the timeline of `room` in `body`.
+fn timeline_event<'a>(body: &'a Value, room: &Room, event_id: &str) -> &'a Value {
+    joined(body, room)["timeline"]["events"]
+        .as_array()
+        .expect("timeline events")
+        .iter()
+        .find(|event| event["event_id"] == event_id)
+        .expect("the event is in the timeline")
+}
+
+#[tokio::test]
+async fn a_new_message_arrives_in_the_next_sync_only() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let alice = world.alice.mxid.clone();
+    let room = world.room().await;
+    let initial = ok_sync(&world.state, &world.alice, None, "").await;
+    let since = next_batch(&initial);
+
+    let message = world.message(&room, &alice, "news").await;
+    let body = ok_sync(&world.state, &world.alice, Some(&since), "").await;
+
+    assert_eq!(
+        timeline_ids(&body, &room),
+        vec![message],
+        "just the new event"
+    );
+    let entry = joined(&body, &room);
+    assert_eq!(entry["timeline"]["limited"], json!(false), "it all fits");
+    assert_eq!(entry["state"], json!({"events": []}), "no state changed");
+    assert_ne!(next_batch(&body), since, "the position moved on");
+
+    let again = ok_sync(&world.state, &world.alice, Some(&next_batch(&body)), "").await;
+    assert_eq!(again["rooms"]["join"], json!({}), "nothing is new any more");
+    assert_eq!(next_batch(&again), next_batch(&body), "the position holds");
+}
+
+#[tokio::test]
+async fn a_limited_incremental_timeline_has_a_prev_batch() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let alice = world.alice.mxid.clone();
+    let room = world.room().await;
+    let since = next_batch(&ok_sync(&world.state, &world.alice, None, "").await);
+    let _one = world.message(&room, &alice, "one").await;
+    let two = world.message(&room, &alice, "two").await;
+    let three = world.message(&room, &alice, "three").await;
+    let filter = filter_query(&json!({"room": {"timeline": {"limit": 2}}}));
+
+    let body = ok_sync(&world.state, &world.alice, Some(&since), &filter).await;
+
+    assert_eq!(
+        timeline_ids(&body, &room),
+        vec![two.clone(), three],
+        "the newest two events"
+    );
+    let entry = joined(&body, &room);
+    assert_eq!(
+        entry["timeline"]["limited"],
+        json!(true),
+        "one was left out"
+    );
+    let first = matrix_event::get(&world.state.db, &two)
+        .await
+        .expect("the event reads")
+        .expect("the event is stored");
+    let prev: TopologicalToken = entry["timeline"]["prev_batch"]
+        .as_str()
+        .expect("a prev_batch")
+        .parse()
+        .expect("a topological token");
+    assert_eq!(
+        (i64::try_from(prev.topological), i64::try_from(prev.stream)),
+        (Ok(first.topological_ordering), Ok(first.stream_ordering)),
+        "prev_batch precedes the first event of the timeline"
+    );
+    assert_eq!(
+        entry["state"],
+        json!({"events": []}),
+        "messages are no state"
+    );
+}
+
+#[tokio::test]
+async fn a_state_change_before_the_timeline_appears_in_the_state() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let alice = world.alice.mxid.clone();
+    let room = world.room().await;
+    let since = next_batch(&ok_sync(&world.state, &world.alice, None, "").await);
+    let topic = world.topic(&room, "a new topic").await;
+    let _one = world.message(&room, &alice, "one").await;
+    let two = world.message(&room, &alice, "two").await;
+    let filter = filter_query(&json!({"room": {"timeline": {"limit": 1}}}));
+
+    let body = ok_sync(&world.state, &world.alice, Some(&since), &filter).await;
+
+    assert_eq!(
+        timeline_ids(&body, &room),
+        vec![two],
+        "only the last message"
+    );
+    assert_eq!(
+        state_ids(&body, &room),
+        vec![topic],
+        "the topic change is in the state, as the timeline starts after it"
+    );
+}
+
+#[tokio::test]
+async fn a_state_change_in_the_timeline_is_not_repeated_in_the_state() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let alice = world.alice.mxid.clone();
+    let room = world.room().await;
+    let since = next_batch(&ok_sync(&world.state, &world.alice, None, "").await);
+    let topic = world.topic(&room, "a new topic").await;
+    let message = world.message(&room, &alice, "one").await;
+
+    let body = ok_sync(&world.state, &world.alice, Some(&since), "").await;
+
+    assert_eq!(
+        timeline_ids(&body, &room),
+        vec![topic, message],
+        "the topic event is in the timeline"
+    );
+    assert!(
+        state_ids(&body, &room).is_empty(),
+        "so the state has no delta"
+    );
+}
+
+#[tokio::test]
+async fn full_state_sends_the_whole_state_of_every_room() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let alice = world.alice.mxid.clone();
+    let busy = world.room().await;
+    let quiet = world.room().await;
+    let since = next_batch(&ok_sync(&world.state, &world.alice, None, "").await);
+    let message = world.message(&busy, &alice, "news").await;
+
+    let body = ok_sync(&world.state, &world.alice, Some(&since), "full_state=true").await;
+
+    assert_eq!(timeline_ids(&body, &busy), vec![message], "the new message");
+    assert_eq!(
+        state_ids(&body, &busy),
+        sorted(busy.setup.clone()),
+        "the room's whole state"
+    );
+    assert!(
+        timeline_ids(&body, &quiet).is_empty(),
+        "the quiet room is listed with an empty timeline"
+    );
+    assert_eq!(
+        state_ids(&body, &quiet),
+        sorted(quiet.setup.clone()),
+        "and its whole state"
+    );
+}
+
+#[tokio::test]
+async fn a_room_joined_since_is_sent_whole() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let alice = world.alice.mxid.clone();
+    let bob = world.bob.mxid.clone();
+    let room = world.room().await;
+    let _early = world.message(&room, &alice, "early").await;
+    let since = next_batch(&ok_sync(&world.state, &world.bob, None, "").await);
+    let late = world.message(&room, &alice, "late").await;
+    let join = world.join(&room, &bob).await;
+    let filter = filter_query(&json!({"room": {"timeline": {"limit": 2}}}));
+
+    let body = ok_sync(&world.state, &world.bob, Some(&since), &filter).await;
+
+    assert_eq!(
+        timeline_ids(&body, &room),
+        vec![late, join],
+        "the newest events"
+    );
+    assert_eq!(
+        joined(&body, &room)["timeline"]["limited"],
+        json!(true),
+        "older events exist"
+    );
+    assert_eq!(
+        state_ids(&body, &room),
+        sorted(room.setup.clone()),
+        "Bob never had the room, so he gets its state"
+    );
+}
+
+#[tokio::test]
+async fn transaction_id_is_shown_to_the_sending_device_only() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let alice = world.alice.mxid.clone();
+    let bob = world.bob.mxid.clone();
+    let room = world.room().await;
+    let _join = world.join(&room, &bob).await;
+    let since = next_batch(&ok_sync(&world.state, &world.alice, None, "").await);
+    let mine = world.message(&room, &alice, "mine").await;
+    matrix_event_txn::record(
+        &world.state.db,
+        &EventTxn {
+            user: &alice,
+            device: DEVICE,
+            txn: "txn-1",
+            event: &mine,
+        },
+    )
+    .await
+    .expect("the transaction records");
+    let second_device = other_device(db.pool(), &world.alice, "DEVICE2").await;
+
+    let sender = ok_sync(&world.state, &world.alice, Some(&since), "").await;
+    let sibling = ok_sync(&world.state, &second_device, Some(&since), "").await;
+    let other_user = ok_sync(&world.state, &world.bob, Some(&since), "").await;
+
+    assert_eq!(
+        timeline_event(&sender, &room, &mine)["unsigned"]["transaction_id"],
+        "txn-1",
+        "the sending device sees its transaction id"
+    );
+    for (who, body) in [("another device", &sibling), ("another user", &other_user)] {
+        assert!(
+            timeline_event(body, &room, &mine)["unsigned"]
+                .get("transaction_id")
+                .is_none(),
+            "{who} does not see it"
+        );
+    }
+}

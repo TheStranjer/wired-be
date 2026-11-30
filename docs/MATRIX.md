@@ -138,6 +138,20 @@ Sync is the spec `GET /_matrix/client/v3/sync`: `since` tokens, filters, long
 polling with `timeout`, `full_state`, `set_presence`, and the room, account
 data, to-device, device-list and one-time-key sections.
 
+The route is `client/sync.rs`; the logic is in `sync/`, one `build_*` function
+per response section, each in its own file and each reading the same
+`SyncContext` (`response.rs` calls them). `rooms.join` (`joined_rooms.rs`) is
+built: an initial sync, a room joined since `since` and `full_state=true` send
+a room whole (the newest `limit` visible events, `limited`, a `prev_batch`
+topological token, and the state at the start of the timeline less the
+timeline's events); an incremental sync sends the rooms with events in
+`(since.rooms, now.rooms]`, with the state delta between `since` and the
+timeline's start. The other sections are empty until they are built. A request
+with a `since` and a `timeout` that finds nothing new subscribes to the
+notifier first, computes, and parks; when woken (or at the timeout, at most
+30 s) it computes once more. `unsigned.transaction_id` comes from
+`matrix_event_txns`, which `/send` fills, and only the sending device sees it.
+
 ### End-to-end encryption
 
 The server stores and relays keys and never decrypts. It holds device keys,

@@ -1,0 +1,15 @@
+//! The `rooms.leave` section of a sync response.
+//!
+//! Empty until it is built; the other sections do not depend on it.
+
+use serde_json::{Map, Value};
+
+use super::context::SyncContext;
+
+/// The `rooms.leave` section: room ID to room.
+///
+/// Empty until its rooms are synced.
+#[must_use]
+pub fn build_left_rooms(_ctx: &SyncContext<'_>) -> Map<String, Value> {
+    Map::new()
+}
