@@ -26,6 +26,7 @@ pub mod send;
 pub mod state;
 pub mod sync;
 pub mod to_device;
+pub mod user_directory;
 pub mod versions;
 
 use axum::Router;
@@ -47,6 +48,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .merge(sync::router())
         .merge(profile::router())
         .merge(directory::router())
+        .merge(user_directory::router(state))
         .merge(account_data::router())
         .merge(ephemeral::router())
         .merge(filter::router())

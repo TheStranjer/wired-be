@@ -1,7 +1,8 @@
 //! Client API directory endpoints.
 //!
-//! Will hold room alias management (`/directory/room/{roomAlias}`), the
-//! public room list (`/publicRooms`) and the user directory search.
+//! Will hold room alias management (`/directory/room/{roomAlias}`) and the
+//! public room list (`/publicRooms`). The user directory search is in
+//! [`user_directory`](super::user_directory).
 
 use axum::Router;
 

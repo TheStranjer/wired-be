@@ -83,6 +83,8 @@ pub mod matrix_server_key;
 pub mod matrix_state_group;
 #[cfg(feature = "matrix")]
 pub mod matrix_typing;
+#[cfg(feature = "matrix")]
+pub mod matrix_user_directory;
 pub mod media_attachment;
 pub mod media_proxy_cache;
 pub mod mention;
