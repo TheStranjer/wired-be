@@ -67,6 +67,8 @@ pub mod matrix_filter;
 #[cfg(feature = "matrix")]
 pub mod matrix_media;
 #[cfg(feature = "matrix")]
+pub mod matrix_media_thumbnail;
+#[cfg(feature = "matrix")]
 pub mod matrix_presence;
 pub mod matrix_profile;
 pub mod matrix_push_rule;

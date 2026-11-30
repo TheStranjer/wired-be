@@ -16,7 +16,8 @@
 //! `application/octet-stream`, the bytes are sniffed with `infer`.
 //!
 //! What a download is served with is in [`headers`]; remote media is not
-//! cached yet, so another server's id is 404 `M_NOT_FOUND`.
+//! cached yet, so another server's id is 404 `M_NOT_FOUND`. An image upload
+//! queues the job that makes its thumbnails, and [`thumbnails`] serves them.
 
 use axum::{
     Json, Router,
@@ -40,13 +41,14 @@ use url::form_urlencoded;
 
 use super::{auth::MatrixUser, error::MatrixError};
 use crate::{
-    models::matrix_media::{self, NewMatrixMedia},
+    models::matrix_media::{self, MatrixMedia, NewMatrixMedia},
     state::AppState,
     uploads,
     util::media_type::essence,
 };
 
 pub mod headers;
+pub mod thumbnails;
 
 #[cfg(test)]
 mod tests;
@@ -177,9 +179,30 @@ async fn upload(
         }
         return Err(err.into());
     }
+    if thumbnails::is_thumbnailable(&content_type) {
+        thumbnails::schedule(&state, server_name, &media_id).await;
+    }
     Ok(Json(
         json!({ "content_uri": format!("mxc://{server_name}/{media_id}") }),
     ))
+}
+
+/// The recorded file `mxc://{server_name}/{media_id}`, if this server holds it.
+///
+/// # Errors
+///
+/// 404 `M_NOT_FOUND` for another server's file or an unknown id.
+async fn local_file(
+    state: &AppState,
+    server_name: &str,
+    media_id: &str,
+) -> Result<MatrixMedia, MatrixError> {
+    if server_name != state.config.matrix.server_name {
+        return Err(MatrixError::not_found(NOT_FOUND_MESSAGE));
+    }
+    matrix_media::get(&state.db, server_name, media_id)
+        .await?
+        .ok_or_else(|| MatrixError::not_found(NOT_FOUND_MESSAGE))
 }
 
 /// Serves the local file `mxc://{server_name}/{media_id}`.
@@ -197,12 +220,7 @@ pub async fn download(
     media_id: &str,
     file_name: Option<&str>,
 ) -> Result<Response, MatrixError> {
-    if server_name != state.config.matrix.server_name {
-        return Err(MatrixError::not_found(NOT_FOUND_MESSAGE));
-    }
-    let row = matrix_media::get(&state.db, server_name, media_id)
-        .await?
-        .ok_or_else(|| MatrixError::not_found(NOT_FOUND_MESSAGE))?;
+    let row = local_file(state, server_name, media_id).await?;
     let bytes = state.uploader.read(&row.storage_key).await?;
     let response_headers =
         headers::download_headers(&row.content_type, file_name.or(row.filename.as_deref()));
