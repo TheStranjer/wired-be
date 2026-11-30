@@ -12,6 +12,8 @@
 //! State never loses a key in Matrix (a key is overwritten, not deleted), so a
 //! delta is a map of entries and has no way to remove one.
 
+use std::collections::BTreeMap;
+
 use ruma::{EventId, events::StateEventType};
 use sqlx::{Connection as _, PgConnection, PgExecutor};
 
@@ -63,6 +65,10 @@ const SET_EVENT_STATE_SQL: &str =
     "INSERT INTO matrix_event_state (event_id, state_before, state_after)
      VALUES ($1, $2, $3)
 ON CONFLICT (event_id) DO NOTHING";
+
+/// [`groups_after`]: the group after each of the events in `$1`.
+const GROUPS_AFTER_SQL: &str =
+    "SELECT event_id, state_after FROM matrix_event_state WHERE event_id = ANY($1)";
 
 /// One row of the state query: `(type, state key, event id)`.
 type EntryRow = (String, String, String);
@@ -220,6 +226,24 @@ pub async fn state_for_event(
     };
     let state = full_state(&mut *conn, group_id).await?;
     Ok(Some(state))
+}
+
+/// The state group after each of `event_ids`, keyed by event ID.
+///
+/// An event with no recorded state is absent from the answer.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`].
+pub async fn groups_after<'e, E: PgExecutor<'e>>(
+    executor: E,
+    event_ids: &[String],
+) -> AppResult<BTreeMap<String, i64>> {
+    let rows = sqlx::query_as::<_, (String, i64)>(GROUPS_AFTER_SQL)
+        .bind(event_ids)
+        .fetch_all(executor)
+        .await?;
+    Ok(rows.into_iter().collect())
 }
 
 /// Records the state groups before and after `event_id`.
