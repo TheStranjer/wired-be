@@ -16,7 +16,7 @@ use super::router;
 use crate::{
     matrix::{
         ephemeral::{
-            fixtures::{ROOM, Signed, join, signed, store_event},
+            fixtures::{ROOM, Signed, fully_read, join, signed, store_event},
             receipts::receipts_since,
         },
         sync::token::StreamPositions,
@@ -140,9 +140,7 @@ async fn fully_read_on_the_receipt_endpoint_is_a_marker() {
     .await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
-    let marker = matrix_receipt::fully_read(db.pool(), ROOM, &who.user_id)
-        .await
-        .expect("read");
+    let marker = fully_read(db.pool(), ROOM, &who.user_id).await;
     assert_eq!(marker.as_deref(), Some("$e1"), "marker");
     let rows = matrix_receipt::since(db.pool(), &who.user_id, &[ROOM.to_owned()], 0)
         .await
@@ -165,9 +163,7 @@ async fn read_markers_set_everything() {
     .await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
-    let marker = matrix_receipt::fully_read(db.pool(), ROOM, &who.user_id)
-        .await
-        .expect("read");
+    let marker = fully_read(db.pool(), ROOM, &who.user_id).await;
     assert_eq!(marker.as_deref(), Some("$e1"), "marker");
     let rows = matrix_receipt::since(db.pool(), &who.user_id, &[ROOM.to_owned()], 0)
         .await

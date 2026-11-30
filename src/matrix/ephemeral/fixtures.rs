@@ -4,6 +4,7 @@ use serde_json::json;
 use sqlx::PgPool;
 
 use crate::{
+    matrix::sync::account_data::{AccountDataKey, stored_content},
     models::{
         matrix_account, matrix_device,
         matrix_event::{self, NewMatrixEvent},
@@ -147,4 +148,19 @@ pub async fn signed(pool: &PgPool, state: &AppState, nickname: &str) -> Signed {
         token: token.token,
         user_id: format!("@{nickname}:{}", state.config.matrix.server_name),
     }
+}
+
+/// The event `user_id`'s `m.fully_read` marker in `room_id` points at, if one is set.
+///
+/// # Panics
+///
+/// If the database fails.
+pub async fn fully_read(pool: &PgPool, room_id: &str, user_id: &str) -> Option<String> {
+    let key = AccountDataKey {
+        user_id,
+        room_id: Some(room_id),
+        event_type: "m.fully_read",
+    };
+    let content = stored_content(pool, &key).await.expect("the query runs")?;
+    content["event_id"].as_str().map(str::to_owned)
 }

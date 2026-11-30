@@ -9,7 +9,7 @@ use sqlx::PgPool;
 use super::{ReadMarkers, ReceiptRequest, receipts_since, set_read_markers, set_receipt};
 use crate::{
     matrix::{
-        ephemeral::fixtures::{ROOM, join, store_event},
+        ephemeral::fixtures::{ROOM, fully_read, join, store_event},
         error::MatrixError,
         state_handle::MatrixState,
         sync::{notifier::WakeReason, token::StreamPositions},
@@ -218,10 +218,8 @@ async fn read_markers_set_both() {
         .await
         .expect("the markers are set");
 
-    let fully_read = matrix_receipt::fully_read(db.pool(), ROOM, ALICE)
-        .await
-        .expect("read");
-    assert_eq!(fully_read.as_deref(), Some("$e1"), "marker");
+    let marker = fully_read(db.pool(), ROOM, ALICE).await;
+    assert_eq!(marker.as_deref(), Some("$e1"), "marker");
     let content = content_for(db.pool(), ALICE, 0).await;
     assert!(
         content["$e3"]["m.read"][ALICE].is_object(),
@@ -244,9 +242,7 @@ async fn read_markers_set_both() {
         .await
         .expect("marker only");
     set_ok(&state, &request(ALICE, FULLY_READ, "$e2")).await;
-    let moved = matrix_receipt::fully_read(db.pool(), ROOM, ALICE)
-        .await
-        .expect("read");
+    let moved = fully_read(db.pool(), ROOM, ALICE).await;
     assert_eq!(moved.as_deref(), Some("$e2"), "the marker moves freely");
 }
 
@@ -300,9 +296,7 @@ async fn an_unknown_event_is_refused() {
         .await
         .expect_err("refused");
     assert_error(&error, StatusCode::NOT_FOUND, "M_NOT_FOUND");
-    let marker = matrix_receipt::fully_read(db.pool(), ROOM, ALICE)
-        .await
-        .expect("read");
+    let marker = fully_read(db.pool(), ROOM, ALICE).await;
     assert_eq!(marker, None, "the valid half was not applied either");
 }
 

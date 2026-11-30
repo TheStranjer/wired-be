@@ -7,9 +7,9 @@
 //! marker `m.fully_read` is room account data, set through the same
 //! endpoints ([`set_receipt`], [`set_read_markers`]).
 //!
-//! Room account data has no storage of its own yet, so the marker is kept by
-//! [`matrix_receipt::set_marker`] in the receipts table. When account data
-//! lands, store it with `set_account_data` instead and drop that helper.
+//! The marker is stored with [`set_account_data`] as the room's `m.fully_read`
+//! entry, `{"event_id": ...}`, so sync delivers it with the room's account
+//! data; it moves freely and is no receipt.
 //!
 //! Reference: client-server spec, "Receipts" and "Fully read markers".
 
@@ -21,8 +21,14 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::{
-    error::AppResult,
-    matrix::{error::MatrixError, sync::notifier::Wakeup},
+    error::{AppError, AppResult},
+    matrix::{
+        error::MatrixError,
+        sync::{
+            account_data::{AccountDataKey, set_account_data},
+            notifier::Wakeup,
+        },
+    },
     models::{
         matrix_event,
         matrix_receipt::{self, FULLY_READ, MatrixReceipt, NewReceipt, READ, READ_PRIVATE},
@@ -215,31 +221,35 @@ async fn authorize(
     Ok(())
 }
 
+/// Stores the room's `m.fully_read` marker; setting it wakes the user's syncs itself.
+async fn apply_marker(state: &AppState, request: &ReceiptRequest<'_>) -> Result<(), MatrixError> {
+    let key = AccountDataKey {
+        user_id: request.user_id,
+        room_id: Some(request.room_id),
+        event_type: FULLY_READ,
+    };
+    set_account_data(state, &key, &json!({ "event_id": request.event_id }))
+        .await
+        .map_err(AppError::from)?;
+    Ok(())
+}
+
 /// Stores a checked receipt, then runs the federation hook and wakes the waiting syncs.
 ///
 /// A receipt that would move backwards changes nothing and wakes nobody.
 async fn apply(state: &AppState, request: &ReceiptRequest<'_>) -> Result<(), MatrixError> {
-    let marker = request.receipt_type == FULLY_READ;
+    if request.receipt_type == FULLY_READ {
+        return apply_marker(state, request).await;
+    }
     let new = NewReceipt {
         room_id: request.room_id,
         user_id: request.user_id,
         receipt_type: request.receipt_type,
-        thread_id: if marker {
-            ""
-        } else {
-            request.thread_id.unwrap_or("")
-        },
+        thread_id: request.thread_id.unwrap_or(""),
         event_id: request.event_id,
         ts: Utc::now().timestamp_millis(),
     };
-    let stored = if marker {
-        matrix_receipt::set_marker(&state.db, &new)
-            .await
-            .map(Some)?
-    } else {
-        matrix_receipt::advance(&state.db, &new).await?
-    };
-    if stored.is_none() {
+    if matrix_receipt::advance(&state.db, &new).await?.is_none() {
         return Ok(());
     }
     let public = request.receipt_type == READ;
