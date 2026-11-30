@@ -15,7 +15,7 @@ use super::{
     MISSING_CODE, MISSING_REFRESH_TOKEN, TokenReply,
     issue::{
         TokenResponse, authenticate_user, check_account_ready, issue_token, issue_token_on,
-        token_ttl,
+        refresh_pair, token_ttl,
     },
     mfa,
     params::{TokenParams, invalid_credentials, requested_scopes, validate_app},
@@ -184,20 +184,11 @@ pub(super) async fn refresh_token_grant(
         return Err(AppError::BadRequest(MISSING_REFRESH_TOKEN.to_owned()));
     };
     let app = validate_app(state, headers, params.client.pair()).await?;
-    let mut tx = state.db.begin().await?;
-    match rotate_pair(state, &mut tx, &app, refresh_token).await {
-        Ok((fresh, owner)) => {
-            tx.commit().await?;
-            Ok(TokenReply::Issued(Json(TokenResponse::new(
-                fresh,
-                Some(&owner),
-            ))))
-        }
-        Err(refusal) => {
-            tx.rollback().await?;
-            Err(refusal)
-        }
-    }
+    let (fresh, owner) = refresh_pair(state, &app, refresh_token).await?;
+    Ok(TokenReply::Issued(Json(TokenResponse::new(
+        fresh,
+        Some(&owner),
+    ))))
 }
 
 /// The body of [`refresh_token_grant`] on its transaction's connection:
@@ -212,7 +203,7 @@ pub(super) async fn refresh_token_grant(
 /// foreign or lapsed refresh token and for an owner that is gone or
 /// deactivated, [`check_account_ready`]'s 403 for an account that is not
 /// ready to log in, and [`AppError::Database`] for a database failure.
-async fn rotate_pair(
+pub(super) async fn rotate_pair(
     state: &AppState,
     conn: &mut PgConnection,
     app: &OauthApp,

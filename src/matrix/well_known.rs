@@ -67,7 +67,9 @@ fn server_document(config: &Config) -> Value {
 }
 
 /// The `m.homeserver` document of `config`'s instance.
-fn client_document(config: &Config) -> Value {
+///
+/// The login answer carries it as its `well_known` member too.
+pub(crate) fn client_document(config: &Config) -> Value {
     json!({"m.homeserver": {"base_url": config.base_url.trim_end_matches('/')}})
 }
 
