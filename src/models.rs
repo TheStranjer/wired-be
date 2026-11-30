@@ -94,6 +94,8 @@ pub mod matrix_remote_media;
 pub mod matrix_remote_profile;
 pub mod matrix_report;
 #[cfg(feature = "matrix")]
+pub mod matrix_room;
+#[cfg(feature = "matrix")]
 pub mod matrix_room_access;
 #[cfg(feature = "matrix")]
 pub mod matrix_room_state;

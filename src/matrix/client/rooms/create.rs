@@ -1,0 +1,145 @@
+//! `POST /v3/createRoom`: make a room and send its first events.
+//!
+//! The handler asks the plan module for the events the request implies, then sends
+//! them in the spec's order: the `m.room.create` event, the creator's join,
+//! the power levels, the preset's rules, the `initial_state`, the name and
+//! topic, and last the invites. Each is built, with the previous one as its
+//! prev event, and persisted (so authorised) before the next is built, as
+//! Synapse's `_send_events_for_new_room` does. A `visibility` of `public`
+//! marks the room public in `matrix_rooms`.
+//!
+//! The room's row in `matrix_rooms` is written before its first event, and
+//! the events are not one transaction: a request that fails half way leaves
+//! the room as far as it got. Not supported yet, and refused with 400
+//! `M_UNKNOWN` before anything is written: `room_alias_name` (alias creation
+//! is not part of this endpoint) and `invite_3pid`. An invitee on another
+//! server only gets a local invite event; sending it on is a separate step.
+//! Rooms count against the join bucket, [`MATRIX_JOIN`].
+
+mod plan;
+#[cfg(test)]
+mod tests;
+
+use axum::{Json, Router, extract::State, routing::post};
+use serde_json::{Value, json};
+
+use self::plan::{CreateRoomBody, Plan};
+use crate::{
+    matrix::{
+        auth::MatrixUser,
+        error::MatrixError,
+        events::{
+            builder::{BuildRequest, Pdu, build_create_event, build_event},
+            check::Verdict,
+            clock::{EventClock, SystemEventClock},
+            persist::{PersistOptions, PersistOutcome, persist_event},
+        },
+        json::MatrixJson,
+        rate_limit::{MATRIX_JOIN, matrix_rate_limit},
+        room_version::SupportedRoomVersion,
+    },
+    models::matrix_room::{self, NewMatrixRoom},
+    state::AppState,
+};
+
+/// The creation endpoint's routes.
+///
+/// `state` is handed to the rate limiter.
+pub fn router(state: &AppState) -> Router<AppState> {
+    Router::new().route(
+        "/v3/createRoom",
+        post(create_room).layer(matrix_rate_limit(state, MATRIX_JOIN)),
+    )
+}
+
+/// `POST /v3/createRoom`: the new room's ID.
+async fn create_room(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    MatrixJson(body): MatrixJson<CreateRoomBody>,
+) -> Result<Json<Value>, MatrixError> {
+    let layout = plan::plan(&body, caller.user_id.as_str())?;
+    let room_id = make_room(&state, &SystemEventClock, caller.user_id.as_str(), &layout).await?;
+    Ok(Json(json!({ "room_id": room_id })))
+}
+
+/// Persists `pdu`, which must be accepted.
+///
+/// A rejected event is the client's doing (what it asked for is not allowed)
+/// and answers 403; anything else not accepted is a server fault.
+async fn persist_accepted(
+    state: &AppState,
+    version: SupportedRoomVersion,
+    pdu: &Pdu,
+) -> Result<(), MatrixError> {
+    let outcome = persist_event(state, version, pdu, PersistOptions::default()).await?;
+    match outcome {
+        PersistOutcome::Persisted {
+            verdict: Verdict::Accepted,
+            ..
+        } => Ok(()),
+        PersistOutcome::Persisted {
+            verdict: Verdict::Rejected { reason },
+            ..
+        } => Err(MatrixError::forbidden(&format!(
+            "The room could not be set up: {reason}"
+        ))),
+        PersistOutcome::Persisted {
+            verdict: Verdict::SoftFailed { reason },
+            ..
+        } => Err(MatrixError::unknown(&format!(
+            "A new room's event was soft-failed: {reason}"
+        ))),
+        PersistOutcome::AlreadyKnown => Err(MatrixError::unknown(
+            "A new room's event was stored already",
+        )),
+    }
+}
+
+/// Creates the room `layout` describes for `creator` and returns its ID.
+async fn make_room(
+    state: &AppState,
+    clock: &dyn EventClock,
+    creator: &str,
+    layout: &Plan,
+) -> Result<String, MatrixError> {
+    let matrix = state
+        .matrix
+        .as_deref()
+        .ok_or_else(|| MatrixError::unknown("Matrix is not enabled"))?;
+    let create = build_create_event(
+        &matrix.signing_key,
+        clock,
+        layout.version,
+        creator,
+        &layout.create_content,
+    )?;
+    matrix_room::insert(
+        &state.db,
+        &NewMatrixRoom {
+            room_id: &create.room_id,
+            room_version: layout.version.as_str(),
+            creator,
+            is_public: layout.is_public,
+        },
+    )
+    .await?;
+    persist_accepted(state, layout.version, &create).await?;
+    for step in &layout.steps {
+        let pdu = build_event(
+            state,
+            clock,
+            &BuildRequest {
+                room_id: &create.room_id,
+                sender: creator,
+                event_type: &step.kind,
+                state_key: Some(&step.state_key),
+                content: &step.content,
+                redacts: None,
+            },
+        )
+        .await?;
+        persist_accepted(state, layout.version, &pdu).await?;
+    }
+    Ok(create.room_id)
+}
