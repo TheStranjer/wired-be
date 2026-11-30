@@ -58,8 +58,23 @@ impl From<reqwest::Error> for HttpError {
         if let Some(reason) = ssrf::blocked_reason(&err) {
             return Self::Blocked(reason);
         }
-        Self::Connect(err.to_string())
+        Self::Connect(describe(&err))
     }
+}
+
+/// `err`'s message followed by each underlying cause, `: ` apart.
+///
+/// `reqwest` keeps the reason a connection failed (a refused socket, a bad
+/// certificate, a DNS failure) in the source chain, not in its own message.
+fn describe(err: &reqwest::Error) -> String {
+    let mut text = err.to_string();
+    let mut cause = err.source();
+    while let Some(inner) = cause {
+        text.push_str(": ");
+        text.push_str(&inner.to_string());
+        cause = inner.source();
+    }
+    text
 }
 
 #[cfg(test)]

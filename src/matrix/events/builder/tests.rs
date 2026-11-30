@@ -15,7 +15,10 @@ use crate::{
     config::{Config, MatrixSigningKey},
     matrix::{
         events::clock::FixedEventClock,
-        federation::keyring::{KeyRing, KeyTransport, TransportError},
+        federation::{
+            client::FederationClient,
+            keyring::{KeyRing, KeyTransport, TransportError},
+        },
         signing::Outcome,
         state_handle::MatrixState,
         sync::notifier::MatrixNotifier,
@@ -85,9 +88,13 @@ impl KeyTransport for NoTransport {
 
 /// An app state over `pool` with Matrix enabled.
 fn app(pool: &PgPool) -> AppState {
+    let signing_key = Arc::new(key());
+    let federation =
+        FederationClient::for_tests(pool, Arc::clone(&signing_key), &Config::for_tests().matrix);
     AppState {
         matrix: Some(Arc::new(MatrixState {
-            signing_key: key(),
+            signing_key,
+            federation,
             notifier: MatrixNotifier::new(pool),
             key_ring: KeyRing::new(pool.clone(), Arc::new(NoTransport), Vec::new()),
             state_res_permits: Semaphore::new(1),

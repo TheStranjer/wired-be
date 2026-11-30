@@ -5,6 +5,7 @@
 
 pub mod auth;
 pub mod backfill;
+pub mod client;
 pub mod events;
 pub mod hierarchy;
 pub mod invites;

@@ -1,0 +1,506 @@
+//! The client every outbound Matrix federation request goes through.
+//!
+//! [`FederationClient`] sends JSON requests to other homeservers:
+//! [`get_json`](FederationClient::get_json),
+//! [`put_json`](FederationClient::put_json) and
+//! [`post_json`](FederationClient::post_json). Each call:
+//!
+//! 1. refuses when federation is off (`MATRIX_FEDERATION=false`) or the
+//!    destination is this server;
+//! 2. resolves the server name ([`Resolver`]) to a host and port, with the
+//!    `Host` header to send;
+//! 3. signs the request ([`sign_request`]) and sends it over [`HttpClient`],
+//!    so its SSRF guard applies, with a total timeout (60 s unless the call
+//!    overrides it) and a cap on the response (10 MiB, or 50 MiB for the
+//!    join and state endpoints, see [`CallOptions::large`]);
+//! 4. turns a success into its JSON and an error response into
+//!    [`FederationError::Remote`], with the `errcode` and `error` of the
+//!    Matrix error body; network, TLS, timeout and DNS failures have their
+//!    own variants;
+//! 5. logs one `warn` event for a failure, with the `destination`, the `path`
+//!    and the error `kind`.
+//!
+//! The connection goes to the host the resolver chose, so the TLS name the
+//! server must present is that host. For a server whose SRV record points
+//! at another host, that is the target and not the server name the spec asks
+//! for: `reqwest` cannot connect to one host and present another name.
+//!
+//! # Destination health
+//!
+//! A destination that is unreachable or answers 5xx goes into back-off (see
+//! [`backoff`]): [`is_backing_off`](FederationClient::is_backing_off) says
+//! so, for the callers that queue work and would rather wait. Calls made
+//! while it is backing off are still sent, for a join a user is waiting on;
+//! a failure while it is already backing off does not lengthen the
+//! interval. A success, or any answer below 500, ends the back-off.
+//!
+//! Reference: Synapse `synapse/http/matrixfederationclient.py`.
+
+pub mod backoff;
+pub mod error;
+
+#[cfg(test)]
+mod tests;
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use reqwest::Method;
+use serde_json::Value;
+use sqlx::PgPool;
+use tracing::warn;
+
+use self::backoff::{next_interval, random_jitter};
+use super::{
+    auth::sign_request,
+    resolve::{Destination, Resolver},
+};
+use crate::{
+    config::MatrixConfig,
+    http_client::{HttpClient, HttpResponse, RequestSpec},
+    matrix::signing_key::ServerSigningKey,
+    models::matrix_destination::{self, Failure},
+    rate_limit::{Clock, SystemClock},
+};
+
+pub use self::error::FederationError;
+
+/// The response cap of an ordinary call: 10 MiB.
+pub const DEFAULT_MAX_BYTES: usize = 10 * 1024 * 1024;
+/// The response cap of the join and state endpoints: 50 MiB.
+pub const LARGE_MAX_BYTES: usize = 50 * 1024 * 1024;
+/// The total time an ordinary call may take: 60 seconds.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How one call is limited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallOptions {
+    /// The most response-body bytes accepted.
+    pub max_bytes: usize,
+    /// The total time allowed, response body included.
+    pub timeout: Duration,
+}
+
+impl Default for CallOptions {
+    fn default() -> Self {
+        Self {
+            max_bytes: DEFAULT_MAX_BYTES,
+            timeout: DEFAULT_TIMEOUT,
+        }
+    }
+}
+
+impl CallOptions {
+    /// The limits of the join and state endpoints, whose answers are big.
+    #[must_use]
+    pub const fn large() -> Self {
+        Self {
+            max_bytes: LARGE_MAX_BYTES,
+            timeout: DEFAULT_TIMEOUT,
+        }
+    }
+
+    /// These limits with another `timeout`.
+    #[must_use]
+    pub const fn with_timeout(self, timeout: Duration) -> Self {
+        Self { timeout, ..self }
+    }
+
+    /// These limits with another response cap.
+    #[must_use]
+    pub const fn with_max_bytes(self, max_bytes: usize) -> Self {
+        Self { max_bytes, ..self }
+    }
+}
+
+/// One request to send.
+struct Call<'a> {
+    /// The verb.
+    method: Method,
+    /// The server name the request goes to.
+    destination: &'a str,
+    /// The path and query, beginning with `/`.
+    path: &'a str,
+    /// The JSON body, if any.
+    body: Option<&'a Value>,
+    /// The limits of the call.
+    options: &'a CallOptions,
+}
+
+/// A point on the clock paired with the wall time it stood at.
+#[derive(Clone, Copy, Debug)]
+struct Epoch {
+    /// The clock reading when the client was made.
+    start: Instant,
+    /// The Unix time in milliseconds then.
+    unix_ms: i64,
+}
+
+/// Sends signed JSON requests to other homeservers.
+#[derive(Debug)]
+pub struct FederationClient {
+    /// Where destination health is kept.
+    pool: PgPool,
+    /// Sends the requests, behind its SSRF guard.
+    http: HttpClient,
+    /// Finds where a server name connects.
+    resolver: Resolver,
+    /// Signs the requests.
+    key: Arc<ServerSigningKey>,
+    /// This server's name, which is never a destination.
+    server_name: String,
+    /// Whether anything may be sent (`MATRIX_FEDERATION`).
+    enabled: bool,
+    /// `https`, except in tests that talk to a plain-HTTP mock.
+    scheme: &'static str,
+    /// Ages the back-off.
+    clock: Arc<dyn Clock>,
+    /// Turns the clock into Unix time.
+    epoch: Epoch,
+}
+
+impl FederationClient {
+    /// A client for the server `config` names, signing with `key`.
+    ///
+    /// Requests go through `http` to what `resolver` finds; `pool` keeps the
+    /// health of the destinations.
+    #[must_use]
+    pub fn new(
+        pool: PgPool,
+        http: HttpClient,
+        resolver: Resolver,
+        key: Arc<ServerSigningKey>,
+        config: &MatrixConfig,
+    ) -> Self {
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        Self {
+            pool,
+            http,
+            resolver,
+            key,
+            server_name: config.server_name.clone(),
+            enabled: config.federation.get(),
+            scheme: "https",
+            epoch: Epoch::at(clock.as_ref()),
+            clock,
+        }
+    }
+
+    /// A client that reaches nobody, for tests that only need one to exist.
+    #[cfg(test)]
+    #[must_use]
+    pub fn for_tests(pool: &PgPool, key: Arc<ServerSigningKey>, config: &MatrixConfig) -> Self {
+        let http = HttpClient::new_for_tests("Wired (https://wired.test)");
+        let resolver = Resolver::new(http.clone(), Arc::new(test_support::NoDns));
+        Self::new(pool.clone(), http, resolver, key, config)
+    }
+
+    /// This client with `clock` ageing the back-off, so tests can move time.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.epoch = Epoch::at(clock.as_ref());
+        self.clock = clock;
+        self
+    }
+
+    /// `GET`s `path_and_query` from `destination`, with the default limits.
+    ///
+    /// # Errors
+    ///
+    /// A [`FederationError`] for each way the call can fail, see the
+    /// [module docs](self).
+    pub async fn get_json(
+        &self,
+        destination: &str,
+        path_and_query: &str,
+    ) -> Result<Value, FederationError> {
+        self.get_json_with(destination, path_and_query, &CallOptions::default())
+            .await
+    }
+
+    /// `GET`s `path_and_query` from `destination`, within `options`.
+    ///
+    /// # Errors
+    ///
+    /// As [`get_json`](Self::get_json).
+    pub async fn get_json_with(
+        &self,
+        destination: &str,
+        path_and_query: &str,
+        options: &CallOptions,
+    ) -> Result<Value, FederationError> {
+        self.request(&Call {
+            method: Method::GET,
+            destination,
+            path: path_and_query,
+            body: None,
+            options,
+        })
+        .await
+    }
+
+    /// `PUT`s `body` to `path` on `destination`, with the default limits.
+    ///
+    /// # Errors
+    ///
+    /// As [`get_json`](Self::get_json).
+    pub async fn put_json(
+        &self,
+        destination: &str,
+        path: &str,
+        body: &Value,
+    ) -> Result<Value, FederationError> {
+        self.put_json_with(destination, path, body, &CallOptions::default())
+            .await
+    }
+
+    /// `PUT`s `body` to `path` on `destination`, within `options`.
+    ///
+    /// # Errors
+    ///
+    /// As [`get_json`](Self::get_json).
+    pub async fn put_json_with(
+        &self,
+        destination: &str,
+        path: &str,
+        body: &Value,
+        options: &CallOptions,
+    ) -> Result<Value, FederationError> {
+        self.request(&Call {
+            method: Method::PUT,
+            destination,
+            path,
+            body: Some(body),
+            options,
+        })
+        .await
+    }
+
+    /// `POST`s `body` to `path` on `destination`, with the default limits.
+    ///
+    /// # Errors
+    ///
+    /// As [`get_json`](Self::get_json).
+    pub async fn post_json(
+        &self,
+        destination: &str,
+        path: &str,
+        body: &Value,
+    ) -> Result<Value, FederationError> {
+        self.post_json_with(destination, path, body, &CallOptions::default())
+            .await
+    }
+
+    /// `POST`s `body` to `path` on `destination`, within `options`.
+    ///
+    /// # Errors
+    ///
+    /// As [`get_json`](Self::get_json).
+    pub async fn post_json_with(
+        &self,
+        destination: &str,
+        path: &str,
+        body: &Value,
+        options: &CallOptions,
+    ) -> Result<Value, FederationError> {
+        self.request(&Call {
+            method: Method::POST,
+            destination,
+            path,
+            body: Some(body),
+            options,
+        })
+        .await
+    }
+
+    /// Whether `destination` is failing and should be left alone for now.
+    ///
+    /// Callers that queue work check it before sending; a direct call does
+    /// not, and is sent regardless. A database failure counts as not
+    /// backing off.
+    pub async fn is_backing_off(&self, destination: &str) -> bool {
+        let health = match matrix_destination::get(&self.pool, destination).await {
+            Ok(health) => health,
+            Err(err) => {
+                warn!(destination, error = %err, "reading the health of a federation destination failed");
+                return false;
+            }
+        };
+        health.is_some_and(|row| row.is_backing_off(self.now_ms()))
+    }
+
+    /// Sends `call`, logging a failure once and updating the destination's health.
+    async fn request(&self, call: &Call<'_>) -> Result<Value, FederationError> {
+        let outcome = self.attempt(call).await;
+        let failure = outcome.as_ref().err();
+        if let Some(err) = failure {
+            warn!(
+                destination = call.destination,
+                path = call.path,
+                kind = err.kind(),
+                error = %err,
+                "federation request failed"
+            );
+        }
+        if failure.is_none_or(FederationError::is_live_answer) {
+            self.note_success(call.destination).await;
+        } else if failure.is_some_and(FederationError::is_destination_failure) {
+            self.note_failure(call.destination).await;
+        }
+        outcome
+    }
+
+    /// Resolves, signs and sends `call`, and reads the answer.
+    async fn attempt(&self, call: &Call<'_>) -> Result<Value, FederationError> {
+        if !self.enabled {
+            return Err(FederationError::Disabled);
+        }
+        if call.destination.eq_ignore_ascii_case(&self.server_name) {
+            return Err(FederationError::OwnServer);
+        }
+        if !call.path.starts_with('/') {
+            return Err(FederationError::InvalidRequest(
+                "the path does not begin with /".to_owned(),
+            ));
+        }
+        let target = self.resolver.resolve(call.destination).await?;
+        let authorization = sign_request(
+            &self.key,
+            call.method.as_str(),
+            call.path,
+            call.destination,
+            call.body,
+        )
+        .map_err(|err| FederationError::Signing(err.to_string()))?;
+        let body = call
+            .body
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|err| FederationError::InvalidRequest(err.to_string()))?;
+        let url = format!("{}{}", base_url(self.scheme, &target), call.path);
+        let mut headers = vec![
+            ("host", target.host_header.as_str()),
+            ("authorization", authorization.as_str()),
+            ("accept", "application/json"),
+        ];
+        if body.is_some() {
+            headers.push(("content-type", "application/json"));
+        }
+        let response = self
+            .http
+            .execute(RequestSpec {
+                method: call.method.clone(),
+                url: &url,
+                headers: &headers,
+                body,
+                max_bytes: call.options.max_bytes,
+                timeout: Some(call.options.timeout),
+            })
+            .await?;
+        read_answer(&response)
+    }
+
+    /// Ends the back-off of `destination`.
+    async fn note_success(&self, destination: &str) {
+        if let Err(err) = matrix_destination::clear(&self.pool, destination).await {
+            warn!(destination, error = %err, "clearing the health of a federation destination failed");
+        }
+    }
+
+    /// Puts `destination` into back-off, or lengthens it once it has run out.
+    async fn note_failure(&self, destination: &str) {
+        let now = self.now_ms();
+        let health = match matrix_destination::get(&self.pool, destination).await {
+            Ok(health) => health,
+            Err(err) => {
+                warn!(destination, error = %err, "reading the health of a federation destination failed");
+                return;
+            }
+        };
+        if health.is_some_and(|row| row.is_backing_off(now)) {
+            return;
+        }
+        let previous = health.map_or(0, |row| row.retry_interval_ms);
+        let failure = Failure {
+            at_ms: now,
+            retry_interval_ms: next_interval(previous, random_jitter()),
+        };
+        if let Err(err) = matrix_destination::record_failure(&self.pool, destination, failure).await
+        {
+            warn!(destination, error = %err, "recording a federation destination failure failed");
+        }
+    }
+
+    /// The current Unix time in milliseconds, by the client's clock.
+    fn now_ms(&self) -> i64 {
+        self.epoch.now_ms(self.clock.as_ref())
+    }
+}
+
+impl Epoch {
+    /// The reading of `clock` now, paired with the wall time.
+    fn at(clock: &dyn Clock) -> Self {
+        Self {
+            start: clock.now(),
+            unix_ms: chrono::Utc::now().timestamp_millis(),
+        }
+    }
+
+    /// The Unix time in milliseconds `clock` shows now.
+    fn now_ms(&self, clock: &dyn Clock) -> i64 {
+        let elapsed = clock.now().saturating_duration_since(self.start);
+        let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
+        self.unix_ms.saturating_add(elapsed_ms)
+    }
+}
+
+/// `scheme://host:port` of `target`, with an IPv6 literal bracketed.
+fn base_url(scheme: &str, target: &Destination) -> String {
+    let host = &target.host;
+    if host.contains(':') {
+        format!("{scheme}://[{host}]:{}", target.port)
+    } else {
+        format!("{scheme}://{host}:{}", target.port)
+    }
+}
+
+/// The JSON of a success, or the error a failure status carries.
+fn read_answer(response: &HttpResponse) -> Result<Value, FederationError> {
+    if (200..300).contains(&response.status) {
+        response
+            .json::<Value>()
+            .map_err(|err| FederationError::InvalidResponse(err.to_string()))
+    } else {
+        Err(FederationError::from_response(
+            response.status,
+            &response.body,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod test_support {
+    //! What other modules' tests need to hold a [`FederationClient`].
+
+    use std::net::IpAddr;
+
+    use futures::future::BoxFuture;
+
+    use crate::matrix::federation::resolve::{Dns, SrvRecord};
+
+    /// A DNS that knows no name.
+    #[derive(Debug)]
+    pub(super) struct NoDns;
+
+    impl Dns for NoDns {
+        fn srv<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Vec<SrvRecord>> {
+            Box::pin(async { Vec::new() })
+        }
+
+        fn ips<'a>(&'a self, _host: &'a str) -> BoxFuture<'a, Vec<IpAddr>> {
+            Box::pin(async { Vec::new() })
+        }
+    }
+}
