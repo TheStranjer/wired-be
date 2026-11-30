@@ -242,6 +242,16 @@ tests/api/
   limiter takes `&AppState` in `router(state)`.
 - **`federation/<area>.rs`.** The same shape for server-server endpoints. Each
   federation request is authenticated with `X-Matrix` before its handler runs.
+- **`federation/joins.rs`.** Inbound joins to rooms hosted here.
+  `GET /v1/make_join/{roomId}/{userId}` answers an unsigned join template (not
+  stored); a restricted room gets a local user with invite power as
+  `join_authorised_via_users_server`. `PUT /v2/send_join/{roomId}/{eventId}`
+  verifies the signed join (hash, signatures, a user of the origin), adds our
+  signature to a restricted join, persists it through `persist_event`, and
+  streams `{state, auth_chain, event, origin, members_omitted,
+  servers_in_room}` a page of events at a time. `omit_members=true` leaves the
+  member events out of `state` except the joiner's own, the join's auth events
+  and, in a room without a name or alias, five heroes.
 - **`federation/resolve.rs`.** Outbound only: turns a server name into a
   `Destination` (host, port, `Host` header, TLS name) by the spec's
   "Resolving server names" steps. DNS and the well-known fetch are traits so

@@ -20,7 +20,7 @@
 
 mod access;
 mod missing;
-mod stream;
+pub(in crate::matrix::federation) mod stream;
 #[cfg(test)]
 mod tests;
 
