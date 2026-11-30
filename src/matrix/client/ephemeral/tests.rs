@@ -18,6 +18,7 @@ use uuid::Uuid;
 use super::router;
 use crate::{
     config::{Config, Toggle},
+    http_client::HttpClient,
     matrix::state_handle::MatrixState,
     models::{
         matrix_account, matrix_device, matrix_presence,
@@ -36,7 +37,7 @@ const SHARED_ROOM: &str = "!shared:example.test";
 async fn app_state(pool: &PgPool, presence: bool) -> AppState {
     let mut config = Config::for_tests();
     config.matrix.presence = Toggle::new(presence);
-    let matrix = MatrixState::load(pool, &config.matrix)
+    let matrix = MatrixState::load(pool, &config.matrix, &HttpClient::from(&config))
         .await
         .expect("the Matrix state loads");
     AppState {

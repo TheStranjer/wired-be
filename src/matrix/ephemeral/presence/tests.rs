@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::*;
 use crate::{
     config::{Config, Toggle},
+    http_client::HttpClient,
     matrix::{
         state_handle::MatrixState,
         sync::{notifier::WakeReason, token::StreamPositions},
@@ -676,7 +677,7 @@ async fn nothing_is_stored_or_produced_with_presence_off() {
 /// An app state with the Matrix state loaded over `pool`.
 async fn matrix_app_state(pool: &PgPool) -> AppState {
     let config = Config::for_tests();
-    let matrix = MatrixState::load(pool, &config.matrix)
+    let matrix = MatrixState::load(pool, &config.matrix, &HttpClient::from(&config))
         .await
         .expect("the Matrix state loads");
     AppState {
