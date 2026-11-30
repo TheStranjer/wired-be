@@ -11,6 +11,8 @@
 //! * [`query`]: `POST /keys/query`, the device keys of other users.
 //! * [`claim`]: `POST /keys/claim`, one one-time key per device.
 //! * [`remote`]: the hooks for users of other servers.
+//! * [`remote_devices`]: those hooks over federation, with a cache of the
+//!   device lists of remote users that share a room with a local user.
 //! * [`device_list`]: the stream of device-list changes, whom it wakes, and
 //!   what changed for a user between two sync tokens.
 //! * [`to_device`]: the per-device to-device message inbox.
@@ -25,6 +27,7 @@ pub mod device_list;
 pub mod keys;
 pub mod query;
 pub mod remote;
+pub mod remote_devices;
 pub mod to_device;
 pub mod upload;
 pub mod user_devices;

@@ -1,9 +1,9 @@
 //! Hooks for the keys of users on other servers.
 //!
 //! `/keys/query` and `/keys/claim` answer for their own users from the
-//! database and hand every other server's users to a [`RemoteKeys`]. Federation
-//! is not wired in yet, so [`NoRemoteKeys`], the hook the routes use, finds
-//! nothing and never fails.
+//! database and hand every other server's users to a [`RemoteKeys`]. The
+//! routes use [`FederatedKeys`](super::remote_devices::FederatedKeys), which
+//! asks the other servers; [`NoRemoteKeys`] finds nothing and never fails.
 
 use std::{collections::BTreeMap, future::Future};
 
@@ -21,16 +21,39 @@ pub type ClaimRequest = BTreeMap<OwnedUserId, BTreeMap<OwnedDeviceId, String>>;
 /// Per user and device, a JSON value: device keys, or a claimed key.
 pub type KeysByDevice = BTreeMap<OwnedUserId, BTreeMap<OwnedDeviceId, Value>>;
 
+/// Per user, one JSON value: a cross-signing key.
+pub type KeysByUser = BTreeMap<OwnedUserId, Value>;
+
+/// What a server knows of the keys of some of its users.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoteQueryAnswer {
+    /// Each user's devices and their keys.
+    pub devices: KeysByDevice,
+    /// Each user's master key.
+    pub master: KeysByUser,
+    /// Each user's self-signing key.
+    pub self_signing: KeysByUser,
+}
+
+impl From<KeysByDevice> for RemoteQueryAnswer {
+    fn from(devices: KeysByDevice) -> Self {
+        Self {
+            devices,
+            ..Self::default()
+        }
+    }
+}
+
 /// Where the keys of users on other servers come from.
 pub trait RemoteKeys: Sync {
-    /// Asks `server` for the device keys of `users`.
+    /// Asks `server` for the device and cross-signing keys of `users`.
     ///
     /// An error is reported to the client under `failures` for that server.
     fn query_remote_keys(
         &self,
         server: &ServerName,
         users: &DeviceFilter,
-    ) -> impl Future<Output = Result<KeysByDevice, MatrixError>> + Send;
+    ) -> impl Future<Output = Result<RemoteQueryAnswer, MatrixError>> + Send;
 
     /// Asks `server` to hand out the one-time keys in `request`.
     ///
@@ -42,7 +65,7 @@ pub trait RemoteKeys: Sync {
     ) -> impl Future<Output = Result<KeysByDevice, MatrixError>> + Send;
 }
 
-/// The hook until federation lands: remote users have no keys and nothing fails.
+/// A hook that asks nobody: remote users have no keys and nothing fails.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoRemoteKeys;
 
@@ -51,8 +74,8 @@ impl RemoteKeys for NoRemoteKeys {
         &self,
         _server: &ServerName,
         _users: &DeviceFilter,
-    ) -> impl Future<Output = Result<KeysByDevice, MatrixError>> + Send {
-        std::future::ready(Ok(BTreeMap::new()))
+    ) -> impl Future<Output = Result<RemoteQueryAnswer, MatrixError>> + Send {
+        std::future::ready(Ok(RemoteQueryAnswer::default()))
     }
 
     fn claim_remote_keys(

@@ -13,7 +13,7 @@ use crate::{
         e2ee::{
             claim::claim_keys,
             keys::one_time_key_counts,
-            remote::{ClaimRequest, DeviceFilter, KeysByDevice, RemoteKeys},
+            remote::{ClaimRequest, DeviceFilter, KeysByDevice, RemoteKeys, RemoteQueryAnswer},
         },
         error::MatrixError,
     },
@@ -83,8 +83,8 @@ impl RemoteKeys for Recorder {
         &self,
         _server: &ServerName,
         _users: &DeviceFilter,
-    ) -> impl Future<Output = Result<KeysByDevice, MatrixError>> + Send {
-        std::future::ready(Ok(BTreeMap::new()))
+    ) -> impl Future<Output = Result<RemoteQueryAnswer, MatrixError>> + Send {
+        std::future::ready(Ok(RemoteQueryAnswer::default()))
     }
 
     fn claim_remote_keys(

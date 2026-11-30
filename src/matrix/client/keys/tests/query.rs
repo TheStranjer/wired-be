@@ -11,7 +11,10 @@ use crate::{
     matrix::{
         e2ee::{
             query::query_keys,
-            remote::{ClaimRequest, DeviceFilter, KeysByDevice, NoRemoteKeys, RemoteKeys},
+            remote::{
+                ClaimRequest, DeviceFilter, KeysByDevice, NoRemoteKeys, RemoteKeys,
+                RemoteQueryAnswer,
+            },
         },
         error::MatrixError,
     },
@@ -72,8 +75,8 @@ impl RemoteKeys for Recorder {
         &self,
         server: &ServerName,
         users: &DeviceFilter,
-    ) -> impl Future<Output = Result<KeysByDevice, MatrixError>> + Send {
-        std::future::ready(self.answer(server, users))
+    ) -> impl Future<Output = Result<RemoteQueryAnswer, MatrixError>> + Send {
+        std::future::ready(self.answer(server, users).map(RemoteQueryAnswer::from))
     }
 
     fn claim_remote_keys(
