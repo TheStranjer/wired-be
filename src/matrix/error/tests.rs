@@ -113,7 +113,30 @@ fn more_plain_cases() -> Vec<(MatrixError, StatusCode, &'static str)> {
             StatusCode::FORBIDDEN,
             "M_USER_DEACTIVATED",
         ),
+        (
+            MatrixError::guest_access_forbidden("m"),
+            StatusCode::FORBIDDEN,
+            "M_GUEST_ACCESS_FORBIDDEN",
+        ),
+        (
+            MatrixError::weak_password("m"),
+            StatusCode::BAD_REQUEST,
+            "M_WEAK_PASSWORD",
+        ),
     ]
+}
+
+/// A UIA challenge is a 401 whose body is its fields alone, with no `errcode` or `error`.
+#[tokio::test]
+async fn a_uia_challenge_has_no_errcode() {
+    let mut fields = Map::new();
+    fields.extend([("session".to_owned(), json!("abc"))]);
+
+    let (status, retry_after, body) = render(MatrixError::uia_challenge(fields)).await;
+
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "status");
+    assert_eq!(retry_after, None, "no Retry-After");
+    assert_eq!(body, json!({"session": "abc"}), "only the fields");
 }
 
 /// Each constructor with no extra fields answers exactly `{"errcode", "error"}`.

@@ -52,6 +52,34 @@ bucket. `POST /v3/logout` revokes the token and deletes its device,
 `POST /v3/refresh` redeems the refresh token of a password login through the
 OAuth refresh code.
 
+### Registration and user-interactive auth
+
+`POST /_matrix/client/v3/register` creates a full `WiredBE` account through
+`create_local_user_without_email`, the path `POST /api/v1/accounts` takes: the
+Matrix localpart is the nickname, every enabled protocol claims an identity,
+and no email is needed. `MATRIX_REGISTRATION` decides the flow: `open` offers
+`[m.login.dummy]`, `token` offers `[m.login.registration_token]` (a `WiredBE`
+invite token, spent with the account and skipping moderator approval), and
+`closed` answers 403 `M_FORBIDDEN`. `kind=guest` is 403
+`M_GUEST_ACCESS_FORBIDDEN`. The username is checked before the
+authentication: the adapter's `validate_identifier`, then the nickname rules
+(`M_INVALID_USERNAME`), then availability (`M_USER_IN_USE`). An account that
+still awaits a moderator is created and the answer is 403 `M_FORBIDDEN`.
+`inhibit_login` answers `user_id` alone; otherwise the answer is a login's.
+`GET /v3/register/available` and
+`GET /v1/register/m.login.registration_token/validity` answer the checks, and
+all three routes count in the `matrix_registration` rate-limit bucket.
+
+`src/matrix/uia.rs` is the reusable user-interactive auth. `require_uia`
+takes the flows an endpoint accepts and its body and returns the `Completed`
+session, or the 401 `MatrixError` with `flows`, `params`, `session` and
+`completed` (plus `errcode` and `error` when a stage failed). Sessions live in
+`matrix_uia_sessions` for 30 minutes and survive a completed flow, so a
+client may retry after an error; the endpoint deletes the session once it has
+done its work, and creating a session sweeps the expired ones. The stages are
+`m.login.dummy`, `m.login.password` (the signed-in user's password, for later
+endpoints) and `m.login.registration_token`. The clock is the context's `now`.
+
 ### Libraries and room versions
 
 `ruma` supplies IDs, event types, canonical JSON, signatures and state
@@ -141,6 +169,7 @@ src/
     json.rs               # MatrixJson, the request-body extractor
     auth.rs               # MatrixUser / MaybeMatrixUser, the access-token extractors
     cors.rs               # the spec's CORS layer and 204 preflight
+    uia.rs                # user-interactive auth sessions (matrix_uia_sessions) and stages
     filter.rs             # client filters: parse (id or inline), match, limit, event_fields
     client.rs             # composes the client routers
     client/<area>.rs      # one router per client-API area

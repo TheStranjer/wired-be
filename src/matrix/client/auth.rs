@@ -10,6 +10,8 @@ mod refresh;
 #[cfg(test)]
 mod session_tests;
 
+pub use login::{DeviceRequest, check_device_id, localpart_of, session_answer};
+
 use axum::{
     Json, Router,
     extract::State,
