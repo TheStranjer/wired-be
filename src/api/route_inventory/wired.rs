@@ -20,3 +20,14 @@ pub(super) const ROWS: &[RouteSpec] = &[
         auth: AuthClass::User,
     },
 ];
+
+/// The Wired routes only an instance running `matrix` mounts.
+///
+/// They are kept apart from [`ROWS`] because the conformance test sends
+/// [`ROWS`] to an app without Matrix, where these answer the fallback's 404;
+/// it sends these to an app with Matrix.
+pub(super) const MATRIX_ROWS: &[RouteSpec] = &[RouteSpec {
+    method: "POST",
+    path: "/api/v1/wired/matrix/cross_signing_reset",
+    auth: AuthClass::User,
+}];

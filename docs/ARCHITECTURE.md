@@ -161,6 +161,12 @@ cite these decisions by number.
     accepts `wired_identifiers` to claim IDs at sign-up; both use
     `claim_identity`'s rules.
 
+    While `matrix` is enabled, `POST /api/v1/wired/matrix/cross_signing_reset`
+    (`src/matrix/cross_signing_reset.rs`, mounted by the Matrix adapter) lets
+    `WiredFE` approve replacing the account's Matrix cross-signing keys for 10
+    minutes: a `write` token, a Matrix identity (404 otherwise) and, for an
+    account with two-factor auth, `mfa_code`. It answers `{expires_at}`.
+
 18. **Protocols are adapters**: wired-be speaks more than one wire protocol,
     and each one plugs in through one trait. Core never names a protocol.
     `docs/ADDING_A_PROTOCOL.md` is the ordered playbook for adding one; this

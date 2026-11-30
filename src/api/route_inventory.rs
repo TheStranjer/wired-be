@@ -112,6 +112,16 @@ pub fn routes() -> impl Iterator<Item = &'static RouteSpec> {
     ROUTES.iter().copied().flatten()
 }
 
+/// The routes only an instance with the `matrix` protocol enabled mounts.
+///
+/// They are not in [`ROUTES`]: `tests/api/route_inventory.rs` requests them
+/// through an app with Matrix on and checks that the default app, without
+/// it, does not route them.
+#[must_use]
+pub const fn matrix_routes() -> &'static [RouteSpec] {
+    wired::MATRIX_ROWS
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeSet, HashSet};

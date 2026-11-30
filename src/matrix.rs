@@ -14,6 +14,7 @@ pub mod auth;
 pub mod avatar_sync;
 pub mod client;
 pub mod cors;
+pub mod cross_signing_reset;
 pub mod e2ee;
 pub mod ephemeral;
 pub mod error;
