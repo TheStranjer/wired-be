@@ -14,6 +14,8 @@ use crate::common;
 
 /// Password login against the shared Matrix helpers.
 mod auth;
+/// The federation endpoints that read a room's events and state.
+mod federation_events;
 /// The fake remote server and federating app of the federation test kit.
 mod federation_kit;
 
