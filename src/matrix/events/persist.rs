@@ -10,6 +10,8 @@
 //! 2. [`write`] stores the event and every consequence in one transaction
 //!    under a per-room advisory lock, so the events of one room persist one at
 //!    a time across processes.
+//!    The same transaction indexes the event's `m.relates_to` in
+//!    `matrix_event_relations` (see the `relation` submodule).
 //! 3. After the commit the room's joined local users, and the target of a
 //!    membership event, are woken through the
 //!    [`MatrixNotifier`](crate::matrix::sync::notifier::MatrixNotifier).
@@ -29,6 +31,7 @@
 //! under the lock, so they never are.
 
 mod fanout;
+mod relation;
 mod write;
 
 use std::collections::BTreeSet;
