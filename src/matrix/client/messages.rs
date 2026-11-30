@@ -31,7 +31,7 @@ mod lazy;
 mod page;
 mod scan;
 #[cfg(test)]
-mod tests;
+pub(in crate::matrix::client) mod tests;
 
 use std::collections::BTreeMap;
 
@@ -109,7 +109,12 @@ async fn connection(state: &AppState) -> AppResult<sqlx::pool::PoolConnection<sq
 /// The event `event_id` of `room_id` if it is stored there and `user_id` may see it.
 ///
 /// An outlier, a rejected event and a soft-failed one are not shown to clients.
-async fn visible_event(
+///
+/// # Errors
+///
+/// [`AppError::Internal`] when a stored state references an invalid event ID;
+/// any database failure arrives as [`AppError::Database`].
+pub async fn visible_event(
     conn: &mut PgConnection,
     user_id: &str,
     room_id: &str,

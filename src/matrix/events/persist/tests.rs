@@ -24,6 +24,8 @@ use crate::{
     models::matrix_state_group::{self, StateAt},
 };
 
+mod relations;
+
 /// The server name the tests sign as.
 const SERVER: &str = "example.test";
 /// The room creator, with power level 100.

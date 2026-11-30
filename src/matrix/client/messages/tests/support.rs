@@ -28,27 +28,31 @@ use crate::{
 };
 
 /// The room most tests use.
-pub(super) const ROOM: &str = "!history:example.test";
+pub(in crate::matrix::client) const ROOM: &str = "!history:example.test";
 
 /// The timestamp of a timeline's first event, in milliseconds.
-pub(super) const START_TS: i64 = 1_700_000_000_000;
+pub(in crate::matrix::client) const START_TS: i64 = 1_700_000_000_000;
 
 /// The milliseconds between the timestamps of consecutive events.
-pub(super) const TS_STEP: i64 = 1_000;
+pub(in crate::matrix::client) const TS_STEP: i64 = 1_000;
 
 /// A user who can call the Matrix API.
 #[derive(Clone, Debug)]
-pub(super) struct Caller {
+pub(in crate::matrix::client) struct Caller {
     /// The access token string.
-    pub(super) token: String,
+    pub(in crate::matrix::client) token: String,
     /// The Matrix user ID.
-    pub(super) mxid: String,
+    pub(in crate::matrix::client) mxid: String,
     /// The account's primary key.
-    pub(super) id: Uuid,
+    pub(in crate::matrix::client) id: Uuid,
 }
 
 /// A user named `nickname` with a Matrix account and a token bound to a device.
-pub(super) async fn caller(pool: &PgPool, state: &AppState, nickname: &str) -> Caller {
+pub(in crate::matrix::client) async fn caller(
+    pool: &PgPool,
+    state: &AppState,
+    nickname: &str,
+) -> Caller {
     let user = local_user(pool, nickname).await;
     let app = create_app(
         pool,
@@ -93,23 +97,23 @@ pub(super) async fn caller(pool: &PgPool, state: &AppState, nickname: &str) -> C
 
 /// The fields that make up one event of a [`Timeline`].
 #[derive(Clone, Debug)]
-pub(super) struct Spec<'a> {
+pub(in crate::matrix::client) struct Spec<'a> {
     /// The event's name, its ID without the `$`.
-    pub(super) name: &'a str,
+    pub(in crate::matrix::client) name: &'a str,
     /// The event type.
-    pub(super) kind: &'a str,
+    pub(in crate::matrix::client) kind: &'a str,
     /// The state key; `None` for a non-state event.
-    pub(super) state_key: Option<&'a str>,
+    pub(in crate::matrix::client) state_key: Option<&'a str>,
     /// The sender's user ID.
-    pub(super) sender: &'a str,
+    pub(in crate::matrix::client) sender: &'a str,
     /// The event content.
-    pub(super) content: Value,
+    pub(in crate::matrix::client) content: Value,
 }
 
 /// A room timeline written the way the persist pipeline will: events, state
 /// groups, the event-to-state links and the current-state tables.
 #[derive(Debug)]
-pub(super) struct Timeline {
+pub(in crate::matrix::client) struct Timeline {
     /// The test database pool.
     pool: PgPool,
     /// The room.
@@ -126,7 +130,7 @@ pub(super) struct Timeline {
 
 impl Timeline {
     /// A new room of version 11 with an empty state, created by `creator`.
-    pub(super) async fn new(pool: &PgPool, room: &str, creator: &str) -> Self {
+    pub(in crate::matrix::client) async fn new(pool: &PgPool, room: &str, creator: &str) -> Self {
         sqlx::query(
             "INSERT INTO matrix_rooms (room_id, room_version, creator) VALUES ($1, $2, $3)",
         )
@@ -191,7 +195,7 @@ impl Timeline {
     }
 
     /// Stores a state event: a new group after the current one.
-    pub(super) async fn state(&mut self, spec: &Spec<'_>) -> MatrixEvent {
+    pub(in crate::matrix::client) async fn state(&mut self, spec: &Spec<'_>) -> MatrixEvent {
         let event = self.insert(spec).await;
         let key = (
             StateEventType::from(spec.kind),
@@ -214,7 +218,11 @@ impl Timeline {
     }
 
     /// Stores a text message `name` from `sender` in the current state.
-    pub(super) async fn message(&mut self, name: &str, sender: &str) -> MatrixEvent {
+    pub(in crate::matrix::client) async fn message(
+        &mut self,
+        name: &str,
+        sender: &str,
+    ) -> MatrixEvent {
         let spec = Spec {
             name,
             kind: "m.room.message",
@@ -222,7 +230,12 @@ impl Timeline {
             sender,
             content: json!({"msgtype": "m.text", "body": name}),
         };
-        let event = self.insert(&spec).await;
+        self.event(&spec).await
+    }
+
+    /// Stores the non-state event `spec` in the current state.
+    pub(in crate::matrix::client) async fn event(&mut self, spec: &Spec<'_>) -> MatrixEvent {
+        let event = self.insert(spec).await;
         matrix_state_group::set_event_state(&self.pool, &event.event_id, self.group, self.group)
             .await
             .expect("the state links");
@@ -230,7 +243,12 @@ impl Timeline {
     }
 
     /// Sets `user`'s membership to `membership`, the change made by `user` itself.
-    pub(super) async fn member(&mut self, name: &str, user: &str, membership: &str) -> MatrixEvent {
+    pub(in crate::matrix::client) async fn member(
+        &mut self,
+        name: &str,
+        user: &str,
+        membership: &str,
+    ) -> MatrixEvent {
         self.state(&Spec {
             name,
             kind: "m.room.member",
@@ -242,7 +260,7 @@ impl Timeline {
     }
 
     /// Sets the room's history visibility to `setting`, sent by `sender`.
-    pub(super) async fn visibility(
+    pub(in crate::matrix::client) async fn visibility(
         &mut self,
         name: &str,
         sender: &str,
@@ -282,12 +300,16 @@ impl Timeline {
 }
 
 /// `text` percent-encoded for a query string.
-pub(super) fn encoded(text: &str) -> String {
+pub(in crate::matrix::client) fn encoded(text: &str) -> String {
     url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
 }
 
 /// Sends a `GET` of `path` (with its query) to `/_matrix/client`, with `token` when given.
-pub(super) async fn get(state: &AppState, path: &str, token: Option<&str>) -> (StatusCode, Value) {
+pub(in crate::matrix::client) async fn get(
+    state: &AppState,
+    path: &str,
+    token: Option<&str>,
+) -> (StatusCode, Value) {
     let app = Router::new()
         .nest("/_matrix/client", router())
         .with_state(state.clone());
@@ -311,13 +333,17 @@ pub(super) async fn get(state: &AppState, path: &str, token: Option<&str>) -> (S
 }
 
 /// Asserts a Matrix error answer's status and `errcode`.
-pub(super) fn assert_error(answer: &(StatusCode, Value), status: StatusCode, errcode: &str) {
+pub(in crate::matrix::client) fn assert_error(
+    answer: &(StatusCode, Value),
+    status: StatusCode,
+    errcode: &str,
+) {
     assert_eq!(answer.0, status, "status of {}", answer.1);
     assert_eq!(answer.1["errcode"], errcode, "errcode of {}", answer.1);
 }
 
 /// The `event_id` of each event of the JSON list `events`.
-pub(super) fn ids(events: &Value) -> Vec<String> {
+pub(in crate::matrix::client) fn ids(events: &Value) -> Vec<String> {
     events.as_array().map_or_default(|list| {
         list.iter()
             .filter_map(|event| event["event_id"].as_str().map(str::to_owned))
@@ -327,21 +353,21 @@ pub(super) fn ids(events: &Value) -> Vec<String> {
 
 /// Three users and a room they share, with its first events stored.
 #[derive(Debug)]
-pub(super) struct Scene {
+pub(in crate::matrix::client) struct Scene {
     /// The state the requests run against.
-    pub(super) state: AppState,
+    pub(in crate::matrix::client) state: AppState,
     /// The room's creator, joined from the start.
-    pub(super) alice: Caller,
+    pub(in crate::matrix::client) alice: Caller,
     /// A user who may join later.
-    pub(super) bob: Caller,
+    pub(in crate::matrix::client) bob: Caller,
     /// Another user who may join later.
-    pub(super) carol: Caller,
+    pub(in crate::matrix::client) carol: Caller,
     /// The room's timeline: `$create` and `$alice_join` are stored.
-    pub(super) timeline: Timeline,
+    pub(in crate::matrix::client) timeline: Timeline,
 }
 
 /// A [`Scene`] over `pool`.
-pub(super) async fn scene(pool: &PgPool) -> Scene {
+pub(in crate::matrix::client) async fn scene(pool: &PgPool) -> Scene {
     let state = app_state(pool);
     let alice = caller(pool, &state, "hist_alice").await;
     let bob = caller(pool, &state, "hist_bob").await;
@@ -367,7 +393,7 @@ pub(super) async fn scene(pool: &PgPool) -> Scene {
 }
 
 /// The `/messages` token of the position of `event`.
-pub(super) fn token_of(event: &MatrixEvent) -> String {
+pub(in crate::matrix::client) fn token_of(event: &MatrixEvent) -> String {
     TopologicalToken {
         topological: u64::try_from(event.topological_ordering).expect("a positive depth"),
         stream: u64::try_from(event.stream_ordering).expect("a positive stream ordering"),
