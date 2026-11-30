@@ -21,6 +21,7 @@ use wired_be::{
         federation::{
             auth::{FederationOrigin, FederationRequest},
             keyring::{KeyRing, KeyTransport, TransportError},
+            transactions::FederationHandlers,
         },
         signing_key::ServerSigningKey,
         state_handle::MatrixState,
@@ -119,6 +120,18 @@ async fn echo(request: FederationRequest<Value>) -> Json<Value> {
 ///
 /// If the loopback mock or the server signing key cannot be set up.
 pub async fn matrix_app_federating(db: &TestDb) -> FederatingApp {
+    matrix_app_federating_with(db, FederationHandlers::default()).await
+}
+
+/// [`matrix_app_federating`] with `handlers` taking the PDUs and EDUs of received transactions.
+///
+/// # Panics
+///
+/// As [`matrix_app_federating`].
+pub async fn matrix_app_federating_with(
+    db: &TestDb,
+    handlers: FederationHandlers,
+) -> FederatingApp {
     let pool = db.pool().clone();
     let config = matrix_config_with_federation(true);
     let outbound = OutboundRecorder::start().await;
@@ -127,6 +140,7 @@ pub async fn matrix_app_federating(db: &TestDb) -> FederatingApp {
         .await
         .expect("the Matrix state loads");
     matrix.key_ring = KeyRing::new(pool.clone(), Arc::new(OfflineKeys), Vec::new());
+    matrix.inbound = handlers;
     let state = AppState {
         http_client,
         matrix: Some(Arc::new(matrix)),

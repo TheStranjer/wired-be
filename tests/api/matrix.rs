@@ -22,6 +22,8 @@ mod federation_keys;
 mod federation_kit;
 /// A remote server asks for a local user's profile.
 mod federation_profile_query;
+/// Receiving transactions at `PUT /_matrix/federation/v1/send/{txnId}`.
+mod federation_transactions;
 
 /// The test configuration with `PROTOCOLS` set to `protocols`.
 ///

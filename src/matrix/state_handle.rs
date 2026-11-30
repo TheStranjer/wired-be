@@ -20,6 +20,7 @@ use crate::{
             fetch::Fetcher,
             keyring::{HttpTransport, KeyRing},
             resolve::{HickoryDns, Resolver},
+            transactions::FederationHandlers,
         },
         room_version::SupportedRoomVersion,
         signing_key::ServerSigningKey,
@@ -51,6 +52,8 @@ pub struct MatrixState {
     /// Sized by `MATRIX_FEDERATION_CONCURRENCY`; the sender takes one for as
     /// long as it drains a destination's queue.
     pub federation_permits: Semaphore,
+    /// Who takes the PDUs and EDUs of inbound federation transactions.
+    pub inbound: FederationHandlers,
 }
 
 impl MatrixState {
@@ -94,6 +97,7 @@ impl MatrixState {
             ),
             state_res_permits: Semaphore::new(config.state_res_concurrency.max(1)),
             federation_permits: Semaphore::new(config.federation_concurrency.max(1)),
+            inbound: FederationHandlers::default(),
         })
     }
 

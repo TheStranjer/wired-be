@@ -17,6 +17,7 @@ use crate::{
         federation::{
             client::FederationClient,
             keyring::{KeyRing, KeyTransport, TransportError},
+            transactions::FederationHandlers,
         },
         signing_key::ServerSigningKey,
         sync::notifier::{MatrixNotifier, WakeReason},
@@ -84,6 +85,7 @@ fn app(pool: &PgPool) -> AppState {
             key_ring: KeyRing::new(pool.clone(), Arc::new(NoTransport), Vec::new()),
             state_res_permits: Semaphore::new(2),
             federation_permits: Semaphore::new(1),
+            inbound: FederationHandlers::default(),
         })),
         ..AppState::for_tests(pool.clone(), Config::for_tests())
     }

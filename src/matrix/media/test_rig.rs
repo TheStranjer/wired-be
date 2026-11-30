@@ -36,6 +36,7 @@ use crate::{
         federation::{
             client::FederationClient,
             keyring::{KeyRing, KeyTransport, TransportError},
+            transactions::FederationHandlers,
         },
         signing_key::ServerSigningKey,
         state_handle::MatrixState,
@@ -203,6 +204,7 @@ pub fn with_matrix(state: AppState, pool: &PgPool) -> AppState {
         key_ring: KeyRing::new(pool.clone(), Arc::new(Offline), Vec::new()),
         state_res_permits: Semaphore::new(1),
         federation_permits: Semaphore::new(1),
+        inbound: FederationHandlers::default(),
     };
     AppState {
         matrix: Some(Arc::new(matrix)),
