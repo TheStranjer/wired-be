@@ -18,6 +18,7 @@ use crate::{
         federation::{
             backfill::Backfills,
             client::FederationClient,
+            edu::presence::{self, PresenceHandler},
             fetch::Fetcher,
             keyring::{HttpTransport, KeyRing},
             resolve::{HickoryDns, Resolver},
@@ -91,10 +92,16 @@ impl MatrixState {
             config,
         );
         let transport = HttpTransport::new(http.clone(), resolver);
+        let notifier = MatrixNotifier::new(pool);
+        let mut inbound = FederationHandlers::default();
+        inbound.edu.register(
+            presence::EDU_TYPE,
+            Arc::new(PresenceHandler::new(pool.clone(), notifier.clone(), config)),
+        );
         Ok(Self {
             signing_key,
             federation,
-            notifier: MatrixNotifier::new(pool),
+            notifier,
             key_ring: KeyRing::new(
                 pool.clone(),
                 Arc::new(transport),
@@ -102,7 +109,7 @@ impl MatrixState {
             ),
             state_res_permits: Semaphore::new(config.state_res_concurrency.max(1)),
             federation_permits: Semaphore::new(config.federation_concurrency.max(1)),
-            inbound: FederationHandlers::default(),
+            inbound,
             backfills: Backfills::new(config.state_res_concurrency),
         })
     }
