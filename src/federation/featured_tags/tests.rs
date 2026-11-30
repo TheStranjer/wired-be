@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// The names of the tags `user_id` features.
-async fn featured_names(pool: &PgPool, user_id: uuid::Uuid) -> Vec<String> {
+async fn featured_names(pool: &PgPool, user_id: Uuid) -> Vec<String> {
     let entries: Vec<Entry> = featured_tag::list(pool, user_id).await.expect("reads");
     entries.into_iter().map(|entry| entry.name).collect()
 }
@@ -197,6 +197,24 @@ async fn refresh(
     (user, server)
 }
 
+/// The args of every queued sync job.
+async fn queued_syncs(pool: &PgPool) -> Vec<Value> {
+    sqlx::query_scalar::<_, Value>("SELECT args FROM jobs WHERE kind = $1")
+        .bind(KIND_SYNC)
+        .fetch_all(pool)
+        .await
+        .expect("the job queue reads")
+}
+
+/// Runs every queued sync job, as the worker would.
+async fn run_queued(state: &AppState) {
+    for args in queued_syncs(&state.db).await {
+        handle_sync(state.clone(), args)
+            .await
+            .expect("the job runs");
+    }
+}
+
 #[tokio::test]
 async fn a_refresh_stores_the_featured_tags_the_actor_advertises() {
     let db = crate::test_db::test_db().await.expect("test database slot");
@@ -208,6 +226,7 @@ async fn a_refresh_stores_the_featured_tags_the_actor_advertises() {
         vec!["fedlab", "Rust"],
     )
     .await;
+    run_queued(&state).await;
     server.abort();
 
     assert_eq!(
@@ -215,6 +234,135 @@ async fn a_refresh_stores_the_featured_tags_the_actor_advertises() {
         ["fedlab", "Rust"],
         "the collection's tags, with their casing"
     );
+}
+
+#[tokio::test]
+async fn an_actor_fetch_queues_the_tags_sync_and_stores_nothing_inline() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = state(db.pool().clone());
+    let (user, server) = refresh(
+        &state,
+        Some("/users/alice/collections/tags"),
+        vec!["fedlab", "Rust"],
+    )
+    .await;
+
+    let queued = queued_syncs(&state.db).await;
+    assert_eq!(
+        queued,
+        [json!({
+            "user_id": user.id.to_string(),
+            "collection": format!("{}/collections/tags", user.ap_id),
+        })],
+        "one job naming the collection"
+    );
+    assert!(
+        featured_names(&state.db, user.id).await.is_empty(),
+        "the fetch itself stores nothing"
+    );
+
+    let args = queued.first().cloned().expect("the job was queued");
+    handle_sync(state.clone(), args)
+        .await
+        .expect("the job runs");
+    server.abort();
+
+    assert_eq!(
+        featured_names(&state.db, user.id).await,
+        ["fedlab", "Rust"],
+        "the job stores the tags"
+    );
+}
+
+#[tokio::test]
+async fn an_actor_without_featured_tags_clears_inline_and_queues_nothing() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = state(db.pool().clone());
+    let (user, server) = refresh(&state, None, vec!["ignored"]).await;
+    let tag = hashtag::find_or_create(&state.db, "old")
+        .await
+        .expect("upserts")
+        .expect("usable");
+    let kept = featured_tag::feature(&state.db, user.id, &tag)
+        .await
+        .expect("features");
+    assert!(kept.entry().is_some());
+
+    let document = json!({"id": user.ap_id});
+    enqueue_sync(&state, &user, &document).await;
+    server.abort();
+
+    assert_eq!(
+        featured_names(&state.db, user.id).await,
+        Vec::<String>::new(),
+        "the stored set is cleared"
+    );
+    assert!(queued_syncs(&state.db).await.is_empty(), "nothing queued");
+}
+
+#[tokio::test]
+async fn an_inline_featured_tags_collection_is_applied_inline_and_queues_nothing() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = state(db.pool().clone());
+    let remote = remote_user(&state.db, "bob").await;
+    let document = json!({"featuredTags": {
+        "type": "Collection",
+        "items": [{"type": "Hashtag", "name": "#inline"}],
+    }});
+
+    enqueue_sync(&state, &remote, &document).await;
+
+    assert_eq!(featured_names(&state.db, remote.id).await, ["inline"]);
+    assert!(queued_syncs(&state.db).await.is_empty(), "nothing queued");
+}
+
+#[tokio::test]
+async fn the_sync_is_queued_once_per_account_and_never_for_a_local_user() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = state(db.pool().clone());
+    let bob = remote_user(&state.db, "bob").await;
+    let local = local_user(&state.db, "carol").await;
+    let url = "https://remote.example/users/bob/collections/tags";
+
+    enqueue_sync(&state, &local, &json!({"featuredTags": url})).await;
+    assert!(queued_syncs(&state.db).await.is_empty(), "never for local");
+
+    enqueue_sync(&state, &bob, &json!({"featuredTags": url})).await;
+    enqueue_sync(&state, &bob, &json!({"featuredTags": {"id": url}})).await;
+    assert_eq!(
+        queued_syncs(&state.db).await,
+        [json!({"user_id": bob.id.to_string(), "collection": url})],
+        "one live job per account"
+    );
+}
+
+#[tokio::test]
+async fn the_job_discards_unusable_args_and_skips_a_local_user() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = state(db.pool().clone());
+    let collection = "https://remote.example/users/bob/collections/tags";
+
+    let no_id = handle_sync(state.clone(), json!({})).await;
+    assert!(matches!(no_id, Err(JobError::Discard(_))));
+    let bad_id = handle_sync(state.clone(), json!({"user_id": "nope"})).await;
+    assert!(matches!(bad_id, Err(JobError::Discard(_))));
+    let bob = remote_user(&state.db, "bob").await;
+    let no_collection = handle_sync(state.clone(), json!({"user_id": bob.id.to_string()})).await;
+    assert!(matches!(no_collection, Err(JobError::Discard(_))));
+    let gone = handle_sync(
+        state.clone(),
+        json!({"user_id": Uuid::now_v7().to_string(), "collection": collection}),
+    )
+    .await;
+    assert!(matches!(gone, Err(JobError::Discard(_))));
+
+    let local = local_user(&state.db, "dave").await;
+    handle_sync(
+        state,
+        json!({"user_id": local.id.to_string(), "collection": collection}),
+    )
+    .await
+    .expect("a local account is skipped quietly");
 }
 
 #[tokio::test]
@@ -251,6 +399,7 @@ async fn an_unreadable_or_foreign_collection_keeps_the_stored_tags() {
     let state = state(db.pool().clone());
     let (remote, server) =
         refresh(&state, Some("/users/alice/collections/tags"), vec!["kept"]).await;
+    run_queued(&state).await;
 
     let missing = json!({"featuredTags": format!("{}/collections/gone", remote.ap_id)});
     sync_remote(&state, &remote, &missing, None).await;

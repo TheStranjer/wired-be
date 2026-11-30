@@ -8,32 +8,53 @@
 //!
 //! [`featured_tags_document`] is the outbound half: the collection of a
 //! local account, its `href`s the instance's own tag pages. `sync_remote`
-//! is the inbound half: on every refresh of a remote actor it reads the
-//! actor's `featuredTags` — a collection URL on the actor's own origin, or an
-//! inline collection — and replaces the account's stored set with it. A
-//! collection that cannot be fetched or read leaves the stored set as it
-//! was; an actor that advertises no `featuredTags` has none.
+//! is the inbound half: it reads the actor's `featuredTags` — a collection
+//! URL on the actor's own origin, or an inline collection — and replaces the
+//! account's stored set with it. A collection that cannot be fetched or read
+//! leaves the stored set as it was; an actor that advertises no
+//! `featuredTags` has none.
+//!
+//! An actor fetch never reads a collection by URL on the request path: it
+//! queues the `federator.featured_tags` job ([`KIND_SYNC`], handled by
+//! [`handle`]) instead, as it does for the pins. Only an absent or inline
+//! `featuredTags`, which touches no network, is applied right away. The
+//! actor `Update` handler runs `sync_remote` inline, inside its own job.
 
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tracing::{debug, warn};
+use uuid::Uuid;
 
 use crate::{
     config::Config,
     error::AppResult,
     federation::{
-        fetch_actor::{Signer, fetch_actor_json},
+        fetch_actor::{Signer, fetch_actor_json, fetch_signer},
         json::{as_array, value_or_id},
         note,
     },
+    jobs::{AttemptInfo, HandlerFuture, JobError, QUEUE_BACKGROUND, enqueue_keyed, load_user},
     models::{
         featured_live::{self, Collection},
         featured_tag,
+        job::NewJob,
         user::{User, featured_tags},
     },
     state::AppState,
     util::url::{parse_http_url, same_origin},
 };
+
+/// The [`JobRegistry`](crate::jobs::JobRegistry) key of the featured-tags
+/// sync job: args `{"user_id": "<uuid>", "collection": "<url>"}`.
+pub const KIND_SYNC: &str = "federator.featured_tags";
+
+/// The failure budget of a `federator.featured_tags` job: three tries, then
+/// the stored tags stay as they are until the next actor refresh.
+pub const SYNC_MAX_ATTEMPTS: i32 = 3;
+
+/// The unique-key prefix of a sync job, followed by the account's id: at most
+/// one live sync per account.
+const SYNC_KEY_PREFIX: &str = "featured_tags:";
 
 /// The `type` of a featured-tags collection.
 const COLLECTION: &str = "Collection";
@@ -91,6 +112,89 @@ fn collection_json(id: &str, config: &Config, entries: &[featured_tag::Entry]) -
         "totalItems": items.len(),
         "items": items,
     })
+}
+
+/// The dedupe key of the sync job of the account `user_id`.
+#[must_use]
+pub fn sync_key(user_id: Uuid) -> String {
+    format!("{SYNC_KEY_PREFIX}{user_id}")
+}
+
+/// Syncs the featured tags of the remote `user` after an actor fetch.
+///
+/// An absent or inline `featuredTags` is applied at once, as it needs no
+/// network. A collection URL is queued as a [`KIND_SYNC`] job. Never fails
+/// the fetch that called it: a refused enqueue is logged.
+pub(crate) async fn enqueue_sync(state: &AppState, user: &User, document: &Value) {
+    if user.local.get() {
+        return;
+    }
+    let reference = document
+        .get("featuredTags")
+        .filter(|field| !field.is_null());
+    let Some(url) = reference
+        .filter(|candidate| !has_items(candidate))
+        .and_then(value_or_id)
+    else {
+        sync_remote(state, user, document, None).await;
+        return;
+    };
+    let unique_key = sync_key(user.id);
+    let new_job = NewJob {
+        queue: QUEUE_BACKGROUND,
+        kind: KIND_SYNC,
+        args: json!({ "user_id": user.id.to_string(), "collection": url }),
+        run_at: None,
+        max_attempts: Some(SYNC_MAX_ATTEMPTS),
+        unique_key: Some(&unique_key),
+    };
+    let _queued = enqueue_keyed(&state.db, new_job, "featured tags sync").await;
+}
+
+/// The [`HandlerFn`](crate::jobs::HandlerFn) bound to [`KIND_SYNC`].
+pub fn handle(state: AppState, _attempt: AttemptInfo, args: Value) -> HandlerFuture {
+    Box::pin(async move { handle_sync(state, args).await })
+}
+
+/// The `federator.featured_tags` handler: refreshes one remote account's
+/// featured tags from the collection the job names.
+///
+/// # Errors
+///
+/// [`JobError::Discard`] for args no enqueue should have built or an account
+/// that is gone; [`JobError::Retry`] for a failure to load the fetch signer.
+/// A collection that cannot be read is a quiet completion.
+pub async fn handle_sync(state: AppState, args: Value) -> Result<(), JobError> {
+    let Some(raw_id) = args.get("user_id").and_then(Value::as_str) else {
+        return Err(JobError::Discard(
+            "unusable featured tags args: no user id".to_owned(),
+        ));
+    };
+    let Ok(user_id) = Uuid::parse_str(raw_id) else {
+        return Err(JobError::Discard(format!(
+            "unusable featured tags args: `{raw_id}` is not a user id"
+        )));
+    };
+    let Some(collection) = args.get("collection").and_then(Value::as_str) else {
+        return Err(JobError::Discard(
+            "unusable featured tags args: no collection".to_owned(),
+        ));
+    };
+    let user = load_user(&state, user_id, "featured tags", false).await?;
+    if user.local.get() {
+        return Ok(());
+    }
+    let signer = fetch_signer(&state)
+        .await
+        .map_err(|err| JobError::Retry(format!("no fetch signer: {err}")))?;
+    sync_remote(
+        &state,
+        &user,
+        &json!({ "featuredTags": collection }),
+        signer.as_ref(),
+    )
+    .await;
+    Ok(())
 }
 
 /// Replaces the featured tags of the mirrored remote `user` with those its
