@@ -23,8 +23,37 @@ const FAILURE_SQL: &str = "INSERT INTO matrix_destinations
      retry_last_ts = EXCLUDED.retry_last_ts,
      retry_interval_ms = EXCLUDED.retry_interval_ms";
 
-/// [`clear`]: forgets one destination.
-const CLEAR_SQL: &str = "DELETE FROM matrix_destinations WHERE destination = $1";
+/// [`clear`]: forgets one destination that is not catching up.
+const CLEAR_SQL: &str =
+    "DELETE FROM matrix_destinations WHERE destination = $1 AND mode = 'normal'";
+
+/// [`clear`]: a destination that is catching up keeps its row and stops backing off.
+const CLEAR_CATCH_UP_SQL: &str = "UPDATE matrix_destinations
+ SET retry_last_ts = 0, retry_interval_ms = 0
+ WHERE destination = $1 AND mode = 'catch_up'";
+
+/// [`catching_up_among`]: which of the destinations are in catch-up mode.
+const CATCHING_UP_SQL: &str = "SELECT destination FROM matrix_destinations
+ WHERE destination = ANY($1) AND mode = 'catch_up'";
+
+/// [`enter_catch_up`]: switches the mode, creating a healthy row if there is none.
+const ENTER_CATCH_UP_SQL: &str = "INSERT INTO matrix_destinations
+     (destination, failure_ts, retry_last_ts, retry_interval_ms, mode)
+ VALUES ($1, $2, 0, 0, 'catch_up')
+ ON CONFLICT (destination) DO UPDATE SET mode = 'catch_up'";
+
+/// [`finish_catch_up`]: a row that is no longer failing is not needed any more.
+const FINISH_DELETE_SQL: &str = "DELETE FROM matrix_destinations
+ WHERE destination = $1 AND mode = 'catch_up' AND retry_last_ts + retry_interval_ms <= $2";
+
+/// [`finish_catch_up`]: a row that is still failing goes back to normal mode.
+const FINISH_UPDATE_SQL: &str =
+    "UPDATE matrix_destinations SET mode = 'normal' WHERE destination = $1 AND mode = 'catch_up'";
+
+/// The mode a destination normally runs in: its queue is sent as it is.
+pub const MODE_NORMAL: &str = "normal";
+/// The mode of a destination that was down too long: its queue was dropped.
+pub const MODE_CATCH_UP: &str = "catch_up";
 
 /// How a failing destination is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::FromRow)]
@@ -85,11 +114,79 @@ pub async fn record_failure(pool: &PgPool, destination: &str, failure: Failure) 
 
 /// Forgets the failures of `destination`.
 ///
+/// A destination in catch-up mode keeps its row, so that the mode survives;
+/// it just stops backing off.
+///
 /// # Errors
 ///
 /// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
 pub async fn clear(pool: &PgPool, destination: &str) -> AppResult<()> {
     sqlx::query(CLEAR_SQL)
+        .bind(destination)
+        .execute(pool)
+        .await
+        .map(drop)?;
+    sqlx::query(CLEAR_CATCH_UP_SQL)
+        .bind(destination)
+        .execute(pool)
+        .await
+        .map(drop)?;
+    Ok(())
+}
+
+/// Which of `destinations` are in catch-up mode.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn catching_up_among(pool: &PgPool, destinations: &[String]) -> AppResult<Vec<String>> {
+    let found = sqlx::query_scalar::<_, String>(CATCHING_UP_SQL)
+        .bind(destinations)
+        .fetch_all(pool)
+        .await?;
+    Ok(found)
+}
+
+/// Whether `destination` is in catch-up mode.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn is_catching_up(pool: &PgPool, destination: &str) -> AppResult<bool> {
+    let found = catching_up_among(pool, &[destination.to_owned()]).await?;
+    Ok(!found.is_empty())
+}
+
+/// Puts `destination` into catch-up mode at `now_ms`, keeping its back-off if it has one.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn enter_catch_up(pool: &PgPool, destination: &str, now_ms: i64) -> AppResult<()> {
+    sqlx::query(ENTER_CATCH_UP_SQL)
+        .bind(destination)
+        .bind(now_ms)
+        .execute(pool)
+        .await
+        .map(drop)?;
+    Ok(())
+}
+
+/// Returns `destination` to normal mode at `now_ms`.
+///
+/// The row goes away unless the destination is still backing off.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn finish_catch_up(pool: &PgPool, destination: &str, now_ms: i64) -> AppResult<()> {
+    sqlx::query(FINISH_DELETE_SQL)
+        .bind(destination)
+        .bind(now_ms)
+        .execute(pool)
+        .await
+        .map(drop)?;
+    sqlx::query(FINISH_UPDATE_SQL)
         .bind(destination)
         .execute(pool)
         .await
@@ -150,6 +247,75 @@ mod tests {
                 retry_interval_ms: 1_200_000,
             }),
             "the run began at the first failure"
+        );
+    }
+
+    /// A success keeps the row of a catching-up destination, healthy; finishing removes it.
+    #[tokio::test]
+    async fn catch_up_mode_survives_a_success_until_it_is_finished() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        record_failure(pool, "a.example", failure(1_000, 600_000))
+            .await
+            .expect("a fails");
+        enter_catch_up(pool, "a.example", 2_000)
+            .await
+            .expect("switched");
+        assert!(
+            is_catching_up(pool, "a.example").await.expect("mode"),
+            "in catch-up mode"
+        );
+        let found = catching_up_among(pool, &["a.example".to_owned(), "b.example".to_owned()])
+            .await
+            .expect("modes");
+        assert_eq!(found, ["a.example"], "only a is catching up");
+
+        clear(pool, "a.example").await.expect("a answers");
+
+        let health = get(pool, "a.example").await.expect("lookup");
+        assert_eq!(
+            health,
+            Some(DestinationHealth {
+                failure_ts: 1_000,
+                retry_last_ts: 0,
+                retry_interval_ms: 0,
+            }),
+            "the row stays, no longer backing off"
+        );
+
+        finish_catch_up(pool, "a.example", 3_000)
+            .await
+            .expect("finished");
+        assert_eq!(get(pool, "a.example").await.expect("lookup"), None, "gone");
+        assert!(
+            !is_catching_up(pool, "a.example").await.expect("mode"),
+            "normal mode"
+        );
+    }
+
+    /// A destination still backing off keeps its row, in normal mode, when catch-up finishes.
+    #[tokio::test]
+    async fn finishing_catch_up_keeps_a_row_that_is_still_failing() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        record_failure(pool, "a.example", failure(1_000, 600_000))
+            .await
+            .expect("a fails");
+        enter_catch_up(pool, "a.example", 2_000)
+            .await
+            .expect("switched");
+
+        finish_catch_up(pool, "a.example", 3_000)
+            .await
+            .expect("finished");
+
+        assert!(
+            get(pool, "a.example").await.expect("lookup").is_some(),
+            "still failing, still tracked"
+        );
+        assert!(
+            !is_catching_up(pool, "a.example").await.expect("mode"),
+            "but in normal mode"
         );
     }
 

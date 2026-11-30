@@ -28,6 +28,8 @@ pub(super) struct Transaction {
     pub(super) pdus: usize,
     /// How many EDUs the body holds.
     pub(super) edus: usize,
+    /// The event IDs of the PDUs the body holds.
+    pub(super) event_ids: Vec<String>,
 }
 
 impl Transaction {
@@ -65,6 +67,7 @@ pub(super) async fn build(
             .collect();
     let mut pdus = Vec::new();
     let mut edus = Vec::new();
+    let mut included = Vec::new();
     for row in rows {
         if row.kind == KIND_EDU {
             edus.push(row.payload.clone());
@@ -78,7 +81,10 @@ pub(super) async fn build(
             continue;
         };
         match stored.get(event_id) {
-            Some(event) if event.rejected_reason.is_none() => pdus.push(pdu_json(&event.json)),
+            Some(event) if event.rejected_reason.is_none() => {
+                pdus.push(pdu_json(&event.json));
+                included.push(event.event_id.clone());
+            }
             Some(_) => warn!(event_id, "a queued PDU was rejected; not sent"),
             None => warn!(event_id, "a queued PDU is not stored; not sent"),
         }
@@ -93,7 +99,20 @@ pub(super) async fn build(
         }),
         pdus: pdu_count,
         edus: edu_count,
+        event_ids: included,
     })
+}
+
+/// PDU rows naming `event_ids`, for [`build`] to read when no queue holds them.
+pub(super) fn pdu_rows(event_ids: &[String]) -> Vec<OutboxRow> {
+    event_ids
+        .iter()
+        .map(|event_id| OutboxRow {
+            id: 0,
+            kind: KIND_PDU.to_owned(),
+            payload: Value::String(event_id.clone()),
+        })
+        .collect()
 }
 
 /// The event JSON as it goes over federation: without `unsigned`.

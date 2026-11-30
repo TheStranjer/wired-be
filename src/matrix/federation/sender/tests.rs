@@ -5,6 +5,7 @@
 //! The client's clock is a [`ManualClock`], so back-off and EDU expiry never
 //! wait.
 
+mod catch_up;
 mod handler;
 mod queueing;
 mod sending;

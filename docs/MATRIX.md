@@ -276,7 +276,14 @@ tests/api/
   back-off for the destination, drops EDUs older than an hour, sends up to 50
   PDUs and 100 EDUs as `PUT /v1/send/{txnId}` (`<ms>-<random>`), and deletes
   the rows on an answer. A PDU the destination refuses is logged, not retried;
-  a failure keeps the rows and the job runs again when the back-off ends.
+  a failure keeps the rows and the job runs again when the back-off ends. A
+  destination failing for over an hour, or holding over 500 queued PDUs, is
+  switched to catch-up mode (`matrix_destinations.mode`): its PDU rows are
+  dropped and no more are queued (`queued_dropped` is logged). Each successful
+  send records the newest event per room in `matrix_destination_rooms`; when
+  the destination answers again, `Sender::catch_up` sends only the room's
+  forward extremities sent by this server that are newer than that (50 per
+  transaction), and the destination returns to normal mode.
 - **`federation/auth.rs`.** `X-Matrix` signing and verification.
   `sign_request(key, method, uri, destination, content)` makes the header of an
   outbound request. `FederationOrigin` (the caller's server name) and
