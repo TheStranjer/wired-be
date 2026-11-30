@@ -93,6 +93,26 @@ const LAST_AT_OR_BEFORE_SQL: &str = "SELECT * FROM matrix_events
   ORDER BY stream_ordering DESC
      LIMIT 1";
 
+/// [`timeline_page`]: events strictly before `($2, $3)`, newest first.
+///
+/// `$4`/`$5` (both NULL for none) bound the page below, exclusively.
+const TIMELINE_BACKWARDS_SQL: &str = "SELECT * FROM matrix_events
+     WHERE room_id = $1 AND NOT outlier AND rejected_reason IS NULL AND NOT soft_failed
+       AND (topological_ordering, stream_ordering) < ($2, $3)
+       AND ($4::bigint IS NULL OR (topological_ordering, stream_ordering) > ($4, $5))
+  ORDER BY topological_ordering DESC, stream_ordering DESC
+     LIMIT $6";
+
+/// [`timeline_page`]: events strictly after `($2, $3)`, oldest first.
+///
+/// `$4`/`$5` (both NULL for none) bound the page above, inclusively.
+const TIMELINE_FORWARDS_SQL: &str = "SELECT * FROM matrix_events
+     WHERE room_id = $1 AND NOT outlier AND rejected_reason IS NULL AND NOT soft_failed
+       AND (topological_ordering, stream_ordering) > ($2, $3)
+       AND ($4::bigint IS NULL OR (topological_ordering, stream_ordering) <= ($4, $5))
+  ORDER BY topological_ordering, stream_ordering
+     LIMIT $6";
+
 /// One row of `matrix_events`: a stored event and its bookkeeping.
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub struct MatrixEvent {
@@ -360,6 +380,67 @@ pub async fn last_at_or_before<'e, E: PgExecutor<'e>>(
         .fetch_optional(executor)
         .await?;
     Ok(found)
+}
+
+/// A point in a room's timeline: the pair `/messages` orders events by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimelinePosition {
+    /// The event's `topological_ordering`.
+    pub topological_ordering: i64,
+    /// The event's `stream_ordering`, which breaks ties.
+    pub stream_ordering: i64,
+}
+
+/// Which way [`timeline_page`] walks the timeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    /// From newer events to older ones.
+    Backwards,
+    /// From older events to newer ones.
+    Forwards,
+}
+
+/// What [`timeline_page`] asks for.
+#[derive(Clone, Copy, Debug)]
+pub struct TimelineQuery<'a> {
+    /// The room.
+    pub room_id: &'a str,
+    /// The way to walk.
+    pub direction: Direction,
+    /// Where to start; the event at this point is not returned.
+    pub from: TimelinePosition,
+    /// Where to stop: excluded going backwards, included going forwards.
+    pub to: Option<TimelinePosition>,
+    /// The most events to return.
+    pub limit: i64,
+}
+
+/// One page of a room's timeline for `/messages`, in the order of `query.direction`.
+///
+/// Outliers, rejected events and soft-failed events are never returned.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn timeline_page<'e, E: PgExecutor<'e>>(
+    executor: E,
+    query: &TimelineQuery<'_>,
+) -> AppResult<Vec<MatrixEvent>> {
+    let sql = match query.direction {
+        Direction::Backwards => TIMELINE_BACKWARDS_SQL,
+        Direction::Forwards => TIMELINE_FORWARDS_SQL,
+    };
+    let rows = sqlx::query_as::<_, MatrixEvent>(sql)
+        .bind(query.room_id)
+        .bind(query.from.topological_ordering)
+        .bind(query.from.stream_ordering)
+        .bind(query.to.map(|to| to.topological_ordering))
+        .bind(query.to.map(|to| to.stream_ordering))
+        .bind(query.limit)
+        .fetch_all(executor)
+        .await?;
+    Ok(rows)
 }
 
 #[cfg(test)]
