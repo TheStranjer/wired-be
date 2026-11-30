@@ -11,6 +11,9 @@ use crate::error::AppResult;
 const INSERT_SQL: &str = "INSERT INTO matrix_rooms (room_id, room_version, creator, is_public)
      VALUES ($1, $2, $3, $4)";
 
+/// [`is_public`]: whether the room is published in the room directory.
+const IS_PUBLIC_SQL: &str = "SELECT is_public FROM matrix_rooms WHERE room_id = $1";
+
 /// A room to record.
 #[derive(Clone, Copy, Debug)]
 pub struct NewMatrixRoom<'a> {
@@ -42,9 +45,50 @@ pub async fn insert<'e, E: PgExecutor<'e>>(executor: E, room: &NewMatrixRoom<'_>
     Ok(())
 }
 
+/// Whether the room is published in the directory, or `None` for an unknown room.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn is_public<'e, E: PgExecutor<'e>>(
+    executor: E,
+    room_id: &str,
+) -> AppResult<Option<bool>> {
+    let public = sqlx::query_scalar::<_, bool>(IS_PUBLIC_SQL)
+        .bind(room_id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(public)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn is_public_reads_the_flag_and_knows_unknown_rooms() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let room = NewMatrixRoom {
+            room_id: "!listed:example.test",
+            room_version: "11",
+            creator: "@alice:example.test",
+            is_public: true,
+        };
+        insert(db.pool(), &room).await.expect("the room inserts");
+
+        assert_eq!(
+            is_public(db.pool(), room.room_id).await.expect("reads"),
+            Some(true),
+            "a listed room"
+        );
+        assert_eq!(
+            is_public(db.pool(), "!other:example.test")
+                .await
+                .expect("reads"),
+            None,
+            "an unknown room"
+        );
+    }
 
     #[tokio::test]
     async fn insert_records_the_room_once() {

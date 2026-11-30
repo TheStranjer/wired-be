@@ -717,6 +717,43 @@ fn a_v12_create_event_has_no_room_id_and_gives_the_room_id() {
 }
 
 #[test]
+fn a_create_event_can_use_a_chosen_room_id() {
+    let request = CreateRequest {
+        version: SupportedRoomVersion::V11,
+        creator: ALICE,
+        content: &json!({}),
+        room_id: Some("!chosen:example.test"),
+    };
+    let pdu = build_create_event_in(&key(), &CLOCK, &request).expect("the create event builds");
+
+    assert_eq!(pdu.room_id, "!chosen:example.test", "the chosen room ID");
+    assert_eq!(
+        field(&pdu, "room_id"),
+        Some("!chosen:example.test"),
+        "the event carries it"
+    );
+    assert!(verifies(&pdu), "the create event verifies");
+}
+
+#[test]
+fn a_v12_create_event_ignores_a_chosen_room_id() {
+    let request = CreateRequest {
+        version: SupportedRoomVersion::V12,
+        creator: ALICE,
+        content: &json!({}),
+        room_id: Some("!chosen:example.test"),
+    };
+    let pdu = build_create_event_in(&key(), &CLOCK, &request).expect("the create event builds");
+
+    assert_ne!(
+        pdu.room_id, "!chosen:example.test",
+        "the hash names the room"
+    );
+    assert!(pdu.room_id.starts_with('!'), "a room ID: {}", pdu.room_id);
+    assert_eq!(field(&pdu, "room_id"), None, "no room_id field");
+}
+
+#[test]
 fn a_create_event_needs_object_content() {
     let result = build_create_event(&key(), &CLOCK, SupportedRoomVersion::V11, ALICE, &json!([]));
     assert!(
