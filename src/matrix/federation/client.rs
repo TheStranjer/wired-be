@@ -197,6 +197,20 @@ impl FederationClient {
         Self::new(pool.clone(), http, resolver, key, config)
     }
 
+    /// A client for a plain-HTTP mock on loopback, `clock` ageing the back-off.
+    #[cfg(test)]
+    #[must_use]
+    pub fn for_tests_over_http(
+        pool: &PgPool,
+        key: Arc<ServerSigningKey>,
+        config: &MatrixConfig,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        let mut client = Self::for_tests(pool, key, config).with_clock(clock);
+        client.scheme = "http";
+        client
+    }
+
     /// This client with `clock` ageing the back-off, so tests can move time.
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
@@ -331,6 +345,43 @@ impl FederationClient {
         health.is_some_and(|row| row.is_backing_off(self.now_ms()))
     }
 
+    /// How much longer `destination` is to be left alone, `None` when it is not backing off.
+    ///
+    /// Callers that queue work use it to schedule their next try. A database
+    /// failure counts as not backing off.
+    pub async fn backoff_remaining(&self, destination: &str) -> Option<Duration> {
+        let health = match matrix_destination::get(&self.pool, destination).await {
+            Ok(health) => health?,
+            Err(err) => {
+                warn!(destination, error = %err, "reading the health of a federation destination failed");
+                return None;
+            }
+        };
+        let remaining_ms = health
+            .retry_last_ts
+            .saturating_add(health.retry_interval_ms)
+            .saturating_sub(self.now_ms());
+        u64::try_from(remaining_ms)
+            .ok()
+            .filter(|ms| *ms > 0)
+            .map(Duration::from_millis)
+    }
+
+    /// This server's name, which origin-signs every request.
+    #[must_use]
+    pub fn server_name(&self) -> &str {
+        &self.server_name
+    }
+
+    /// Whether a request to `destination` can be sent at all.
+    ///
+    /// False when federation is off or `destination` is this server, so
+    /// callers that queue work need not queue it.
+    #[must_use]
+    pub fn can_send_to(&self, destination: &str) -> bool {
+        self.enabled && !destination.eq_ignore_ascii_case(&self.server_name)
+    }
+
     /// Sends `call`, logging a failure once and updating the destination's health.
     async fn request(&self, call: &Call<'_>) -> Result<Value, FederationError> {
         let outcome = self.attempt(call).await;
@@ -434,7 +485,8 @@ impl FederationClient {
     }
 
     /// The current Unix time in milliseconds, by the client's clock.
-    fn now_ms(&self) -> i64 {
+    #[must_use]
+    pub fn now_ms(&self) -> i64 {
         self.epoch.now_ms(self.clock.as_ref())
     }
 }

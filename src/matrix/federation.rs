@@ -17,6 +17,7 @@ pub mod media;
 pub mod public_rooms;
 pub mod queries;
 pub mod resolve;
+pub mod sender;
 pub mod transactions;
 pub mod version;
 

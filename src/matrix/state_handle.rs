@@ -45,6 +45,11 @@ pub struct MatrixState {
     ///
     /// Sized by `MATRIX_STATE_RES_CONCURRENCY`.
     pub state_res_permits: Semaphore,
+    /// One permit per destination allowed to receive a transaction at once.
+    ///
+    /// Sized by `MATRIX_FEDERATION_CONCURRENCY`; the sender takes one for as
+    /// long as it drains a destination's queue.
+    pub federation_permits: Semaphore,
 }
 
 impl MatrixState {
@@ -87,6 +92,7 @@ impl MatrixState {
                 config.trusted_key_servers.clone(),
             ),
             state_res_permits: Semaphore::new(config.state_res_concurrency.max(1)),
+            federation_permits: Semaphore::new(config.federation_concurrency.max(1)),
         })
     }
 
@@ -142,6 +148,32 @@ mod tests {
             .expect("the state loads");
         assert_eq!(
             floor.state_res_permits.available_permits(),
+            1,
+            "at least one"
+        );
+    }
+
+    /// `load` sizes the federation permits by the configured concurrency, at least one.
+    #[tokio::test]
+    async fn load_sizes_the_federation_permits() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let mut config = crate::config::Config::for_tests().matrix;
+        let http = HttpClient::from(&crate::config::Config::for_tests());
+        config.federation_concurrency = 5;
+        let state = MatrixState::load(db.pool(), &config, &http)
+            .await
+            .expect("the state loads");
+        assert_eq!(
+            state.federation_permits.available_permits(),
+            5,
+            "configured"
+        );
+        config.federation_concurrency = 0;
+        let floor = MatrixState::load(db.pool(), &config, &http)
+            .await
+            .expect("the state loads");
+        assert_eq!(
+            floor.federation_permits.available_permits(),
             1,
             "at least one"
         );
