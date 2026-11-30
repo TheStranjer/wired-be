@@ -1,4 +1,6 @@
 //! Tests of `POST /v3/keys/upload` and the key storage behind it.
+//!
+//! The query and claim endpoints are tested in the submodules.
 
 use axum::{
     body::Body,
@@ -27,6 +29,9 @@ use crate::{
     test_fixtures::local_user,
     test_support::app_state,
 };
+
+mod claim;
+mod query;
 
 /// A signed-in device: its account, ids and access token.
 struct Session {
@@ -93,7 +98,17 @@ async fn sign_in(pool: &PgPool, state: &AppState, nickname: &str) -> Session {
 
 /// Sends `POST /v3/keys/upload` with `body`, authenticating as `token` when given.
 async fn post_upload(state: &AppState, token: Option<&str>, body: &Value) -> (StatusCode, Value) {
-    let mut builder = Request::post("/v3/keys/upload").header(CONTENT_TYPE, "application/json");
+    post_json(state, "/v3/keys/upload", token, body).await
+}
+
+/// Sends `POST path` with `body`, authenticating as `token` when given.
+async fn post_json(
+    state: &AppState,
+    path: &str,
+    token: Option<&str>,
+    body: &Value,
+) -> (StatusCode, Value) {
+    let mut builder = Request::post(path).header(CONTENT_TYPE, "application/json");
     if let Some(token) = token {
         builder = builder.header(AUTHORIZATION, format!("Bearer {token}"));
     }
