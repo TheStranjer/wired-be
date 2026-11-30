@@ -256,6 +256,17 @@ pub fn media_key(user_id: Uuid, filename: Option<&str>, content_type: &str) -> S
     format!("{user_id}/{random}.{extension}")
 }
 
+/// The key to cache another server's file under: `matrix-remote/{16 random hex}.{ext}`.
+///
+/// It belongs to no local user, so it sits in a namespace of its own; like
+/// [`media_key`] it is unguessable and always passes [`check_key`].
+#[must_use]
+pub fn remote_media_key(filename: Option<&str>, content_type: &str) -> String {
+    let extension = extension_for(content_type, filename);
+    let random = random_hex();
+    format!("matrix-remote/{random}.{extension}")
+}
+
 /// The extension a new key gets: from `content_type` when [`MEDIA_TYPES`]
 /// knows it, else the sanitized extension of `filename`, else
 /// [`DEFAULT_EXTENSION`].
@@ -554,6 +565,20 @@ mod tests {
             assert_eq!(extension, "png", "extension is kept after the random part");
             assert!(seen.insert(key.clone()), "keys must not repeat: {key}");
         }
+    }
+
+    #[test]
+    fn remote_keys_are_valid_and_namespaced() {
+        let key = remote_media_key(Some("../x.png"), "image/png");
+        check_key(&key).unwrap_or_else(|err| panic!("{key} must be a valid key: {err}"));
+        assert!(key.starts_with("matrix-remote/"), "own namespace: {key}");
+        assert_eq!(
+            std::path::Path::new(&key)
+                .extension()
+                .and_then(|extension| extension.to_str()),
+            Some("png"),
+            "extension of the type: {key}"
+        );
     }
 
     #[test]
