@@ -1,13 +1,26 @@
 //! The `presence` events of a sync response.
 //!
-//! Empty until it is built; the other sections do not depend on it.
+//! They are the presence changes, after the client's `presence` position, of
+//! the user and of the users who share a room with them. There are none when
+//! presence is off. The filter's `presence` applies to each event.
 
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::context::SyncContext;
+use crate::matrix::{ephemeral::presence::Presence, error::MatrixError};
 
-/// The `presence` events: empty until they are synced.
-#[must_use]
-pub const fn build_presence_events(_ctx: &SyncContext<'_>) -> Vec<Value> {
-    Vec::new()
+/// The `presence` events.
+///
+/// # Errors
+///
+/// [`MatrixError`] `M_UNKNOWN` (500) when the database fails.
+pub async fn build_presence_events(ctx: &SyncContext<'_>) -> Result<Vec<Value>, MatrixError> {
+    let Some(presence) = Presence::from_state(ctx.state) else {
+        return Ok(Vec::new());
+    };
+    let since = ctx.since.map_or(0, |token| token.presence);
+    let now = DateTime::from_timestamp_millis(ctx.now_ms).unwrap_or_else(Utc::now);
+    let events = presence.presence_since(ctx.user_id, since, now).await?.0;
+    Ok(ctx.filter.presence.filter_events(events))
 }
