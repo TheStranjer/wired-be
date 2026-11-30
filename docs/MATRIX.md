@@ -353,8 +353,14 @@ tests/api/
   and `PUT /presence/{userId}/status` write it, a `matrix_background` job
   every 30 seconds moves an `online` user idle for 5 minutes to `unavailable`
   and one with no sync for 30 seconds to `offline`, and `presence_since` reads
-  the changes of the users who share a room. `on_presence_changed` is the
-  no-op hook federation will fill. `ephemeral/typing.rs` keeps one
+  the changes of the users who share a room. `on_presence_changed` queues an
+  `m.presence` EDU for every server sharing a room with the user, at most one
+  per user per destination per 30 seconds (`matrix_presence_outbound`; a
+  change inside the window waits, the sweep flushes it, and a queued EDU is
+  replaced by a newer state). Inbound `m.presence` EDUs
+  (`federation/edu/presence.rs`) are stored in `matrix_presence` for users on
+  the origin who share a room with a local user, and wake those users; the
+  sweep leaves remote users alone. `ephemeral/typing.rs` keeps one
   `matrix_typing` row per typing user (an `UNLOGGED` table whose `stream_id`
   is the typing stream position): `PUT /rooms/{roomId}/typing/{userId}`
   writes it, `typing_since` reads the rooms' typers for `/sync`, expired rows

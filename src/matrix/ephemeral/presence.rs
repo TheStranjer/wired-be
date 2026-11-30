@@ -36,11 +36,15 @@ use crate::{
         AttemptInfo, HandlerFuture, JobErrorExt as _, QUEUE_MATRIX_BACKGROUND,
         scheduler::PeriodicJob,
     },
-    matrix::sync::notifier::{MatrixNotifier, Wakeup},
+    matrix::{
+        federation::sender::Sender,
+        sync::notifier::{MatrixNotifier, Wakeup},
+    },
     models::matrix_presence::{self, MatrixPresence, PresenceWrite},
     state::AppState,
 };
 
+pub mod outbound;
 #[cfg(test)]
 mod tests;
 
@@ -87,12 +91,6 @@ impl PresenceState {
     }
 }
 
-/// The hook federation will use to send a local user's presence to other servers.
-///
-/// It is called after every change other users must be told about. It does
-/// nothing yet.
-pub const fn on_presence_changed(_user: &str) {}
-
 /// The presence component: the database, the notifier and the settings it needs.
 #[derive(Clone, Copy, Debug)]
 pub struct Presence<'a> {
@@ -102,10 +100,12 @@ pub struct Presence<'a> {
     pub notifier: &'a MatrixNotifier,
     /// The Matrix settings: whether presence is on, and the server name.
     pub config: &'a MatrixConfig,
+    /// Queues a change for the other servers; `None` sends nothing to them.
+    pub sender: Option<Sender<'a>>,
 }
 
 impl<'a> Presence<'a> {
-    /// The component over `db`, `notifier` and `config`.
+    /// The component over `db`, `notifier` and `config`, with no federation.
     #[must_use]
     pub const fn new(
         db: &'a PgPool,
@@ -116,16 +116,27 @@ impl<'a> Presence<'a> {
             db,
             notifier,
             config,
+            sender: None,
         }
+    }
+
+    /// This component sending its changes to other servers through `sender`.
+    #[must_use]
+    pub const fn with_sender(mut self, sender: Sender<'a>) -> Self {
+        self.sender = Some(sender);
+        self
     }
 
     /// The component over `state`, or `None` when Matrix is not loaded.
     #[must_use]
     pub fn from_state(state: &'a AppState) -> Option<Self> {
-        state
-            .matrix
-            .as_deref()
-            .map(|matrix| Self::new(&state.db, &matrix.notifier, &state.config.matrix))
+        state.matrix.as_deref().map(|matrix| {
+            Self::new(&state.db, &matrix.notifier, &state.config.matrix).with_sender(Sender::new(
+                &state.db,
+                &matrix.federation,
+                &matrix.federation_permits,
+            ))
+        })
     }
 
     /// Whether presence is on (`MATRIX_PRESENCE`).
@@ -209,21 +220,20 @@ impl<'a> Presence<'a> {
         };
         matrix_presence::upsert(self.db, &write).await?;
         if changed {
-            self.announce(user).await?;
+            self.announce(user, now).await?;
         }
         Ok(())
     }
 
-    /// Tells the users who can see `user`'s presence, and the federation hook, that it changed.
-    async fn announce(&self, user: &str) -> AppResult<()> {
+    /// Tells the users who can see `user`'s presence, and other servers, that it changed at `now`.
+    async fn announce(&self, user: &str, now: DateTime<Utc>) -> AppResult<()> {
         let mut users = matrix_presence::peers(self.db, user, &self.config.server_name).await?;
         users.push(user.to_owned());
         self.notifier.notify(Wakeup {
             users,
             rooms: Vec::new(),
         });
-        on_presence_changed(user);
-        Ok(())
+        self.on_presence_changed(user, now).await
     }
 
     /// The `m.presence` content of `user` at `now`.
@@ -296,6 +306,7 @@ impl<'a> Presence<'a> {
             now,
             IDLE_TIMEOUT.as_secs_f64(),
             SYNC_TIMEOUT.as_secs_f64(),
+            &self.config.server_name,
         )
         .await?;
         let mut changed = 0_usize;
@@ -304,7 +315,7 @@ impl<'a> Presence<'a> {
                 continue;
             };
             if matrix_presence::demote(self.db, &row.user_id, &row.state, target.as_str()).await? {
-                self.announce(&row.user_id).await?;
+                self.announce(&row.user_id, now).await?;
                 changed = changed.saturating_add(1);
             }
         }
@@ -398,11 +409,16 @@ pub fn handle_sweep(state: AppState, _attempt: AttemptInfo, _args: Value) -> Han
         let Some(presence) = Presence::from_state(&state) else {
             return Ok(());
         };
+        let now = Utc::now();
         let changed = presence
-            .sweep(Utc::now())
+            .sweep(now)
             .await
             .job_retry("matrix presence sweep")?;
-        debug!(changed, "matrix presence sweep done");
+        let flushed = presence
+            .flush_pending(now)
+            .await
+            .job_retry("matrix presence flush")?;
+        debug!(changed, flushed, "matrix presence sweep done");
         Ok(())
     })
 }

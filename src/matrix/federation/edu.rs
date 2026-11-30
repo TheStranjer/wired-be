@@ -82,12 +82,18 @@ impl EduHandlers {
 }
 
 impl Default for EduHandlers {
-    /// The six EDU types of the spec, each with its (for now no-op) handler.
+    /// The six EDU types of the spec, each with its handler.
+    ///
+    /// Handlers that need the database or notifier (presence) are inert here;
+    /// `MatrixState::load` registers the working ones.
     fn default() -> Self {
         let mut registry = Self::empty();
         registry.register(typing::EDU_TYPE, Arc::new(typing::TypingHandler));
         registry.register(receipt::EDU_TYPE, Arc::new(receipt::ReceiptHandler));
-        registry.register(presence::EDU_TYPE, Arc::new(presence::PresenceHandler));
+        registry.register(
+            presence::EDU_TYPE,
+            Arc::new(presence::PresenceHandler::default()),
+        );
         registry.register(
             direct_to_device::EDU_TYPE,
             Arc::new(direct_to_device::DirectToDeviceHandler),

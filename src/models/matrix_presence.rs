@@ -28,9 +28,12 @@ ON CONFLICT (user_id) DO UPDATE SET
                         ELSE matrix_presence.stream_id END";
 
 /// [`timed_out`]: the rows that are due a timeout at `$1` (idle for `$2`
-/// seconds, or silent for `$3`).
+/// seconds, or silent for `$3`), among the users of server `$4`.
+///
+/// Remote users are left out: their own server applies their timeouts.
 const TIMED_OUT_SQL: &str = "SELECT * FROM matrix_presence
      WHERE state <> 'offline'
+       AND substr(user_id, strpos(user_id, ':') + 1) = $4
        AND (COALESCE(last_user_sync_ts, last_active_ts)
                 <= $1::timestamptz - make_interval(secs => $3::float8)
             OR (state = 'online'
@@ -154,7 +157,8 @@ pub async fn upsert<'e, E: PgExecutor<'e>>(
     Ok(())
 }
 
-/// The rows not offline that are idle past `idle_secs` or silent past `silent_secs` at `now`.
+/// The rows of `server_name`'s users not offline that are idle past `idle_secs` or silent past
+/// `silent_secs` at `now`.
 ///
 /// # Errors
 ///
@@ -164,11 +168,13 @@ pub async fn timed_out<'e, E: PgExecutor<'e>>(
     now: DateTime<Utc>,
     idle_secs: f64,
     silent_secs: f64,
+    server_name: &str,
 ) -> AppResult<Vec<MatrixPresence>> {
     let rows = sqlx::query_as::<_, MatrixPresence>(TIMED_OUT_SQL)
         .bind(now)
         .bind(idle_secs)
         .bind(silent_secs)
+        .bind(server_name)
         .fetch_all(executor)
         .await?;
     Ok(rows)
