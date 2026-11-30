@@ -410,7 +410,8 @@ pub async fn verify_pdu(
 }
 
 /// `segment` percent-encoded for use in a URL path or query value.
-pub(super) fn encode(segment: &str) -> String {
+#[must_use]
+pub fn encode(segment: &str) -> String {
     form_urlencoded::byte_serialize(segment.as_bytes())
         .collect::<String>()
         .replace('+', "%20")

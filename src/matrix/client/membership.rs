@@ -11,8 +11,10 @@
 //!
 //! - `invite` sends `membership: invite`. For a local target the event
 //!   content carries the target's `displayname` and `avatar_url`. A target who
-//!   is joined already is refused with 403. A target on another server is
-//!   handed to `send_remote_invite` once the event is stored.
+//!   is joined already is refused with 403. A target on another server has
+//!   to countersign the invite first (see the `remote_invite` submodule):
+//!   the event is built, sent to the target's server and stored only in the
+//!   countersigned form that comes back.
 //! - `kick` sends `membership: leave` for a target who is joined, invited or
 //!   knocking; anyone else is not in the room and is refused with 403.
 //! - `ban` sends `membership: ban`, for a member or not.
@@ -28,6 +30,7 @@
 //! Not here yet: `/join`, `forget` and `knock`.
 
 mod leave;
+mod remote_invite;
 #[cfg(test)]
 mod tests;
 
@@ -39,7 +42,6 @@ use axum::{
 use ruma::OwnedUserId;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tracing::debug;
 
 use super::profile::local_profile;
 use crate::{
@@ -189,10 +191,8 @@ async fn check_target(
         .map_or(Ok(()), |reason| Err(MatrixError::forbidden(&reason)))
 }
 
-/// Builds and persists the member event of `action`, which must be accepted.
-///
-/// Returns the stored event.
-async fn send(
+/// Builds the member event of `action`, which is neither stored nor sent.
+async fn prepare(
     state: &AppState,
     clock: &dyn EventClock,
     action: Action,
@@ -214,8 +214,27 @@ async fn send(
         },
     )
     .await?;
-    let outcome = persist_event(state, pdu.version, &pdu, PersistOptions::default()).await?;
-    accepted(&outcome)?;
+    Ok(pdu)
+}
+
+/// Persists the member event `pdu`, which the auth rules must accept.
+async fn store(state: &AppState, pdu: &Pdu) -> Result<(), MatrixError> {
+    let outcome = persist_event(state, pdu.version, pdu, PersistOptions::default()).await?;
+    accepted(&outcome)
+}
+
+/// Builds and persists the member event of `action`, which must be accepted.
+///
+/// Returns the stored event.
+async fn send(
+    state: &AppState,
+    clock: &dyn EventClock,
+    action: Action,
+    change: &Change<'_>,
+    extra: Map<String, Value>,
+) -> Result<Pdu, MatrixError> {
+    let pdu = prepare(state, clock, action, change, extra).await?;
+    store(state, &pdu).await?;
     Ok(pdu)
 }
 
@@ -238,48 +257,34 @@ fn is_local(state: &AppState, target: &OwnedUserId) -> bool {
         .eq_ignore_ascii_case(&state.config.matrix.server_name)
 }
 
-/// The hook for an invite of a user on another server; it does nothing yet.
+/// Invites `target`.
 ///
-/// The invite is stored locally when this is called. A remote invite is not final when it is stored here: the
-/// invitee's server has to countersign it (the federation `invite` endpoint,
-/// `/_matrix/federation/v2/invite`), and only then is the event the room
-/// holds. Until that lands the invite exists as a local event only, and
-/// persisting it already queues it for the room's other servers.
-fn send_remote_invite(room_id: &str, event: &Pdu) {
-    debug!(
-        room_id,
-        event_id = %event.event_id,
-        "remote invite stored; countersigning is not implemented yet"
-    );
-}
-
-/// Invites `target`, calling `remote_hook` when the target is on another server.
-///
-/// The hook gets the room and the stored event. A local target's display name and avatar go into the event content. The
-/// hook is a parameter so a test can see it called; the endpoint passes
-/// [`send_remote_invite`].
+/// A local target's display name and avatar go into the event content. A
+/// target on another server gets the invite countersigned by its server
+/// first, and only the countersigned event is stored, see
+/// [`remote_invite::countersign`].
 ///
 /// # Errors
 ///
-/// 403 `M_FORBIDDEN` when the target is joined already or the auth rules
-/// refuse the invite; 404 `M_NOT_FOUND` for a local target with no account or
-/// an unknown room.
-async fn invite<H>(
+/// 403 `M_FORBIDDEN` when the target is joined already, the auth rules
+/// refuse the invite or the target's server refuses it; 404 `M_NOT_FOUND`
+/// for a local target with no account or an unknown room; 500 `M_UNKNOWN`
+/// when the target's server cannot be reached or answers with an event that
+/// is not the invite, signed. Nothing is stored on an error.
+async fn invite(
     state: &AppState,
     clock: &dyn EventClock,
     change: &Change<'_>,
     target: &OwnedUserId,
-    remote_hook: H,
-) -> Result<(), MatrixError>
-where
-    H: FnOnce(&str, &Pdu) + Send,
-{
+) -> Result<(), MatrixError> {
     if is_local(state, target) {
         let fields = profile_fields(state, change.target).await?;
         let _event = send(state, clock, Action::Invite, change, fields).await?;
     } else {
-        let event = send(state, clock, Action::Invite, change, Map::new()).await?;
-        remote_hook(change.room_id, &event);
+        let built = prepare(state, clock, Action::Invite, change, Map::new()).await?;
+        let signed =
+            remote_invite::countersign(state, &built, target.server_name().as_str()).await?;
+        store(state, &signed).await?;
     }
     Ok(())
 }
@@ -304,14 +309,7 @@ async fn invite_handler(
         target: target.as_str(),
         reason: body.reason.as_deref(),
     };
-    invite(
-        &state,
-        &SystemEventClock,
-        &change,
-        &target,
-        send_remote_invite,
-    )
-    .await?;
+    invite(&state, &SystemEventClock, &change, &target).await?;
     Ok(Json(json!({})))
 }
 
