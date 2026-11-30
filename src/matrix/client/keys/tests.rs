@@ -31,7 +31,9 @@ use crate::{
 };
 
 mod claim;
+mod cross_signing;
 mod query;
+mod signatures;
 
 /// A signed-in device: its account, ids and access token.
 struct Session {

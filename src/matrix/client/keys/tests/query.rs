@@ -118,7 +118,7 @@ async fn querying_all_devices() {
     );
     assert_eq!(answer["failures"], json!({}));
     for map in ["master_keys", "self_signing_keys", "user_signing_keys"] {
-        assert_eq!(answer[map], json!({}), "{map} is the empty extension point");
+        assert_eq!(answer[map], json!({}), "{map} is empty without uploads");
     }
 }
 
@@ -269,9 +269,15 @@ async fn remote_users_go_to_the_hook() {
         ),
     ]);
 
-    let answer = query_keys(db.pool(), &state.config.matrix.server_name, &hook, &wanted)
-        .await
-        .expect("query");
+    let answer = query_keys(
+        db.pool(),
+        &state.config.matrix.server_name,
+        &alice.matrix_id,
+        &hook,
+        &wanted,
+    )
+    .await
+    .expect("query");
 
     let queried = hook.queried.lock().expect("lock").clone();
     assert_eq!(
@@ -321,9 +327,15 @@ async fn a_failing_hook_is_reported() {
         ),
     ]);
 
-    let answer = query_keys(db.pool(), &state.config.matrix.server_name, &hook, &wanted)
-        .await
-        .expect("a failing hook is not an error");
+    let answer = query_keys(
+        db.pool(),
+        &state.config.matrix.server_name,
+        &alice.matrix_id,
+        &hook,
+        &wanted,
+    )
+    .await
+    .expect("a failing hook is not an error");
 
     assert_eq!(
         serde_json::to_value(&answer.failures).expect("json"),
@@ -349,6 +361,13 @@ async fn remote_users_over_http_find_nothing() {
     assert_eq!(answer["device_keys"], json!({}));
     assert_eq!(answer["failures"], json!({}));
     let hook = NoRemoteKeys;
-    let direct = query_keys(db.pool(), "unused.example", &hook, &BTreeMap::new()).await;
+    let direct = query_keys(
+        db.pool(),
+        "unused.example",
+        &alice.matrix_id,
+        &hook,
+        &BTreeMap::new(),
+    )
+    .await;
     assert!(direct.expect("query").device_keys.is_empty());
 }
