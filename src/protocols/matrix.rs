@@ -96,7 +96,7 @@ fn matrix_router(_state: &AppState) -> Router<AppState> {
 /// The queues Matrix enqueues its outbound federation and background work onto.
 const MATRIX_JOB_QUEUES: &[&str] = &[QUEUE_MATRIX_FEDERATION_OUT, QUEUE_MATRIX_BACKGROUND];
 
-/// The Matrix job kinds, each with its handler: the presence and typing sweeps and the avatar sync.
+/// The Matrix job kinds, each with its handler: the sweeps, the thumbnails, the avatar sync and the federation send.
 ///
 /// Without the `matrix` feature there are none.
 #[cfg(feature = "matrix")]
@@ -116,6 +116,10 @@ const MATRIX_JOB_HANDLERS: &[(&str, HandlerFn)] = &[
     (
         crate::matrix::avatar_sync::KIND_SYNC,
         crate::matrix::avatar_sync::handle_sync,
+    ),
+    (
+        crate::matrix::federation::sender::KIND_SEND,
+        crate::matrix::federation::sender::handle_send,
     ),
 ];
 
@@ -157,7 +161,7 @@ impl ProtocolAdapter for Matrix {
         matrix_router(state)
     }
 
-    /// The Matrix job kinds: the sweeps, the thumbnail pass of an upload and the avatar sync.
+    /// The Matrix job kinds: the sweeps, the thumbnail pass of an upload, the avatar sync and the federation send.
     ///
     /// Without the `matrix` feature the adapter is never mounted, and this is empty.
     fn job_handlers(&self) -> &'static [(&'static str, HandlerFn)] {
@@ -512,7 +516,7 @@ mod tests {
         assert!(discovery_resolver_config("").is_none());
     }
 
-    /// The adapter declares the two Matrix queues, the presence and typing sweeps and the thumbnail job.
+    /// The adapter declares the two Matrix queues and the Matrix job kinds.
     #[test]
     fn declares_its_queues_and_job_kinds() {
         let kinds: Vec<&str> = Matrix
@@ -526,6 +530,7 @@ mod tests {
                 "matrix.typing_sweep",
                 "matrix.media.thumbnails",
                 "matrix.avatar_sync",
+                "matrix.federation_send",
             ]
         } else {
             &[]

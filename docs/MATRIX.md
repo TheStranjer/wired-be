@@ -244,6 +244,16 @@ tests/api/
   `MatrixState::key_ring`. A destination found through an SRV record is
   connected to by its target name, so its certificate is checked against the
   target, not the delegated server name.
+- **`federation/sender.rs`.** Outbound transactions. `Sender::queue_pdu` and
+  `Sender::queue_edu` insert rows into `matrix_federation_outbox` (a PDU row
+  holds the event ID, an EDU row the EDU) and enqueue one de-duplicated
+  `matrix.federation_send` job per destination on `matrix_federation_out`. The
+  job holds a permit of `MatrixState::federation_permits`
+  (`MATRIX_FEDERATION_CONCURRENCY`), then loops: it waits out the client's
+  back-off for the destination, drops EDUs older than an hour, sends up to 50
+  PDUs and 100 EDUs as `PUT /v1/send/{txnId}` (`<ms>-<random>`), and deletes
+  the rows on an answer. A PDU the destination refuses is logged, not retried;
+  a failure keeps the rows and the job runs again when the back-off ends.
 - **`federation/auth.rs`.** `X-Matrix` signing and verification.
   `sign_request(key, method, uri, destination, content)` makes the header of an
   outbound request. `FederationOrigin` (the caller's server name) and
