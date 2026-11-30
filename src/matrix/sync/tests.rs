@@ -2,6 +2,7 @@
 
 mod encryption;
 mod filters;
+mod ignored;
 mod incremental;
 mod initial;
 mod long_poll;

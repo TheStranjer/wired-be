@@ -13,6 +13,10 @@
 //!   `(since.rooms, now.rooms]`: those events as the timeline, and the state
 //!   changes between the state at `since` and the start of the timeline. A
 //!   room whose timeline and state delta are both empty is left out.
+//! - Events of ignored users are left out of timelines (state events stay).
+//!   When the ignore list changed since `since`, every joined room is sent
+//!   afresh as a `limited` timeline with its state, so events of users who
+//!   were un-ignored appear and the client re-reads what it has.
 //!
 //! Events carry `unsigned.transaction_id` when the requesting device sent
 //! them. An event is positioned by its `stream_ordering`; the per-room
@@ -55,6 +59,10 @@ struct RoomPlan {
     after: i64,
     /// Whether the whole room is sent, with its full state, whatever the client has.
     full: bool,
+    /// Whether the timeline is reported `limited` whatever its length.
+    ///
+    /// Set when the ignore list changed: the room is a fresh view of itself.
+    limited: bool,
 }
 
 /// A stream position as the signed number the database stores.
@@ -74,9 +82,11 @@ async fn plan_rooms(
                 room_id,
                 after: 0,
                 full: true,
+                limited: false,
             })
             .collect());
     };
+    let refresh = ctx.ignore_list_changed;
     let after = position(since.rooms);
     let changed: BTreeSet<String> =
         rooms_with_events(&ctx.state.db, &candidates, after, position(ctx.now.rooms))
@@ -85,11 +95,12 @@ async fn plan_rooms(
             .collect();
     Ok(candidates
         .into_iter()
-        .filter(|room_id| ctx.full_state || changed.contains(room_id))
+        .filter(|room_id| ctx.full_state || refresh || changed.contains(room_id))
         .map(|room_id| RoomPlan {
             room_id,
-            after,
-            full: ctx.full_state,
+            after: if refresh { 0 } else { after },
+            full: ctx.full_state || refresh,
+            limited: refresh,
         })
         .collect())
 }
@@ -180,7 +191,8 @@ async fn build_room(ctx: &SyncContext<'_>, plan: RoomPlan) -> Result<Option<Valu
         after: plan.after,
         up_to,
     };
-    let timeline = gather(ctx, &range).await?;
+    let mut timeline = gather(ctx, &range).await?;
+    timeline.limited |= plan.limited;
     let state_rows = state_events(
         ctx,
         &StateRequest {
