@@ -1,16 +1,22 @@
 //! Client API end-to-end encryption key endpoints.
 //!
-//! Holds `POST /v3/keys/upload`; `/keys/query`, `/keys/claim`,
+//! Holds `POST /v3/keys/upload`, `/v3/keys/query` and `/v3/keys/claim`;
 //! `/keys/changes` and the cross-signing and signature upload endpoints join
-//! it. Storage lives in [`crate::matrix::e2ee`].
+//! them. Storage lives in [`crate::matrix::e2ee`].
 
 use axum::{Json, Router, extract::State, routing::post};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
     matrix::{
         auth::MatrixUser,
-        e2ee::upload::{UploadBody, Uploader, upload_keys},
+        e2ee::{
+            claim::{ClaimAnswer, claim_keys},
+            query::{QueryAnswer, query_keys},
+            remote::{ClaimRequest, DeviceFilter, NoRemoteKeys},
+            upload::{UploadBody, Uploader, upload_keys},
+        },
         error::MatrixError,
         json::MatrixJson,
     },
@@ -20,9 +26,30 @@ use crate::{
 #[cfg(test)]
 mod tests;
 
+/// The body of `POST /v3/keys/query`.
+///
+/// The spec's `timeout` is not read: it only bounds waiting on other servers.
+#[derive(Clone, Debug, Deserialize)]
+struct QueryBody {
+    /// The users to query and their devices; an empty list means every device.
+    device_keys: DeviceFilter,
+}
+
+/// The body of `POST /v3/keys/claim`.
+///
+/// The spec's `timeout` is not read: it only bounds waiting on other servers.
+#[derive(Clone, Debug, Deserialize)]
+struct ClaimBody {
+    /// Per user and device, the algorithm of the key wanted.
+    one_time_keys: ClaimRequest,
+}
+
 /// The keys area's routes.
 pub fn router() -> Router<AppState> {
-    Router::new().route("/v3/keys/upload", post(upload))
+    Router::new()
+        .route("/v3/keys/upload", post(upload))
+        .route("/v3/keys/query", post(query))
+        .route("/v3/keys/claim", post(claim))
 }
 
 /// `POST /v3/keys/upload`: stores the device's keys, answers its one-time key counts.
@@ -38,4 +65,26 @@ async fn upload(
     };
     let counts = upload_keys(&state.db, &uploader, &body).await?;
     Ok(Json(json!({ "one_time_key_counts": counts })))
+}
+
+/// `POST /v3/keys/query`: the device keys of the users asked about.
+async fn query(
+    State(state): State<AppState>,
+    _caller: MatrixUser,
+    MatrixJson(body): MatrixJson<QueryBody>,
+) -> Result<Json<QueryAnswer>, MatrixError> {
+    let server_name = &state.config.matrix.server_name;
+    let answer = query_keys(&state.db, server_name, &NoRemoteKeys, &body.device_keys).await?;
+    Ok(Json(answer))
+}
+
+/// `POST /v3/keys/claim`: claims one one-time key per device asked about.
+async fn claim(
+    State(state): State<AppState>,
+    _caller: MatrixUser,
+    MatrixJson(body): MatrixJson<ClaimBody>,
+) -> Result<Json<ClaimAnswer>, MatrixError> {
+    let server_name = &state.config.matrix.server_name;
+    let answer = claim_keys(&state.db, server_name, &NoRemoteKeys, &body.one_time_keys).await?;
+    Ok(Json(answer))
 }
