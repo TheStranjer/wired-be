@@ -416,6 +416,12 @@ mod markers;
 #[cfg(feature = "matrix")]
 mod matrix;
 
+/// `POST /api/v1/wired/matrix/cross_signing_reset`: `WiredFE` approving a
+/// Matrix cross-signing reset: the `write` gate, the Matrix identity, the
+/// two-factor code and the answer.
+#[cfg(feature = "matrix")]
+mod matrix_cross_signing_reset;
+
 /// `POST` and `GET` of `/_matrix/client/v3/user/{userId}/filter`: uploading
 /// and reading client filters, the own-user rule and the error shapes.
 #[cfg(feature = "matrix")]

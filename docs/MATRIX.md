@@ -200,6 +200,7 @@ src/
     json.rs               # MatrixJson, the request-body extractor
     auth.rs               # MatrixUser / MaybeMatrixUser, the access-token extractors
     cors.rs               # the spec's CORS layer and 204 preflight
+    cross_signing_reset.rs # POST /api/v1/wired/matrix/cross_signing_reset: WiredFE approves a key reset (matrix_cross_signing_reset_approvals)
     uia.rs                # user-interactive auth sessions (matrix_uia_sessions) and stages
     synapse_admin.rs      # /_synapse/admin/v1/register: shared-secret registration (matrix_register_nonces)
     filter.rs             # client filters: parse (id or inline), match, limit, event_fields
@@ -272,6 +273,16 @@ tests/api/
   `ruma::state_res`.
 - **`e2ee/`, `push/`, `sync/`.** As named. `sync/` reads what the others
   store.
+- **`cross_signing_reset.rs`.** `POST /api/v1/wired/matrix/cross_signing_reset`,
+  a Wired extension mounted by the adapter only while `matrix` is enabled. A
+  Matrix client signed in through OAuth cannot pass password UIA, so it sends
+  the user to `{FRONTEND_BASE_URL}/matrix/account` (action
+  `org.matrix.cross_signing_reset`) and `WiredFE` calls this route with a
+  `write` token. The account needs a Matrix identity (404 otherwise), and an
+  account with two-factor auth sends a current TOTP code as `mfa_code`. It
+  upserts a `matrix_cross_signing_reset_approvals` row ending 10 minutes on
+  and answers `{"expires_at"}`; `/keys/device_signing/upload` skips UIA while
+  the row is live and deletes it with the first replacement.
 - **`ephemeral/`.** Data that describes a moment, not a room's history.
   `ephemeral/presence.rs` keeps one `matrix_presence` row per user: `/sync`
   and `PUT /presence/{userId}/status` write it, a `matrix_background` job

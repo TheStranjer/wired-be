@@ -249,3 +249,42 @@ async fn no_parameterless_get_route_answers_text_html() {
         problems.join("\n")
     );
 }
+
+/// With Matrix on, every Matrix-only row is routed and gated like the rest.
+#[cfg(feature = "matrix")]
+#[tokio::test]
+async fn every_matrix_route_is_routed_and_gated_with_matrix_on() {
+    let db = common::test_db().await;
+    let app = common::matrix::matrix_app(&db);
+    let rows = wired_be::api::route_inventory::matrix_routes();
+    let mut problems: Vec<String> = Vec::new();
+    for spec in rows {
+        if let Some(problem) = problem_in(&app.router, spec).await {
+            problems.push(problem);
+        }
+    }
+    assert!(!rows.is_empty(), "the Matrix section has rows");
+    assert!(
+        problems.is_empty(),
+        "{} Matrix inventory routes are wrong:\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
+}
+
+/// Without Matrix, no Matrix-only row is routed: the app answers the fallback's 404.
+#[cfg(feature = "matrix")]
+#[tokio::test]
+async fn matrix_routes_are_not_mounted_without_matrix() {
+    let db = common::test_db().await;
+    let app = common::test_app(db.pool().clone());
+    for spec in wired_be::api::route_inventory::matrix_routes() {
+        let response = anonymous_request(spec).send(&app).await;
+        assert!(
+            response.header(FALLBACK_HEADER).is_some(),
+            "{} {} is routed without Matrix",
+            spec.method,
+            spec.path
+        );
+    }
+}

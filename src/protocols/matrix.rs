@@ -93,6 +93,18 @@ fn matrix_router(_state: &AppState) -> Router<AppState> {
     Router::new()
 }
 
+/// The Matrix-only client API routes under `/api/v1/wired`.
+#[cfg(feature = "matrix")]
+fn matrix_client_api_router() -> Router<AppState> {
+    crate::matrix::cross_signing_reset::router()
+}
+
+/// Without the `matrix` feature the adapter has no client API routes.
+#[cfg(not(feature = "matrix"))]
+fn matrix_client_api_router() -> Router<AppState> {
+    Router::new()
+}
+
 /// The queues Matrix enqueues its outbound federation and background work onto.
 const MATRIX_JOB_QUEUES: &[&str] = &[QUEUE_MATRIX_FEDERATION_OUT, QUEUE_MATRIX_BACKGROUND];
 
@@ -159,6 +171,13 @@ impl ProtocolAdapter for Matrix {
     /// and this is empty.
     fn router(&self, state: &AppState) -> Router<AppState> {
         matrix_router(state)
+    }
+
+    /// `POST /api/v1/wired/matrix/cross_signing_reset`, the approval `WiredFE` sends.
+    ///
+    /// Without the `matrix` feature the adapter is never mounted, and this is empty.
+    fn client_api_router(&self, _state: &AppState) -> Router<AppState> {
+        matrix_client_api_router()
     }
 
     /// The Matrix job kinds: the sweeps, the thumbnail pass of an upload, the avatar sync and the federation send.
