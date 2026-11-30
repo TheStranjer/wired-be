@@ -159,6 +159,15 @@ position, every joined room is sent afresh as a `limited` timeline. The helpers
 for ignored invites, typing, receipts and presence are there for those sections
 when they are built.
 
+With `lazy_load_members`, a room's `state` keeps only the `m.room.member`
+events of the timeline's senders and of the user; unless the filter sets
+`include_redundant_members`, a member the device was already sent is left out,
+as recorded in the UNLOGGED `matrix_lazy_members_sent`, which an initial or
+`full_state` sync clears. Every room sent whole, or whose memberships or
+name changed since `since`, carries a `summary`: the joined and invited counts
+and, while the room has no name or canonical alias, up to five `m.heroes`
+(joined or invited first, oldest membership first).
+
 ### End-to-end encryption
 
 The server stores and relays keys and never decrypts. It holds device keys,
