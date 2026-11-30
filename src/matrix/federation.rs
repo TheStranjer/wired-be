@@ -6,6 +6,7 @@
 pub mod auth;
 pub mod backfill;
 pub mod client;
+pub mod edu;
 pub mod events;
 pub mod fetch;
 pub mod hierarchy;

@@ -26,6 +26,7 @@ use crate::{
         federation::{
             client::FederationClient,
             keyring::{KeyRing, KeyTransport, TransportError},
+            transactions::FederationHandlers,
         },
         signing::{sign_json, to_canonical_object},
         signing_key::ServerSigningKey,
@@ -143,6 +144,7 @@ async fn state_knowing(pool: &PgPool, known: &ServerSigningKey) -> AppState {
         key_ring: ring,
         state_res_permits: Semaphore::new(1),
         federation_permits: Semaphore::new(1),
+        inbound: FederationHandlers::default(),
     }));
     state
 }

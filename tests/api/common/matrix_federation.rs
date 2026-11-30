@@ -38,7 +38,10 @@ use wired_be::{
 
 use self::pdu::sign_pdu;
 pub use self::{
-    app::{FederatingApp, PROBE_PATH, matrix_app_federating, send_federation},
+    app::{
+        FederatingApp, PROBE_PATH, matrix_app_federating, matrix_app_federating_with,
+        send_federation,
+    },
     pdu::PduSpec,
     recorder::{OutboundRecorder, RecordedRequest},
     room::FakeRoom,

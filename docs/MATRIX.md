@@ -287,6 +287,16 @@ tests/api/
   the limit is 502 `M_TOO_LARGE`, an unreachable server 504 `M_UNKNOWN`.
   Thumbnails of remote images are made locally from the cached original. The
   legacy `/_matrix/media/v3/download` serves local media only.
+- **`federation/transactions.rs`, `federation/edu.rs`.** `PUT
+  /_matrix/federation/v1/send/{txnId}`. The body's `origin` must be the
+  authenticated one (403), and more than 50 PDUs or 100 EDUs is 400. Each
+  `(origin, txn_id)` is processed once: the answer is kept in
+  `matrix_federation_txns` for 24 hours and a repeat gets it back, and an
+  advisory lock per origin runs one transaction of an origin at a time. PDUs
+  go to the `PduHandler` and EDUs to the `EduHandlers` registry (one no-op
+  handler per type in `federation/edu/`, unknown types ignored); both are
+  `MatrixState::inbound`. The answer is `200 {"pdus": {event_id: {} |
+  {error}}}` even when some PDUs failed.
 - **`events/`.** The event graph: storage of PDUs and their edges, the builder
   that makes and signs a local event, and the persist pipeline every event
   goes through, local or remote (checks, auth, soft failure, storage).
