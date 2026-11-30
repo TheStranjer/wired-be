@@ -146,7 +146,7 @@ src/
     e2ee/                 # device keys, one-time keys, cross-signing, backup
     push/                 # push rules, pushers, push evaluation
     sync/                 # /sync assembly and tokens
-    ephemeral/            # presence (typing and receipts to follow)
+    ephemeral/            # presence, typing (receipts to follow)
   models/matrix_*.rs      # database access, one file per table family
 tests/api/
   matrix.rs               # test root: declares the area modules
@@ -190,7 +190,12 @@ tests/api/
   every 30 seconds moves an `online` user idle for 5 minutes to `unavailable`
   and one with no sync for 30 seconds to `offline`, and `presence_since` reads
   the changes of the users who share a room. `on_presence_changed` is the
-  no-op hook federation will fill.
+  no-op hook federation will fill. `ephemeral/typing.rs` keeps one
+  `matrix_typing` row per typing user (an `UNLOGGED` table whose `stream_id`
+  is the typing stream position): `PUT /rooms/{roomId}/typing/{userId}`
+  writes it, `typing_since` reads the rooms' typers for `/sync`, expired rows
+  are filtered at read time and swept every minute on `matrix_background`, and
+  `on_typing_changed` is the no-op hook federation will fill.
 - **Tables** are prefixed `matrix_` (decision 18). The main table is
   `matrix_accounts`, one row per local account on the protocol. Models live in
   `src/models/matrix_*.rs`, one file per table family, and are the only code

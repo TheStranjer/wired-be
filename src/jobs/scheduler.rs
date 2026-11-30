@@ -131,7 +131,7 @@ pub struct PeriodicJob {
 /// window.
 #[must_use]
 pub fn periodic_jobs() -> Vec<PeriodicJob> {
-    vec![
+    let core = vec![
         PeriodicJob {
             kind: crate::streaming::hub::KIND_CLEANUP,
             queue: super::QUEUE_BACKGROUND,
@@ -190,7 +190,30 @@ pub fn periodic_jobs() -> Vec<PeriodicJob> {
             queue: super::QUEUE_BACKGROUND,
             every: Duration::from_hours(24),
         },
+    ];
+    core.into_iter().chain(protocol_jobs()).collect()
+}
+
+/// The recurring jobs the compiled-in protocols add to [`periodic_jobs`].
+///
+/// With the `matrix` feature that is the Matrix presence sweep
+/// ([`KIND_SWEEP`](crate::matrix::ephemeral::presence::KIND_SWEEP)) and typing
+/// sweep ([`KIND_SWEEP`](crate::matrix::ephemeral::typing::KIND_SWEEP)), on
+/// `matrix_background`. [`serve`](crate::serve) schedules only the
+/// kinds an enabled protocol registers, so a disabled protocol's job never
+/// reaches the queue.
+#[cfg(feature = "matrix")]
+fn protocol_jobs() -> Vec<PeriodicJob> {
+    vec![
+        crate::matrix::ephemeral::presence::periodic_job(),
+        crate::matrix::ephemeral::typing::sweep_job(),
     ]
+}
+
+/// The recurring jobs the compiled-in protocols add to [`periodic_jobs`]: none.
+#[cfg(not(feature = "matrix"))]
+const fn protocol_jobs() -> Vec<PeriodicJob> {
+    Vec::new()
 }
 
 /// The period index of `now` for a job that runs every `every`:
