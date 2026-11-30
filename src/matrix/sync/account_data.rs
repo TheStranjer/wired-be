@@ -130,7 +130,7 @@ where
 }
 
 /// Wakes `user_id`'s waiting `/sync` requests, when Matrix is running.
-fn notify_user(state: &AppState, user_id: &str) {
+pub fn notify_user(state: &AppState, user_id: &str) {
     if let Some(matrix) = state.matrix.as_ref() {
         matrix.notifier.notify(Wakeup {
             users: vec![user_id.to_owned()],

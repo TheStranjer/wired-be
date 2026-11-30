@@ -8,7 +8,8 @@
 //!
 //! [`rules_for`] and [`overrides_for`] read an account's rows,
 //! [`latest_stream_id`] its newest position, and [`upsert_rule`] and
-//! [`upsert_override`] write.
+//! [`upsert_override`] write. The edits behind the push-rule endpoints
+//! (placing, deleting, enabling) are in [`change`].
 
 use serde_json::Value;
 use sqlx::{Executor, Postgres};
@@ -16,9 +17,11 @@ use uuid::Uuid;
 
 use crate::error::AppResult;
 
+pub mod change;
+
 /// [`rules_for`]: an account's rules in evaluation order within each kind.
 const RULES_SQL: &str = "SELECT kind, rule_id, ordering, conditions, actions, pattern, enabled
-  FROM matrix_push_rules WHERE user_id = $1
+  FROM matrix_push_rules WHERE user_id = $1 AND NOT deleted
   ORDER BY priority_class DESC, ordering, rule_id";
 
 /// [`overrides_for`]: an account's changes to default rules.
@@ -42,6 +45,7 @@ const UPSERT_RULE_SQL: &str = "INSERT INTO matrix_push_rules
     actions = EXCLUDED.actions,
     pattern = EXCLUDED.pattern,
     enabled = EXCLUDED.enabled,
+    deleted = false,
     stream_id = nextval('matrix_push_rules_stream_id_seq')";
 
 /// [`upsert_override`]: writes a change to a default rule with a fresh `stream_id`.

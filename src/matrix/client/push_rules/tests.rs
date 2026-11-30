@@ -25,15 +25,15 @@ use crate::{
 };
 
 /// A signed-in Matrix account: its row id and access token.
-struct Signed {
+pub(super) struct Signed {
     /// The `users` row id.
-    id: Uuid,
+    pub(super) id: Uuid,
     /// The access token string.
-    token: String,
+    pub(super) token: String,
 }
 
 /// A user named `nickname` with a Matrix account and a device bound to a fresh token.
-async fn signed(pool: &PgPool, nickname: &str) -> Signed {
+pub(super) async fn signed(pool: &PgPool, nickname: &str) -> Signed {
     let user = local_user(pool, nickname).await;
     let app = create_app(
         pool,
@@ -76,12 +76,12 @@ async fn signed(pool: &PgPool, nickname: &str) -> Signed {
 }
 
 /// The area's router over `state`.
-fn app(state: AppState) -> Router {
+pub(super) fn app(state: AppState) -> Router {
     router().with_state(state)
 }
 
 /// Sends a `GET` of `uri` with `token` as a bearer token, when given.
-async fn get(state: &AppState, uri: &str, token: Option<&str>) -> (StatusCode, Value) {
+pub(super) async fn get(state: &AppState, uri: &str, token: Option<&str>) -> (StatusCode, Value) {
     let mut builder = Request::get(uri);
     if let Some(token) = token {
         builder = builder.header(AUTHORIZATION, format!("Bearer {token}"));
@@ -99,7 +99,7 @@ async fn get(state: &AppState, uri: &str, token: Option<&str>) -> (StatusCode, V
 }
 
 /// The rule IDs of `kind` in a `global` ruleset.
-fn ids(global: &Value, kind: &str) -> Vec<String> {
+pub(super) fn ids(global: &Value, kind: &str) -> Vec<String> {
     global[kind]
         .as_array()
         .expect("every kind is listed")

@@ -1,11 +1,12 @@
 //! Client API push rule endpoints.
 //!
 //! Serves `GET /pushrules/`, `GET /pushrules/global/` and
-//! `GET /pushrules/global/{kind}/{ruleId}`; `/notifications` is still to
-//! come and pushers are in [`super::pushers`]. A user's ruleset is built in
-//! [`crate::matrix::push::rules`], evaluation lives in [`crate::matrix::push`].
-//! The spec writes the collection paths with a trailing slash; both forms are
-//! served.
+//! `GET /pushrules/global/{kind}/{ruleId}`, and the changes to a rule in
+//! [`write`]: `PUT`, `DELETE`, and `GET`/`PUT` of `enabled` and `actions`.
+//! `/notifications` is still to come and pushers are in [`super::pushers`].
+//! A user's ruleset is built in [`crate::matrix::push::rules`], evaluation
+//! lives in [`crate::matrix::push`]. The spec writes the collection paths
+//! with a trailing slash; both forms are served.
 
 use axum::{
     Json, Router,
@@ -20,8 +21,12 @@ use crate::{
     state::AppState,
 };
 
+mod write;
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod write_tests;
 
 /// The push-rules area's routes.
 pub fn router() -> Router<AppState> {
@@ -30,7 +35,20 @@ pub fn router() -> Router<AppState> {
         .route("/v3/pushrules/", get(get_all))
         .route("/v3/pushrules/global", get(get_global))
         .route("/v3/pushrules/global/", get(get_global))
-        .route("/v3/pushrules/global/{kind}/{rule_id}", get(get_rule))
+        .route(
+            "/v3/pushrules/global/{kind}/{rule_id}",
+            get(get_rule)
+                .put(write::put_rule)
+                .delete(write::delete_rule),
+        )
+        .route(
+            "/v3/pushrules/global/{kind}/{rule_id}/enabled",
+            get(write::get_enabled).put(write::put_enabled),
+        )
+        .route(
+            "/v3/pushrules/global/{kind}/{rule_id}/actions",
+            get(write::get_actions).put(write::put_actions),
+        )
 }
 
 /// The caller's `global` ruleset in the spec's JSON form.
