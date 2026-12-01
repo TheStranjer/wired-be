@@ -10,8 +10,9 @@
 //! 3. against the room's current state; failing means soft-failed: the event
 //!    is stored but neither shown to clients nor used as a forward extremity.
 //!    An outlier skips this check, since its place in the graph is unknown, and
-//!    so does an event in a room whose current state is empty: this server has
-//!    no state to be stale against.
+//!    so does an event in a room whose current state has no create event (none
+//!    at all, or only an invite or knock stub): this server has no state to be
+//!    stale against.
 //!
 //! [`check_event`] never fetches from federation: an auth event that is not
 //! stored is a rejection. It does not log: the persist step logs every
@@ -217,10 +218,11 @@ async fn decide(
         return Ok(Verdict::Accepted);
     }
     let current = current_state(db, &room_of(pdu)).await?;
-    if current.is_empty() {
+    if !current.contains_key(&(StateEventType::RoomCreate, String::new())) {
         // A room this server has no state for yet: the join that brings the
-        // state in (see `federation::remote_join`) or its create event. There
-        // is nothing newer to be stale against.
+        // state in (see `federation::remote_join`) or its create event. An
+        // invite or knock stub (the invitee's membership row alone) is "no
+        // state yet" too. There is nothing newer to be stale against.
         return Ok(Verdict::Accepted);
     }
     match check_auth(version, &event, &current, db).await {
