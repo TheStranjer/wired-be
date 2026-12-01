@@ -10,10 +10,14 @@
 //! 3. checks that the event is an `m.room.member` invite of a local user sent
 //!    by a user of the calling server, whose ID, hash and signature are right
 //!    (400 `M_INVALID_PARAM` otherwise);
-//! 4. refuses an invitee that has no account (403 `M_FORBIDDEN`) or a
-//!    deactivated one (403 `M_USER_DEACTIVATED`), a user already in the room
-//!    or banned from it, and an inviter the invitee ignores (403 `M_FORBIDDEN`);
-//! 5. adds its own signature, stores the invite as an outlier with the
+//! 4. validates `invite_room_state`: full PDUs of the room, `m.room.create`
+//!    among them (400 `M_MISSING_PARAM`; versions 10 and 11 only warn);
+//! 5. refuses an invitee that has no account (403 `M_FORBIDDEN`) or a
+//!    deactivated one (403 `M_USER_DEACTIVATED`), and an inviter the invitee
+//!    ignores (403 `M_FORBIDDEN`). A user this server's view says is in the
+//!    room or banned from it is refused only while a local user is joined to
+//!    the room, since only then is that view current (403 `M_FORBIDDEN`);
+//! 6. adds its own signature, stores the invite as an outlier with the
 //!    stripped state, makes it the invitee's membership and wakes their
 //!    `/sync`, then answers `{"event": ...}` with the countersigned event.
 //!
@@ -24,6 +28,7 @@
 
 mod check;
 mod record;
+mod stripped;
 
 use axum::{
     Json, Router,
@@ -31,11 +36,12 @@ use axum::{
     routing::put,
 };
 use ruma::RoomId;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use self::{
     check::{Expected, check_invite, countersign},
     record::{Invite, is_known, record},
+    stripped::stripped_state,
 };
 use super::{acl, auth::FederationRequest};
 use crate::{
@@ -49,11 +55,8 @@ use crate::{
     state::AppState,
 };
 
-/// The memberships that keep a user from being invited again.
+/// The memberships that keep a user from being invited again while this server is in the room.
 const BLOCKING: [&str; 2] = ["join", "ban"];
-
-/// The fields of a stripped state event that are kept.
-const STRIPPED_FIELDS: [&str; 4] = ["type", "state_key", "sender", "content"];
 
 /// The invites area's routes.
 pub fn router() -> Router<AppState> {
@@ -82,37 +85,6 @@ fn declared_version(body: &Value) -> Result<SupportedRoomVersion, MatrixError> {
             name,
         )
     })
-}
-
-/// `event` reduced to the fields a client shows, or `None` when it is not a state event.
-fn strip(event: &Value) -> Option<Value> {
-    let object = event.as_object()?;
-    let has_text = |field: &str| object.get(field).is_some_and(Value::is_string);
-    if !(has_text("type") && has_text("state_key")) {
-        return None;
-    }
-    let mut kept = Map::new();
-    for field in STRIPPED_FIELDS {
-        if let Some(value) = object.get(field) {
-            kept.extend([(field.to_owned(), value.clone())]);
-        }
-    }
-    Some(Value::Object(kept))
-}
-
-/// The stripped state events of the body's `invite_room_state`.
-///
-/// # Errors
-///
-/// 400 `M_BAD_JSON` when the field is present and is not a list.
-fn stripped_state(body: &Value) -> Result<Vec<Value>, MatrixError> {
-    let Some(list) = body.get("invite_room_state") else {
-        return Ok(Vec::new());
-    };
-    let events = list
-        .as_array()
-        .ok_or_else(|| MatrixError::bad_json("invite_room_state is not a list"))?;
-    Ok(events.iter().filter_map(strip).collect())
 }
 
 /// Checks `room_id` is shaped like a room ID.
@@ -151,21 +123,31 @@ async fn require_live_account(state: &AppState, invitee: &str) -> Result<(), Mat
 
 /// Refuses an invite the invitee's own state rules out.
 ///
+/// `users` is the invitee and the sender; `own` is this server's name. The
+/// stored membership of the invitee is this server's last view of the room: it
+/// is only current while a local user is joined, so a stale `ban` (or `join`)
+/// of a room this server has left does not refuse a new invite.
+///
 /// # Errors
 ///
-/// 403 `M_FORBIDDEN` when the invitee ignores the sender, is already in the
-/// room or is banned from it.
+/// 403 `M_FORBIDDEN` when the invitee ignores the sender, or, while a local
+/// user is joined to the room, when the invitee is in the room or banned from it.
 async fn require_welcome(
     state: &AppState,
     room_id: &str,
-    invitee: &str,
-    sender: &str,
+    users: [&str; 2],
+    own: &str,
 ) -> Result<(), MatrixError> {
+    let [invitee, sender] = users;
     let ignored = ignored_users(&state.db, invitee).await?;
     if sender_ignored(&ignored, invitee, sender) {
         return Err(MatrixError::forbidden(
             "The invited user ignores the sender",
         ));
+    }
+    let servers = matrix_room_state::joined_servers(&state.db, room_id).await?;
+    if !servers.iter().any(|server| server == own) {
+        return Ok(());
     }
     let membership = matrix_room_state::membership_of(&state.db, room_id, invitee).await?;
     if membership.is_some_and(|row| BLOCKING.contains(&row.membership.as_str())) {
@@ -197,7 +179,6 @@ async fn put_invite(
         .get("event")
         .filter(|event| event.is_object())
         .ok_or_else(|| MatrixError::bad_json("The request has no event"))?;
-    let room_state = stripped_state(&request.body)?;
     let expected = Expected {
         room_id: &room_id,
         event_id: &event_id,
@@ -209,9 +190,12 @@ async fn put_invite(
     let text = |field: &str| raw.get(field).and_then(Value::as_str).unwrap_or_default();
     let (invitee, sender) = (text("state_key"), text("sender"));
     let known = is_known(&state, &pdu.event_id).await?;
+    let mut room_state = Vec::new();
     if !known {
+        room_state = stripped_state(matrix, &request.body, version, &room_id).await?;
         require_live_account(&state, invitee).await?;
-        require_welcome(&state, &room_id, invitee, sender).await?;
+        let own = expected.own;
+        require_welcome(&state, &room_id, [invitee, sender], own).await?;
     }
     let signed = countersign(matrix, pdu)?;
     if !known {
@@ -254,30 +238,6 @@ mod tests {
         assert_eq!(refused.errcode, "M_INCOMPATIBLE_ROOM_VERSION", "the code");
         let missing = declared_version(&json!({})).expect_err("missing");
         assert_eq!(missing.errcode, "M_BAD_JSON", "no version");
-    }
-
-    /// Stripped state keeps four fields of state events and drops anything else.
-    #[test]
-    fn stripped_state_is_reduced() {
-        let body = json!({"invite_room_state": [
-            {"type": "m.room.name", "state_key": "", "sender": "@a:b.test",
-             "content": {"name": "x"}, "event_id": "$e", "signatures": {}},
-            {"type": "m.room.message", "content": {}},
-            "junk",
-        ]});
-        let events = stripped_state(&body).expect("a list");
-        assert_eq!(
-            events,
-            vec![
-                json!({"type": "m.room.name", "state_key": "", "sender": "@a:b.test",
-                        "content": {"name": "x"}})
-            ],
-            "one event, reduced"
-        );
-        let absent = stripped_state(&json!({})).expect("absent");
-        assert!(absent.is_empty(), "no state sent, none kept");
-        let bad = stripped_state(&json!({"invite_room_state": 1})).expect_err("not a list");
-        assert_eq!(bad.errcode, "M_BAD_JSON", "a number is refused");
     }
 
     /// A room ID with and without a server part is accepted; text without a sigil is not.

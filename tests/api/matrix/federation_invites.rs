@@ -84,19 +84,32 @@ fn stripped_state(room: &FakeRoom) -> Vec<Value> {
         .collect()
 }
 
+/// The full PDUs of `room` that make its invite state: its create and join rules events.
+fn full_state(room: &FakeRoom) -> Vec<Value> {
+    room.pdus()
+        .into_iter()
+        .filter(|event| event["type"] == "m.room.create" || event["type"] == "m.room.join_rules")
+        .collect()
+}
+
 /// The room [`BOB`] created and the invite of `target` he signs, unsent.
 fn invite_of(world: &World, target: &str) -> (FakeRoom, Pdu) {
-    let room = world.remote.make_room(VERSION, BOB);
+    invite_in(world, VERSION, target)
+}
+
+/// The room of `version` [`BOB`] created and the invite of `target` he signs, unsent.
+fn invite_in(world: &World, version: SupportedRoomVersion, target: &str) -> (FakeRoom, Pdu) {
+    let room = world.remote.make_room(version, BOB);
     let invite = room.build(BOB, MEMBER, Some(target), &json!({"membership": "invite"}));
     (room, invite)
 }
 
-/// The request body for `invite` in `room` declaring `version`.
+/// The request body for `invite` in `room` declaring `version`, with its full state PDUs.
 fn body_of(room: &FakeRoom, invite: &Pdu, version: &str) -> Value {
     json!({
         "event": pdu_json(invite),
         "room_version": version,
-        "invite_room_state": stripped_state(room),
+        "invite_room_state": full_state(room),
     })
 }
 
@@ -430,7 +443,7 @@ async fn an_invitee_already_in_the_room_is_refused() {
     let world = world().await;
     let alice = matrix_user(&world.fed.app, "alice").await;
     let (room, invite) = invite_of(&world, &alice.user_id);
-    join_in_database(&world, &room.room_id, &alice.user_id).await;
+    set_membership(&world, &room.room_id, &alice.user_id, "join").await;
     let body = body_of(&room, &invite, "11");
 
     let refused = put_invite(&world, &world.remote, &room, &invite, &body).await;
@@ -445,15 +458,220 @@ async fn an_invitee_already_in_the_room_is_refused() {
     );
 }
 
-/// Makes `user_id` a joined member of `room_id` in the database.
-async fn join_in_database(world: &World, room_id: &str, user_id: &str) {
+/// A user banned in a room this server has left (no local user is joined) is invited again.
+#[tokio::test]
+async fn a_stale_ban_does_not_refuse_an_invite() {
+    let world = world().await;
+    let alice = matrix_user(&world.fed.app, "alice").await;
+    let (room, invite) = invite_of(&world, &alice.user_id);
+    set_membership(&world, &room.room_id, &alice.user_id, "ban").await;
+    let body = body_of(&room, &invite, "11");
+
+    let (status, answer) = put_invite(&world, &world.remote, &room, &invite, &body).await;
+
+    assert_eq!(status, StatusCode::OK, "answered {answer}");
+    assert_eq!(
+        membership(&world, &room.room_id, &alice.user_id)
+            .await
+            .as_deref(),
+        Some("invite"),
+        "alice is invited"
+    );
+}
+
+/// A ban is authoritative while another local user is joined to the room.
+#[tokio::test]
+async fn a_ban_refuses_an_invite_while_this_server_is_in_the_room() {
+    let world = world().await;
+    let alice = matrix_user(&world.fed.app, "alice").await;
+    let (room, invite) = invite_of(&world, &alice.user_id);
+    set_membership(&world, &room.room_id, &alice.user_id, "ban").await;
+    set_membership(&world, &room.room_id, &format!("@carol:{OURS}"), "join").await;
+    let body = body_of(&room, &invite, "11");
+
+    let refused = put_invite(&world, &world.remote, &room, &invite, &body).await;
+
+    assert_errcode(&refused, StatusCode::FORBIDDEN, "M_FORBIDDEN");
+    assert_eq!(
+        membership(&world, &room.room_id, &alice.user_id)
+            .await
+            .as_deref(),
+        Some("ban"),
+        "alice is still banned"
+    );
+}
+
+/// Sends the invite of a new v12 room with `state` as its `invite_room_state`.
+async fn invite_v12_with(
+    world: &World,
+    room: &FakeRoom,
+    invite: &Pdu,
+    state: Value,
+) -> (StatusCode, Value) {
+    let mut body = body_of(room, invite, "12");
+    body["invite_room_state"] = state;
+    put_invite(world, &world.remote, room, invite, &body).await
+}
+
+/// Asserts the invite was refused as having invalid stripped state and nothing was stored.
+async fn assert_stripped_state_refused(
+    world: &World,
+    room: &FakeRoom,
+    user_id: &str,
+    answer: &(StatusCode, Value),
+) {
+    assert_errcode(answer, StatusCode::BAD_REQUEST, "M_MISSING_PARAM");
+    assert_eq!(
+        membership(world, &room.room_id, user_id).await,
+        None,
+        "nothing was stored"
+    );
+}
+
+/// A v12 invite with the full PDUs of the room, create event included, is accepted.
+#[tokio::test]
+async fn a_v12_invite_with_full_state_is_accepted() {
+    let world = world().await;
+    let alice = matrix_user(&world.fed.app, "alice").await;
+    let (room, invite) = invite_in(&world, SupportedRoomVersion::V12, &alice.user_id);
+
+    let (status, answer) =
+        invite_v12_with(&world, &room, &invite, Value::Array(full_state(&room))).await;
+
+    assert_eq!(status, StatusCode::OK, "answered {answer}");
+    let kept = matrix_invite_room_state::get(&world.fed.app.pool, &room.room_id, &alice.user_id)
+        .await
+        .expect("the invite reads")
+        .expect("the stripped state is kept");
+    let types: Vec<&str> = kept
+        .invite_room_state
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|event| event["type"].as_str().expect("a type"))
+        .collect();
+    assert_eq!(types, ["m.room.create", "m.room.join_rules"], "validated");
+}
+
+/// A v12 invite without the `m.room.create` event is refused.
+#[tokio::test]
+async fn a_v12_invite_without_the_create_event_is_refused() {
+    let world = world().await;
+    let alice = matrix_user(&world.fed.app, "alice").await;
+    let (room, invite) = invite_in(&world, SupportedRoomVersion::V12, &alice.user_id);
+    let no_create: Vec<Value> = full_state(&room)
+        .into_iter()
+        .filter(|event| event["type"] != "m.room.create")
+        .collect();
+
+    let empty = invite_v12_with(&world, &room, &invite, json!([])).await;
+    assert_stripped_state_refused(&world, &room, &alice.user_id, &empty).await;
+    let partial = invite_v12_with(&world, &room, &invite, Value::Array(no_create)).await;
+    assert_stripped_state_refused(&world, &room, &alice.user_id, &partial).await;
+}
+
+/// A v12 invite whose state has the create event of another room is refused.
+#[tokio::test]
+async fn a_v12_invite_with_another_rooms_create_event_is_refused() {
+    let world = world().await;
+    let alice = matrix_user(&world.fed.app, "alice").await;
+    let (room, invite) = invite_in(&world, SupportedRoomVersion::V12, &alice.user_id);
+    let other = world.remote.make_room(SupportedRoomVersion::V12, BOB);
+    let mixed: Vec<Value> = full_state(&other)
+        .into_iter()
+        .filter(|event| event["type"] == "m.room.create")
+        .chain(
+            full_state(&room)
+                .into_iter()
+                .filter(|event| event["type"] != "m.room.create"),
+        )
+        .collect();
+
+    let refused = invite_v12_with(&world, &room, &invite, Value::Array(mixed)).await;
+
+    assert_stripped_state_refused(&world, &room, &alice.user_id, &refused).await;
+}
+
+/// A v12 invite whose entries are the old stripped shape, not PDUs, is refused.
+#[tokio::test]
+async fn a_v12_invite_with_legacy_stripped_state_is_refused() {
+    let world = world().await;
+    let alice = matrix_user(&world.fed.app, "alice").await;
+    let (room, invite) = invite_in(&world, SupportedRoomVersion::V12, &alice.user_id);
+
+    let refused =
+        invite_v12_with(&world, &room, &invite, Value::Array(stripped_state(&room))).await;
+
+    assert_stripped_state_refused(&world, &room, &alice.user_id, &refused).await;
+}
+
+/// A v12 invite with a state event whose signature is wrong is refused.
+#[tokio::test]
+async fn a_v12_invite_with_a_bad_signature_is_refused() {
+    let world = world().await;
+    let alice = matrix_user(&world.fed.app, "alice").await;
+    let (room, invite) = invite_in(&world, SupportedRoomVersion::V12, &alice.user_id);
+    let mut state = full_state(&room);
+    for event in &mut state {
+        let signatures = event["signatures"][REMOTE]
+            .as_object_mut()
+            .expect("the event is signed by the remote server");
+        for signature in signatures.values_mut() {
+            *signature = json!("A".repeat(86));
+        }
+    }
+
+    let refused = invite_v12_with(&world, &room, &invite, Value::Array(state)).await;
+
+    assert_stripped_state_refused(&world, &room, &alice.user_id, &refused).await;
+}
+
+/// A v12 invite whose `invite_room_state` is not a list is bad JSON.
+#[tokio::test]
+async fn a_v12_invite_with_state_that_is_not_a_list_is_refused() {
+    let world = world().await;
+    let alice = matrix_user(&world.fed.app, "alice").await;
+    let (room, invite) = invite_in(&world, SupportedRoomVersion::V12, &alice.user_id);
+
+    let refused = invite_v12_with(&world, &room, &invite, json!(1)).await;
+
+    assert_errcode(&refused, StatusCode::BAD_REQUEST, "M_BAD_JSON");
+}
+
+/// A v11 invite with the old stripped shape is still accepted, and the state is kept.
+#[tokio::test]
+async fn a_v11_invite_with_legacy_stripped_state_is_accepted() {
+    let world = world().await;
+    let alice = matrix_user(&world.fed.app, "alice").await;
+    let (room, invite) = invite_of(&world, &alice.user_id);
+    let mut body = body_of(&room, &invite, "11");
+    body["invite_room_state"] = Value::Array(stripped_state(&room));
+
+    let (status, answer) = put_invite(&world, &world.remote, &room, &invite, &body).await;
+
+    assert_eq!(status, StatusCode::OK, "answered {answer}");
+    let kept = matrix_invite_room_state::get(&world.fed.app.pool, &room.room_id, &alice.user_id)
+        .await
+        .expect("the invite reads")
+        .expect("the stripped state is kept");
+    assert_eq!(
+        kept.invite_room_state,
+        Value::Array(stripped_state(&room)),
+        "the legacy entries are kept"
+    );
+}
+
+/// Writes a `membership` row of `user_id` in `room_id` in the database.
+async fn set_membership(world: &World, room_id: &str, user_id: &str, membership: &str) {
     let inserted = sqlx::query(
         "INSERT INTO matrix_memberships
            (room_id, user_id, membership, event_id, stream_ordering, sender)
-         VALUES ($1, $2, 'join', '$join', 1, $2)",
+         VALUES ($1, $2, $3, $4, 1, $2)",
     )
     .bind(room_id)
     .bind(user_id)
+    .bind(membership)
+    .bind(format!("${membership}-{user_id}"))
     .execute(&world.fed.app.pool)
     .await
     .expect("the membership inserts")

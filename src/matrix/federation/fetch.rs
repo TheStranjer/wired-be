@@ -426,6 +426,22 @@ pub async fn verify_pdu(
         .await
 }
 
+/// Every PDU of `raws`, each verified or refused on its own, with keys from `key_ring`.
+///
+/// The answers are in the order of `raws`. For the events other servers send
+/// us in a list, such as the `invite_room_state` of an invite.
+///
+/// # Errors
+///
+/// [`PduError::Malformed`] when `version` has no rules to verify with.
+pub async fn verify_pdu_batch(
+    key_ring: &KeyRing,
+    version: SupportedRoomVersion,
+    raws: &[Value],
+) -> Result<Vec<Result<Pdu, PduError>>, PduError> {
+    Ok(Verifier::new(key_ring, version)?.verify_all(raws).await)
+}
+
 /// `segment` percent-encoded for use in a URL path or query value.
 #[must_use]
 pub fn encode(segment: &str) -> String {
