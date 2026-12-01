@@ -30,7 +30,7 @@ use crate::{
 const REMOTE_SERVER: &str = "000.remote.test";
 
 /// Test state with Matrix on and the rate limiter off.
-fn quiet_state(pool: &PgPool) -> AppState {
+pub(super) fn quiet_state(pool: &PgPool) -> AppState {
     with_matrix(
         app_state_with(pool, |config: &mut Config| {
             config.rate_limit.enabled = Toggle::new(false);
@@ -40,7 +40,7 @@ fn quiet_state(pool: &PgPool) -> AppState {
 }
 
 /// Sends one request through the client router, reporting status and JSON body.
-async fn call(
+pub(super) async fn call(
     state: &AppState,
     method: &str,
     uri: &str,
@@ -87,7 +87,7 @@ fn alias_uri(state: &AppState, local: &str) -> String {
 }
 
 /// A room made by `who` through `createRoom`.
-async fn make_room(state: &AppState, who: &Signed, body: &Value) -> String {
+pub(super) async fn make_room(state: &AppState, who: &Signed, body: &Value) -> String {
     let (status, answer) = call(state, "POST", "/v3/createRoom", Some(who), Some(body)).await;
     assert_eq!(status, StatusCode::OK, "createRoom answers: {answer}");
     answer["room_id"]
@@ -135,7 +135,7 @@ async fn canonical(state: &AppState, room: &str) -> Value {
 }
 
 /// Makes `nickname` a `WiredBE` admin.
-async fn make_admin(state: &AppState, nickname: &str) {
+pub(super) async fn make_admin(state: &AppState, nickname: &str) {
     let account = matrix_account::get_by_localpart(&state.db, nickname)
         .await
         .expect("the account reads")

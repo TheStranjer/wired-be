@@ -1,8 +1,9 @@
-//! Client API directory endpoints: room aliases.
+//! Client API directory endpoints: room aliases and the public room directory.
 //!
 //! `PUT`, `GET` and `DELETE` of `/directory/room/{roomAlias}` and
-//! `GET /rooms/{roomId}/aliases`. Will also hold the public room list
-//! (`/publicRooms`). The user directory search is in
+//! `GET /rooms/{roomId}/aliases`; `GET` and `PUT` of
+//! `/directory/list/room/{roomId}` (`listing`) and `GET` and `POST` of
+//! `/publicRooms` (`public_rooms`). The user directory search is in
 //! [`user_directory`](super::user_directory).
 //!
 //! An alias is `#localpart:server_name` and only this server's own names are
@@ -19,10 +20,23 @@
 //!   the `resolve_remote_alias` hook, which knows none yet.
 //! - `DELETE` is for the alias's creator, a `WiredBE` admin, and a joined user
 //!   with the power to send `m.room.canonical_alias`; others get 403.
+//!
+//! The room directory lists the rooms published in `matrix_rooms.is_public`.
+//!
+//! - `GET /directory/list/room/{roomId}` needs no token; `PUT` is for a
+//!   joined user with the power to send `m.room.canonical_alias`, or a
+//!   `WiredBE` admin.
+//! - `GET /publicRooms` needs no token and `POST` needs one; the `POST` body
+//!   may carry `filter.generic_search_term` and `filter.room_types`. A
+//!   `server` naming another server gets 400 until remote queries exist.
 
 pub(in crate::matrix::client) mod alias;
+mod listing;
+mod public_rooms;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_public;
 
 use axum::{
     Json, Router,
@@ -51,6 +65,14 @@ pub fn router() -> Router<AppState> {
             put(create_alias).get(resolve_alias).delete(delete_alias),
         )
         .route("/v3/rooms/{room_id}/aliases", get(room_aliases))
+        .route(
+            "/v3/directory/list/room/{room_id}",
+            get(listing::get_visibility).put(listing::set_visibility),
+        )
+        .route(
+            "/v3/publicRooms",
+            get(public_rooms::get_public_rooms).post(public_rooms::post_public_rooms),
+        )
 }
 
 /// The body of `PUT /directory/room/{roomAlias}`.
