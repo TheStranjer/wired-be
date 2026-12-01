@@ -12,8 +12,12 @@
 //! the events are not one transaction: a request that fails half way leaves
 //! the room as far as it got. `invite_3pid` is not supported yet, and refused
 //! with 400 `M_UNKNOWN` before anything is written. An invitee on another
-//! server only gets a local invite event; sending it on is a separate step.
-//! Rooms count against the join bucket, [`MATRIX_JOIN`].
+//! server is invited the way `POST /rooms/{roomId}/invite` does it: the
+//! invite is sent to their server to be countersigned, with `is_direct` in
+//! its content, and only the countersigned event is stored. A remote invite
+//! that fails (the server is down or refuses) never fails the request, as in
+//! Synapse: the room is still created, the other invites go on, and the
+//! failure is logged. Rooms count against the join bucket, [`MATRIX_JOIN`].
 //!
 //! A `room_alias_name` is checked before anything is written: 400
 //! `M_INVALID_PARAM` unless it follows the rules of a user localpart, 409
@@ -23,16 +27,23 @@
 
 mod plan;
 #[cfg(test)]
+mod remote_invites;
+#[cfg(test)]
 pub(super) mod tests;
 
 use axum::{Json, Router, extract::State, routing::post};
+use ruma::OwnedUserId;
 use serde_json::{Value, json};
+use tracing::warn;
 
-use self::plan::{CreateRoomBody, Plan};
+use self::plan::{CreateRoomBody, Plan, Step};
 use crate::{
     matrix::{
         auth::{MatrixUser, deny_if_suspended},
-        client::directory::alias,
+        client::{
+            directory::alias,
+            membership::{self, Change, invite_remote},
+        },
         error::MatrixError,
         events::{
             builder::{BuildRequest, Pdu, build_create_event, build_event},
@@ -128,6 +139,41 @@ pub(in crate::matrix::client) async fn persist_accepted(
     }
 }
 
+/// The user `step` invites, when that user is on another server.
+fn remote_invitee(state: &AppState, step: &Step) -> Option<OwnedUserId> {
+    if !step.is_invite {
+        return None;
+    }
+    OwnedUserId::try_from(step.state_key.as_str())
+        .ok()
+        .filter(|invitee| !membership::is_local(state, invitee))
+}
+
+/// Sends the invite `step` to `target`, a user on another server, through their server.
+///
+/// The invitee's server countersigns the event, as for `POST /invite`, and
+/// the room's stripped state goes with it. A failure never fails the
+/// request: the room exists, the other invites go on, and the failure is
+/// logged and the invite is not stored, as Synapse does.
+async fn invite_remote_user(
+    state: &AppState,
+    clock: &dyn EventClock,
+    change: &Change<'_>,
+    target: &OwnedUserId,
+    step: &Step,
+) {
+    let mut extra = step.content.as_object().cloned().unwrap_or_default();
+    let _membership = extra.remove("membership");
+    if let Err(error) = invite_remote(state, clock, change, target, extra).await {
+        warn!(
+            room_id = change.room_id,
+            invitee = change.target,
+            error = %error,
+            "a remote invite of the new room failed; the room is kept"
+        );
+    }
+}
+
 /// Creates the room `layout` describes for `creator` and returns its ID.
 async fn make_room(
     state: &AppState,
@@ -160,6 +206,16 @@ async fn make_room(
     for step in &layout.steps {
         if let Some(name) = layout.alias.as_deref().filter(|_| step.claims_alias) {
             alias::claim(state, name, &create.room_id, creator).await?;
+        }
+        if let Some(target) = remote_invitee(state, step) {
+            let change = Change {
+                room_id: &create.room_id,
+                sender: creator,
+                target: target.as_str(),
+                reason: None,
+            };
+            invite_remote_user(state, clock, &change, &target, step).await;
+            continue;
         }
         let pdu = build_event(
             state,

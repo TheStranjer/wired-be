@@ -391,13 +391,15 @@ async fn local_invites_are_recorded_with_is_direct() {
     )
     .await;
 
-    for invitee in [bob.user_id.as_str(), remote] {
-        assert_eq!(
-            current(&state, &room, "m.room.member", invitee).await,
-            json!({"membership": "invite", "is_direct": true}),
-            "{invitee} is invited"
-        );
-    }
+    assert_eq!(
+        current(&state, &room, "m.room.member", &bob.user_id).await,
+        json!({"membership": "invite", "is_direct": true}),
+        "the local invitee is invited"
+    );
+    assert!(
+        !has_current(&state, &room, "m.room.member", remote).await,
+        "a remote invite that cannot be sent (federation is off) is not stored, and the room is kept"
+    );
     assert_eq!(
         current(&state, &room, "m.room.member", &alice.user_id).await["membership"],
         "join",

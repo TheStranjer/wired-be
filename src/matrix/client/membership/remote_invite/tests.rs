@@ -32,7 +32,7 @@ use crate::{
 
 /// What the mock does with an invite.
 #[derive(Clone, Debug)]
-enum Behaviour {
+pub(in crate::matrix::client) enum Behaviour {
     /// Signs the event as it came and returns it.
     Countersign,
     /// Changes the content, signs and returns it.
@@ -45,18 +45,18 @@ enum Behaviour {
 
 /// One invite the mock received.
 #[derive(Clone, Debug)]
-struct Seen {
+pub(in crate::matrix::client) struct Seen {
     /// The room of the path.
-    room_id: String,
+    pub(in crate::matrix::client) room_id: String,
     /// The event ID of the path.
-    event_id: String,
+    pub(in crate::matrix::client) event_id: String,
     /// The request body.
-    body: Value,
+    pub(in crate::matrix::client) body: Value,
 }
 
 /// A mock invitee server.
 #[derive(Debug)]
-struct Mock {
+pub(in crate::matrix::client) struct Mock {
     /// The key it countersigns with.
     key: ServerSigningKey,
     /// What it does now.
@@ -67,7 +67,7 @@ struct Mock {
 
 impl Mock {
     /// Every invite received so far.
-    fn seen(&self) -> Vec<Seen> {
+    pub(in crate::matrix::client) fn seen(&self) -> Vec<Seen> {
         self.log.lock().expect("the log lock").clone()
     }
 
@@ -122,7 +122,10 @@ async fn answer(
 }
 
 /// Starts a mock that behaves as `behaviour` says, with its key trusted; gives it and its server name.
-async fn start(pool: &PgPool, behaviour: Behaviour) -> (Arc<Mock>, String) {
+pub(in crate::matrix::client) async fn start(
+    pool: &PgPool,
+    behaviour: Behaviour,
+) -> (Arc<Mock>, String) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
     let destination = listener.local_addr().expect("an address").to_string();
     let key = key_of(&destination, 9);
@@ -147,7 +150,7 @@ async fn start(pool: &PgPool, behaviour: Behaviour) -> (Arc<Mock>, String) {
 }
 
 /// Test state with Matrix and federation on, over plain HTTP, and no rate limit.
-fn federating_state(pool: &PgPool) -> AppState {
+pub(in crate::matrix::client) fn federating_state(pool: &PgPool) -> AppState {
     with_matrix(
         app_state_with(pool, |config| {
             config.rate_limit.enabled = Toggle::new(false);
