@@ -15,6 +15,7 @@ pub mod keys;
 pub mod media;
 pub mod membership;
 pub mod messages;
+pub mod notifications;
 pub mod profile;
 pub mod push_rules;
 pub mod pushers;
@@ -47,6 +48,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .merge(send::router(state))
         .merge(state::router())
         .merge(messages::router())
+        .merge(notifications::router())
         .merge(sync::router())
         .merge(profile::router())
         .merge(directory::router())

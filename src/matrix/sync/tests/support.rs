@@ -21,10 +21,12 @@ use crate::{
             persist::{PersistOptions, PersistOutcome, persist_event},
         },
         media::test_rig::with_matrix,
+        push::actions::evaluate_event,
         room_version::SupportedRoomVersion,
     },
     models::{
         matrix_account, matrix_device,
+        matrix_receipt::{self, NewReceipt},
         oauth_app::{NewOauthApp, create as create_app},
         oauth_token::{NewToken, create_token},
     },
@@ -380,4 +382,81 @@ pub(super) fn filter_query(filter: &Value) -> String {
 pub(super) fn sorted(mut names: Vec<String>) -> Vec<String> {
     names.sort();
     names
+}
+
+/// Alice's room with Bob joined to it.
+pub(super) async fn shared_room(world: &World) -> Room {
+    let mut room = world.room().await;
+    let joined = world.join(&room, &world.bob.mxid).await;
+    room.setup.push(joined);
+    room
+}
+
+/// Runs the push evaluation job of `event_id` and returns how many rows it stored.
+pub(super) async fn push(world: &World, event_id: &str) -> usize {
+    evaluate_event(&world.state, event_id)
+        .await
+        .expect("the push evaluation runs")
+}
+
+/// Has `user` read up to `event_id` in `room` with an unthreaded receipt of `receipt_type`.
+pub(super) async fn read_to(
+    world: &World,
+    room: &Room,
+    user: &User,
+    receipt_type: &str,
+    event_id: &str,
+) {
+    store_receipt(
+        world,
+        &NewReceipt {
+            room_id: &room.id,
+            user_id: &user.mxid,
+            receipt_type,
+            thread_id: "",
+            event_id,
+            ts: 1_700_000_000_000,
+        },
+    )
+    .await;
+}
+
+/// Has `user` read up to `event_id` in the thread `thread_id` of `room` with an `m.read` receipt.
+pub(super) async fn read_thread_to(
+    world: &World,
+    room: &Room,
+    user: &User,
+    thread_id: &str,
+    event_id: &str,
+) {
+    store_receipt(
+        world,
+        &NewReceipt {
+            room_id: &room.id,
+            user_id: &user.mxid,
+            receipt_type: "m.read",
+            thread_id,
+            event_id,
+            ts: 1_700_000_000_000,
+        },
+    )
+    .await;
+}
+
+/// Stores `receipt` and checks that it moved forwards.
+async fn store_receipt(world: &World, receipt: &NewReceipt<'_>) {
+    let moved = matrix_receipt::advance(&world.state.db, receipt)
+        .await
+        .expect("the receipt is stored");
+    assert!(moved.is_some(), "the receipt moved forwards");
+}
+
+/// The `unread_notifications` of `room` in a sync answer.
+pub(super) fn unread<'a>(body: &'a Value, room: &Room) -> &'a Value {
+    &joined(body, room)["unread_notifications"]
+}
+
+/// An `unread_notifications` object with the two counts.
+pub(super) fn counts(notifications: i64, highlights: i64) -> Value {
+    json!({"notification_count": notifications, "highlight_count": highlights})
 }

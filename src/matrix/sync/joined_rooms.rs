@@ -24,10 +24,18 @@
 //! members lazily is not sent a member it already has again.
 //!
 //! Events carry `unsigned.transaction_id` when the requesting device sent
-//! them. An event is positioned by its `stream_ordering`; the per-room
+//! them.
+//!
+//! Each room also carries its `unread_notifications` (see the `counts`
+//! submodule), and `unread_thread_notifications` when the filter asks. An
+//! incremental sync sends a room whose user's own read receipt moved since
+//! `since`, even with no new events, so the counts it lowered reach the client.
+//!
+//! An event is positioned by its `stream_ordering`; the per-room
 //! persist lock does not order rooms against each other, so an event that
 //! commits after a later position was handed out and read can be missed.
 
+mod counts;
 mod extras;
 mod lazy;
 pub(super) mod state;
@@ -40,6 +48,7 @@ use ruma::events::StateEventType;
 use serde_json::{Map, Value, json};
 
 use self::{
+    counts::{RoomCounts, room_counts},
     extras::{Extras, RoomExtra, gather_extras},
     lazy::reset_device,
     state::{StateRequest, state_at, state_events},
@@ -57,9 +66,35 @@ use crate::{
     models::{
         matrix_event::{self, MatrixEvent},
         matrix_event_stream::{StreamRange, rooms_with_events},
+        matrix_receipt::rooms_read_between,
         matrix_room_state,
     },
 };
+
+/// How much of a joined room is sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    /// Only what changed since the client's position.
+    Changes,
+    /// The whole room, with its full state, whatever the client has.
+    Whole,
+    /// The whole room, its timeline reported `limited` whatever its length.
+    ///
+    /// Used when the ignore list changed: the room is a fresh view of itself.
+    Fresh,
+}
+
+impl Scope {
+    /// Whether the whole room is sent, with its full state.
+    const fn is_whole(self) -> bool {
+        !matches!(self, Self::Changes)
+    }
+
+    /// Whether the timeline is reported `limited` whatever its length.
+    const fn forces_limited(self) -> bool {
+        matches!(self, Self::Fresh)
+    }
+}
 
 /// How one joined room is sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,12 +103,10 @@ struct RoomPlan {
     room_id: String,
     /// The stream position the room's events start after.
     after: i64,
-    /// Whether the whole room is sent, with its full state, whatever the client has.
-    full: bool,
-    /// Whether the timeline is reported `limited` whatever its length.
-    ///
-    /// Set when the ignore list changed: the room is a fresh view of itself.
-    limited: bool,
+    /// How much of the room is sent.
+    scope: Scope,
+    /// Whether the user's own read receipt in the room moved since the client's position.
+    read_moved: bool,
 }
 
 /// A stream position as the signed number the database stores.
@@ -93,28 +126,45 @@ async fn plan_rooms(
             .map(|room_id| RoomPlan {
                 room_id,
                 after: 0,
-                full: true,
-                limited: false,
+                scope: Scope::Whole,
+                read_moved: false,
             })
             .collect());
     };
     let refresh = ctx.ignore_list_changed;
+    let scope = if refresh {
+        Scope::Fresh
+    } else if ctx.full_state {
+        Scope::Whole
+    } else {
+        Scope::Changes
+    };
     let after = position(since.rooms);
     let changed: BTreeSet<String> =
         rooms_with_events(&ctx.state.db, &candidates, after, position(ctx.now.rooms))
             .await?
             .into_iter()
             .collect();
+    let receipts = (position(since.receipts), position(ctx.now.receipts));
+    let read: BTreeSet<String> =
+        rooms_read_between(&ctx.state.db, ctx.user_id, &candidates, receipts)
+            .await?
+            .into_iter()
+            .collect();
     Ok(candidates
         .into_iter()
         .filter(|room_id| {
-            ctx.full_state || refresh || changed.contains(room_id) || extras.has(room_id)
+            ctx.full_state
+                || refresh
+                || changed.contains(room_id)
+                || read.contains(room_id)
+                || extras.has(room_id)
         })
         .map(|room_id| RoomPlan {
-            room_id,
             after: if refresh { 0 } else { after },
-            full: ctx.full_state || refresh,
-            limited: refresh,
+            scope,
+            read_moved: read.contains(&room_id),
+            room_id,
         })
         .collect())
 }
@@ -189,7 +239,7 @@ async fn settle(
     ctx: &SyncContext<'_>,
     plan: RoomPlan,
 ) -> Result<(RoomPlan, Option<StateMap>), MatrixError> {
-    if plan.full {
+    if plan.scope.is_whole() {
         return Ok((plan, None));
     }
     let since = state_at(ctx, &plan.room_id, plan.after).await?;
@@ -199,7 +249,7 @@ async fn settle(
     Ok((
         RoomPlan {
             after: 0,
-            full: true,
+            scope: Scope::Whole,
             ..plan
         },
         None,
@@ -211,6 +261,7 @@ async fn build_room(
     ctx: &SyncContext<'_>,
     plan: RoomPlan,
     extra: RoomExtra,
+    counts: &RoomCounts,
 ) -> Result<Option<Value>, MatrixError> {
     let (plan, since_state) = settle(ctx, plan).await?;
     let up_to = position(ctx.now.rooms);
@@ -220,7 +271,7 @@ async fn build_room(
         up_to,
     };
     let mut timeline = gather(ctx, &range).await?;
-    timeline.limited |= plan.limited;
+    timeline.limited |= plan.scope.forces_limited();
     let state_rows = state_events(
         ctx,
         &StateRequest {
@@ -240,31 +291,32 @@ async fn build_room(
             room_id: &plan.room_id,
             after: plan.after,
             up_to,
-            fresh: plan.full,
+            fresh: plan.scope.is_whole(),
             timeline: &timeline.events,
             state: &state_rows,
         },
     )
     .await?;
-    if !plan.full
-        && timeline.events.is_empty()
-        && state.is_empty()
-        && extra.is_empty()
-        && summary.is_none()
-    {
+    let nothing_new =
+        timeline.events.is_empty() && state.is_empty() && extra.is_empty() && summary.is_none();
+    if !plan.scope.is_whole() && !plan.read_moved && nothing_new {
         return Ok(None);
     }
     let events = finish(ctx, render(ctx, &timeline.events).await?, |_event| true);
-    let mut entry = json!({
-        "timeline": timeline_json(&timeline, events),
-        "state": {"events": state},
-        "ephemeral": {"events": extra.ephemeral},
-        "account_data": {"events": extra.account_data},
-    });
-    if let (Some(summary), Some(object)) = (summary, entry.as_object_mut()) {
-        drop(object.insert("summary".to_owned(), summary));
+    let mut entry =
+        counts.entry_fields(ctx.filter.room.timeline.unread_thread_notifications.is_on());
+    for (key, section) in [
+        ("timeline", timeline_json(&timeline, events)),
+        ("state", json!({"events": state})),
+        ("ephemeral", json!({"events": extra.ephemeral})),
+        ("account_data", json!({"events": extra.account_data})),
+    ] {
+        drop(entry.insert(key.to_owned(), section));
     }
-    Ok(Some(entry))
+    if let Some(summary) = summary {
+        drop(entry.insert("summary".to_owned(), summary));
+    }
+    Ok(Some(Value::Object(entry)))
 }
 
 /// The `rooms.join` section: room ID to joined room.
@@ -283,11 +335,15 @@ pub async fn build_joined_rooms(ctx: &SyncContext<'_>) -> Result<Map<String, Val
         reset_device(ctx).await?;
     }
     let mut extras = gather_extras(ctx, &candidates).await?;
+    let plans = plan_rooms(ctx, candidates, &extras).await?;
+    let room_ids: Vec<String> = plans.iter().map(|plan| plan.room_id.clone()).collect();
+    let mut counts = room_counts(ctx, &room_ids).await?;
     let mut rooms = Map::new();
-    for plan in plan_rooms(ctx, candidates, &extras).await? {
+    for plan in plans {
         let room_id = plan.room_id.clone();
         let extra = extras.take(&room_id);
-        if let Some(entry) = build_room(ctx, plan, extra).await? {
+        let unread = counts.remove(&room_id).unwrap_or_default();
+        if let Some(entry) = build_room(ctx, plan, extra, &unread).await? {
             drop(rooms.insert(room_id, entry));
         }
     }
