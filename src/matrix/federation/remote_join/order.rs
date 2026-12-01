@@ -97,7 +97,7 @@ impl Graph {
 /// outside the set is ignored: it is stored already or not there at all. A
 /// cycle, which a valid room does not have, is cut by putting the events in
 /// it last, by depth.
-pub(super) fn auth_order(events: Vec<Pdu>) -> Vec<Pdu> {
+pub(in crate::matrix::federation) fn auth_order(events: Vec<Pdu>) -> Vec<Pdu> {
     let mut graph = Graph::new(events);
     let mut ordered = Vec::new();
     while let Some(event) = graph.next() {

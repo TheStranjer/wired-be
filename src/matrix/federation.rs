@@ -17,6 +17,7 @@ pub mod keyring;
 pub mod keys;
 pub mod leaves;
 pub mod media;
+pub mod partial_state;
 pub mod public_rooms;
 pub mod queries;
 pub mod remote_join;

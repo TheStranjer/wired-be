@@ -7,6 +7,10 @@
 //! `joined_members` is the cheap form: the joined users with their profile.
 //!
 //! A caller who is not, and never was, joined gets 403 `M_FORBIDDEN`.
+//!
+//! In a room whose state is partial (a faster join) both wait for the resync,
+//! up to [`MEMBERS_WAIT`], then answer with the members known, with a
+//! warning in the log.
 
 use axum::{
     Json, Router,
@@ -27,6 +31,7 @@ use crate::{
             client_format::{EventRef, SerializeContext, to_client_event},
             visibility,
         },
+        federation::partial_state::{MEMBERS_WAIT, wait_for_resync},
         room_version::SupportedRoomVersion,
         signing,
         sync::token::{StreamToken, TopologicalToken},
@@ -244,6 +249,7 @@ async fn members(
 ) -> Result<Json<Value>, MatrixError> {
     let Query(query) = query.map_err(|err| MatrixError::invalid_param(&err.body_text()))?;
     let source = read_source(&state, &caller, &room_id, query.at.as_deref()).await?;
+    let _complete = wait_for_resync(&state, caller.user_id.as_str(), &room_id, MEMBERS_WAIT).await;
     let ids = member_ids(&state, &caller, &room_id, source).await?;
     let stored = matrix_event::get_many(&state.db, &ids).await?;
     let version = room_version_of(&state, &room_id).await?;
@@ -264,6 +270,7 @@ async fn joined_members(
     if !matrix_room_state::is_joined(&state.db, &room_id, caller.user_id.as_str()).await? {
         return Err(not_in_room());
     }
+    let _complete = wait_for_resync(&state, caller.user_id.as_str(), &room_id, MEMBERS_WAIT).await;
     let joined: Map<String, Value> = matrix_room_state::members(&state.db, &room_id, "join")
         .await?
         .into_iter()

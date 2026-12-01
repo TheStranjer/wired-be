@@ -5,6 +5,8 @@
 //! auth chain is then verified (hashes, signatures, event IDs; the keys of
 //! each batch are fetched together); an event that fails is dropped. The
 //! create event must survive, since nothing in the room is valid without it.
+//! An answer with `members_omitted` is a partial join; its `servers_in_room`
+//! are kept for the resync.
 
 use std::collections::HashSet;
 
@@ -43,6 +45,36 @@ pub(super) struct Accepted {
     pub(super) chain: Vec<Pdu>,
     /// The user's join, as the room has it.
     pub(super) join: Pdu,
+    /// The servers the answer says are in the room, when it left the members out.
+    ///
+    /// `None` for a full state; `Some` (even if empty) for a partial one.
+    pub(super) partial_servers: Option<Vec<String>>,
+}
+
+/// The servers the answer names in `servers_in_room`, when it says `members_omitted`.
+///
+/// Our own server is left out. Entries that are not text are ignored.
+fn partial_servers(answer: &Value, own: &str) -> Option<Vec<String>> {
+    let omitted = answer
+        .get("members_omitted")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !omitted {
+        return None;
+    }
+    let mut servers: Vec<String> = Vec::new();
+    for server in answer
+        .get("servers_in_room")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if server != own && !server.is_empty() && !servers.iter().any(|known| known == server) {
+            servers.push(server.to_owned());
+        }
+    }
+    Some(servers)
 }
 
 /// The text field `name` of `pdu`.
@@ -181,5 +213,47 @@ pub(super) async fn open(
         state,
         chain,
         join: join_event(made, answer)?,
+        partial_servers: partial_servers(answer, &matrix.signing_key.server_name),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn an_answer_that_keeps_the_members_is_not_partial() {
+        let full = json!({"members_omitted": false, "servers_in_room": ["a.test"]});
+        let silent = json!({"state": []});
+
+        assert_eq!(partial_servers(&full, "me.test"), None, "said false");
+        assert_eq!(partial_servers(&silent, "me.test"), None, "said nothing");
+    }
+
+    #[test]
+    fn a_partial_answer_names_each_other_server_once() {
+        let answer = json!({
+            "members_omitted": true,
+            "servers_in_room": ["a.test", "me.test", "a.test", 7, "", "b.test"],
+        });
+
+        assert_eq!(
+            partial_servers(&answer, "me.test"),
+            Some(vec!["a.test".to_owned(), "b.test".to_owned()]),
+            "without us, repeats, blanks and non-text"
+        );
+    }
+
+    #[test]
+    fn a_partial_answer_without_servers_is_still_partial() {
+        let answer = json!({"members_omitted": true});
+
+        assert_eq!(
+            partial_servers(&answer, "me.test"),
+            Some(Vec::new()),
+            "the resident server is added later"
+        );
+    }
 }
