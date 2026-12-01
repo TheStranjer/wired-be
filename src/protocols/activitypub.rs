@@ -30,6 +30,7 @@
 //! - `federator.featured_pins` ([`federation::featured_pins::KIND_SYNC`])
 //! - `federator.featured_tags` ([`federation::featured_tags::KIND_SYNC`])
 //! - `actors.refresh_counts` ([`federation::remote_counts::KIND_REFRESH`])
+//! - `actors.refresh_counts_sweep` ([`federation::remote_counts::KIND_SWEEP`])
 //!
 //! # Remote history
 //!
@@ -141,6 +142,10 @@ const ACTIVITYPUB_JOB_HANDLERS: &[(&str, HandlerFn)] = &[
     (
         federation::remote_counts::KIND_REFRESH,
         federation::remote_counts::handle,
+    ),
+    (
+        federation::remote_counts::KIND_SWEEP,
+        federation::remote_counts::handle_sweep,
     ),
 ];
 

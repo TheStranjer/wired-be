@@ -23,6 +23,12 @@
 //! past that wait, or on an error, they answer with what is stored and queue
 //! the job so the refresh finishes without them.
 //!
+//! Two more places queue the job. The daily `actors.refresh_counts_sweep`
+//! job ([`KIND_SWEEP`], see [`sweep`]) queues it for every followed or
+//! following remote account whose counts are stale, and
+//! [`upsert_remote_user`](crate::federation::remote_actor::upsert_remote_user)
+//! queues it ([`enqueue_refresh_on`]) when it stores an actor for the first time.
+//!
 //! A host marked unreachable (see [`crate::models::instance`]) is not asked.
 
 use std::time::Duration;
@@ -30,6 +36,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use tracing::{debug, warn};
 use url::Url;
 use uuid::Uuid;
@@ -159,11 +166,13 @@ async fn host_unreachable(state: &AppState, user: &User) -> AppResult<bool> {
     let Some(host) = http_host(&user.ap_id) else {
         return Ok(false);
     };
-    let grace = TimeDelta::try_seconds(
-        i64::try_from(state.config.unreachable_grace_secs).unwrap_or(i64::MAX),
-    )
-    .unwrap_or(TimeDelta::MAX);
-    instance::is_host_unreachable(&state.db, &host, grace).await
+    instance::is_host_unreachable(&state.db, &host, unreachable_grace(state)).await
+}
+
+/// How long a host stays marked before it counts as unreachable, from the configuration.
+fn unreachable_grace(state: &AppState) -> TimeDelta {
+    TimeDelta::try_seconds(i64::try_from(state.config.unreachable_grace_secs).unwrap_or(i64::MAX))
+        .unwrap_or(TimeDelta::MAX)
 }
 
 /// What reading a collection needs: the state, the actor's origin and the signer.
@@ -256,6 +265,14 @@ fn unanswered(err: &FetchError, url: &str) -> AppResult<Option<i32>> {
 /// A failed enqueue is logged, not returned: the count is a rendering
 /// nicety, not something the request depends on.
 pub async fn enqueue_refresh(state: &AppState, user_id: Uuid) {
+    enqueue_refresh_on(&state.db, user_id).await;
+}
+
+/// [`enqueue_refresh`] for a caller that holds a pool and no [`AppState`].
+///
+/// Federation code that stores an actor, and the daily sweep, queue the
+/// refresh this way.
+pub async fn enqueue_refresh_on(pool: &PgPool, user_id: Uuid) {
     let key = unique_key(user_id);
     let request = NewJob {
         queue: QUEUE_BACKGROUND,
@@ -265,7 +282,7 @@ pub async fn enqueue_refresh(state: &AppState, user_id: Uuid) {
         max_attempts: None,
         unique_key: Some(&key),
     };
-    drop(enqueue_keyed(&state.db, request, "remote counts refresh").await);
+    drop(enqueue_keyed(pool, request, "remote counts refresh").await);
 }
 
 /// The account `found` as a single-account read should render it.
@@ -322,6 +339,10 @@ pub fn handle(state: AppState, _attempt: AttemptInfo, args: Value) -> HandlerFut
             .map_err(|err| retry(JOB, &err))
     })
 }
+
+mod daily;
+
+pub use daily::{KIND_SWEEP, handle_sweep, sweep};
 
 #[cfg(test)]
 mod tests;

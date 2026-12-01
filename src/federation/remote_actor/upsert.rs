@@ -6,7 +6,7 @@ use sqlx::PgPool;
 
 use super::{ActorError, NewRemoteUser};
 use crate::{
-    federation::json::http_host,
+    federation::{json::http_host, remote_counts::enqueue_refresh_on},
     models::{
         activitypub_actor::{self, ActivityPubActorWrite},
         custom_emoji, instance,
@@ -14,6 +14,19 @@ use crate::{
     },
     util::id::new_id,
 };
+
+/// The row [`UPSERT_SQL`] returns: the stored user, and whether this statement inserted it.
+///
+/// `inserted` is `xmax = 0`, which only a row this statement created has: an
+/// `ON CONFLICT DO UPDATE` stamps the row it updated with its own transaction id.
+#[derive(sqlx::FromRow)]
+struct Stored {
+    /// The mirror row as stored.
+    #[sqlx(flatten)]
+    user: User,
+    /// True when the statement inserted the row, false when it updated one.
+    inserted: bool,
+}
 
 /// The `users` upsert behind [`upsert_remote_user`]: insert keyed by a fresh
 /// `UUIDv7`, or, when `ap_id` already has a row, overwrite exactly the
@@ -64,7 +77,7 @@ const UPSERT_SQL: &str = "INSERT INTO users (
      fields = EXCLUDED.fields,
      also_known_as = EXCLUDED.also_known_as,
      updated_at = now()
- RETURNING *";
+ RETURNING *, (xmax = 0) AS inserted";
 
 /// The ownership probe behind [`upsert_remote_user`]: the actor id (if any)
 /// of a row whose citext nickname is the one the document claims but which
@@ -117,6 +130,12 @@ const RELEASE_KEY_ID_SQL: &str = "UPDATE activitypub_actors SET public_key_id = 
 /// [`ActorError::NicknameConflict`]. When two actor ids of one origin claim
 /// one handle, the document fetched last holds it.
 ///
+/// When the call inserted the row (not when it updated one), it then queues the
+/// `actors.refresh_counts` job for the new account
+/// ([`enqueue_refresh_on`]), so the counts its home server reports are read
+/// without waiting for someone to open the profile. A failed enqueue is
+/// logged and does not fail the upsert.
+///
 /// Once the row is committed, each of [`emojis`](NewRemoteUser::emojis) is
 /// written with [`custom_emoji::upsert_remote`] under the actor's domain,
 /// so every fetch, refresh and `Update` keeps the profile's emoji current.
@@ -159,7 +178,7 @@ pub async fn upsert_remote_user(pool: &PgPool, new: NewRemoteUser) -> Result<Use
             .execute(&mut *tx)
             .await?;
     }
-    let user = sqlx::query_as::<_, User>(UPSERT_SQL)
+    let Stored { user, inserted } = sqlx::query_as::<_, Stored>(UPSERT_SQL)
         .bind(new_id())
         .bind(new.nickname.as_str())
         .bind(new.ap_id.as_str())
@@ -197,6 +216,12 @@ pub async fn upsert_remote_user(pool: &PgPool, new: NewRemoteUser) -> Result<Use
         .await
         .map(drop)?;
     tx.commit().await?;
+    // A row this call created has no counts yet: queue their first read,
+    // after the commit so the job can see the row. The job is keyed per
+    // account, so a racing upsert of the same actor queues it once.
+    if inserted {
+        enqueue_refresh_on(pool, user.id).await;
+    }
     for emoji in &new.emojis {
         custom_emoji::upsert_remote(pool, &emoji.shortcode, emoji.domain.as_deref(), &emoji.url)
             .await?;
@@ -218,6 +243,9 @@ mod moderation_tests;
 
 #[cfg(test)]
 mod backfill_fix_tests;
+
+#[cfg(test)]
+mod first_store_tests;
 
 #[cfg(test)]
 mod tests {
