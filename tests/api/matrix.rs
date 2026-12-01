@@ -24,6 +24,8 @@ mod federation_keys;
 mod federation_kit;
 /// A remote server asks for a local user's profile.
 mod federation_profile_query;
+/// A remote server lists the public room directory we publish.
+mod federation_public_rooms;
 /// Receiving transactions at `PUT /_matrix/federation/v1/send/{txnId}`.
 mod federation_transactions;
 /// Leaving rooms and rejecting invites, through the client and federation endpoints.

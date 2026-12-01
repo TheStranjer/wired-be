@@ -39,6 +39,7 @@
 pub mod backoff;
 pub mod error;
 pub mod flight;
+pub mod ttl_cache;
 
 #[cfg(test)]
 mod tests;
@@ -56,6 +57,7 @@ use tracing::warn;
 use self::{
     backoff::{next_interval, random_jitter},
     flight::Flights,
+    ttl_cache::TtlCache,
 };
 use super::{
     auth::sign_request,
@@ -171,6 +173,8 @@ pub struct FederationClient {
     epoch: Epoch,
     /// The remote-media fetches running now, see [`crate::matrix::media::remote`].
     media_flights: Flights<FetchOutcome>,
+    /// Answers of other servers' directory queries, kept briefly.
+    directory_answers: TtlCache<Value>,
 }
 
 impl FederationClient {
@@ -198,7 +202,20 @@ impl FederationClient {
             epoch: Epoch::at(clock.as_ref()),
             clock,
             media_flights: Flights::default(),
+            directory_answers: TtlCache::default(),
         }
+    }
+
+    /// The answer kept under `key` for a directory query, if it is still good.
+    #[must_use]
+    pub fn cached_directory_answer(&self, key: &str) -> Option<Value> {
+        self.directory_answers.get(key, self.clock.now())
+    }
+
+    /// Keeps `answer` under `key` for `ttl`, by the client's clock.
+    pub fn keep_directory_answer(&self, key: String, answer: Value, ttl: Duration) {
+        self.directory_answers
+            .insert(key, answer, self.clock.now(), ttl);
     }
 
     /// The remote-media fetches running now, so concurrent requests share one.

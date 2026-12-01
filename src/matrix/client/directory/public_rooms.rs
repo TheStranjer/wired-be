@@ -4,7 +4,10 @@
 //! (see [`matrix_public_room`]). `limit` defaults to 20 and is capped at 100.
 //! The page tokens `next_batch` and `prev_batch` are opaque: they encode the
 //! offset of the page's first room. `server` naming another server goes to
-//! the `query_remote_public_rooms` hook, which refuses for now.
+//! `query_remote_public_rooms`, which asks that server.
+//!
+//! [`list_local`] is the listing itself; the federation endpoint
+//! `/_matrix/federation/v1/publicRooms` answers through it too.
 
 use axum::{
     Json,
@@ -12,8 +15,9 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use super::is_ours;
+use super::remote::query_remote_public_rooms;
 use crate::{
     matrix::{
         auth::{MatrixUser, MaybeMatrixUser},
@@ -31,7 +35,7 @@ const MAX_LIMIT: u64 = 100;
 /// What starts the text a page token encodes, followed by the offset.
 const TOKEN_PREFIX: char = 'o';
 
-/// The query string of both routes.
+/// The query string of both client routes.
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct ListQuery {
     /// The server whose directory is wanted; this one when absent.
@@ -42,43 +46,36 @@ pub(super) struct ListQuery {
     since: Option<String>,
 }
 
-/// The `filter` of `POST /publicRooms`.
-#[derive(Debug, Default, Deserialize)]
-struct Filter {
+/// The `filter` of a directory request.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Filter {
     /// Text to look for in the name, topic or canonical alias.
-    generic_search_term: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generic_search_term: Option<String>,
     /// The room types wanted; `null` stands for a room with no type.
-    room_types: Option<Vec<Option<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room_types: Option<Vec<Option<String>>>,
 }
 
-/// The body of `POST /publicRooms`.
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct ListBody {
+/// What a directory request asks for: the body of `POST /publicRooms`.
+///
+/// The same body goes to another server when its directory is asked for.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Params {
     /// Which rooms to list.
     #[serde(default)]
-    filter: Filter,
+    pub filter: Filter,
     /// The most rooms to return.
-    limit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
     /// The token of the page to start at.
-    since: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
 }
 
-/// A read of the directory, whichever route it came by.
-#[derive(Debug, Default)]
-struct Request {
-    /// The server whose directory is wanted.
-    server: Option<String>,
-    /// What to look for.
-    filter: Filter,
-    /// The most rooms to return.
-    limit: Option<u64>,
-    /// The token of the page to start at.
-    since: Option<String>,
-}
-
-/// One page of the directory, as the routes answer it.
+/// One page of this server's directory, as the routes answer it.
 #[derive(Debug, Serialize)]
-pub(super) struct Answer {
+pub struct Answer {
     /// The rooms of the page.
     chunk: Vec<PublicRoom>,
     /// How many rooms match in all.
@@ -89,15 +86,6 @@ pub(super) struct Answer {
     /// The token of the previous page, when there is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     prev_batch: Option<String>,
-}
-
-/// Lists the public rooms of `server`, which is not this server.
-///
-/// Federation lookups are not wired in yet, so every other server is refused.
-fn query_remote_public_rooms(server: &str) -> Result<Answer, MatrixError> {
-    Err(MatrixError::invalid_param(&format!(
-        "Cannot list the public rooms of {server}: remote directory queries are not supported yet"
-    )))
 }
 
 /// The token of the page that starts at `offset`.
@@ -115,17 +103,15 @@ fn offset_of(token: &str) -> Result<u64, MatrixError> {
         .ok_or_else(|| MatrixError::invalid_param("Invalid pagination token"))
 }
 
-/// Reads the directory for `request`.
-async fn list(state: &AppState, request: &Request) -> Result<Json<Answer>, MatrixError> {
-    if let Some(server) = request
-        .server
-        .as_deref()
-        .filter(|name| !is_ours(state, name))
-    {
-        return query_remote_public_rooms(server).map(Json);
-    }
-    let limit = request.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
-    let offset = request
+/// Reads this server's directory for `params`.
+///
+/// # Errors
+///
+/// 400 `M_INVALID_PARAM` for a page token this server did not issue; the
+/// database's failure otherwise.
+pub async fn list_local(state: &AppState, params: &Params) -> Result<Answer, MatrixError> {
+    let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let offset = params
         .since
         .as_deref()
         .map(offset_of)
@@ -134,8 +120,8 @@ async fn list(state: &AppState, request: &Request) -> Result<Json<Answer>, Matri
     let page = matrix_public_room::list(
         &state.db,
         &Search {
-            term: request.filter.generic_search_term.as_deref(),
-            room_types: request.filter.room_types.as_deref(),
+            term: params.filter.generic_search_term.as_deref(),
+            room_types: params.filter.room_types.as_deref(),
             limit: i64::try_from(limit).unwrap_or(i64::MAX),
             offset: i64::try_from(offset).unwrap_or(i64::MAX),
         },
@@ -144,12 +130,30 @@ async fn list(state: &AppState, request: &Request) -> Result<Json<Answer>, Matri
     let shown = u64::try_from(page.rooms.len()).unwrap_or(u64::MAX);
     let end = offset.saturating_add(shown);
     let more = i64::try_from(end).is_ok_and(|bound| bound < page.total);
-    Ok(Json(Answer {
+    Ok(Answer {
         chunk: page.rooms,
         total_room_count_estimate: page.total,
         next_batch: more.then(|| token_for(end)),
         prev_batch: (offset > 0).then(|| token_for(offset.saturating_sub(limit))),
-    }))
+    })
+}
+
+/// Reads the directory of `server`, or this server's when `server` is absent or is this one.
+async fn list(
+    state: &AppState,
+    server: Option<&str>,
+    params: &Params,
+) -> Result<Json<Value>, MatrixError> {
+    let ours = &state.config.matrix.server_name;
+    if let Some(other) = server.filter(|name| !name.eq_ignore_ascii_case(ours)) {
+        return query_remote_public_rooms(state, other, params)
+            .await
+            .map(Json);
+    }
+    let answer = list_local(state, params).await?;
+    serde_json::to_value(answer)
+        .map(Json)
+        .map_err(|err| MatrixError::unknown(&err.to_string()))
 }
 
 /// The query string of a request, or the 400 for a bad one.
@@ -164,15 +168,15 @@ pub(super) async fn get_public_rooms(
     State(state): State<AppState>,
     MaybeMatrixUser(_): MaybeMatrixUser,
     query: Result<Query<ListQuery>, QueryRejection>,
-) -> Result<Json<Answer>, MatrixError> {
+) -> Result<Json<Value>, MatrixError> {
     let query = query_of(query)?;
     list(
         &state,
-        &Request {
-            server: query.server,
+        query.server.as_deref(),
+        &Params {
             limit: query.limit,
             since: query.since,
-            ..Request::default()
+            ..Params::default()
         },
     )
     .await
@@ -183,19 +187,10 @@ pub(super) async fn post_public_rooms(
     State(state): State<AppState>,
     _caller: MatrixUser,
     query: Result<Query<ListQuery>, QueryRejection>,
-    MatrixJson(body): MatrixJson<ListBody>,
-) -> Result<Json<Answer>, MatrixError> {
+    MatrixJson(body): MatrixJson<Params>,
+) -> Result<Json<Value>, MatrixError> {
     let query = query_of(query)?;
-    list(
-        &state,
-        &Request {
-            server: query.server,
-            filter: body.filter,
-            limit: body.limit,
-            since: body.since,
-        },
-    )
-    .await
+    list(&state, query.server.as_deref(), &body).await
 }
 
 #[cfg(test)]
@@ -219,8 +214,26 @@ mod tests {
     }
 
     #[test]
-    fn another_server_is_refused_with_a_400() {
-        let err = query_remote_public_rooms("far.test").expect_err("refused");
-        assert_eq!(err.errcode(), "M_INVALID_PARAM", "the code");
+    fn params_serialize_only_what_was_asked() {
+        let empty = serde_json::to_value(Params::default()).expect("serializes");
+        assert_eq!(empty, serde_json::json!({"filter": {}}), "nothing asked");
+
+        let full = Params {
+            filter: Filter {
+                generic_search_term: Some("cats".to_owned()),
+                room_types: Some(vec![None, Some("m.space".to_owned())]),
+            },
+            limit: Some(5),
+            since: Some("t1".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_value(full).expect("serializes"),
+            serde_json::json!({
+                "filter": {"generic_search_term": "cats", "room_types": [null, "m.space"]},
+                "limit": 5,
+                "since": "t1"
+            }),
+            "everything asked"
+        );
     }
 }

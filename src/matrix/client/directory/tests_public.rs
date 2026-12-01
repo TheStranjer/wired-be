@@ -391,28 +391,28 @@ async fn the_post_needs_a_token_and_the_get_does_not() {
 }
 
 #[tokio::test]
-async fn another_servers_directory_is_refused() {
+async fn our_own_server_name_stays_local() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = quiet_state(db.pool());
     let alice = signed(db.pool(), &state, "pub_remote").await;
     let room = public_room(&state, &alice, &json!({})).await;
     let ours = state.config.matrix.server_name.clone();
 
-    let (get, get_body) = list_get(&state, "?server=far.test").await;
-    let (post, post_body) = call(
+    let (own, own_answer) = list_get(&state, &format!("?server={ours}")).await;
+    let (upper, upper_answer) = list_get(&state, &format!("?server={}", ours.to_uppercase())).await;
+    let (post, post_answer) = call(
         &state,
         "POST",
-        "/v3/publicRooms?server=far.test",
+        &format!("/v3/publicRooms?server={ours}"),
         Some(&alice),
         Some(&json!({})),
     )
     .await;
-    let (own, own_answer) = list_get(&state, &format!("?server={ours}")).await;
 
-    assert_eq!(get, StatusCode::BAD_REQUEST, "GET for another server");
-    assert_eq!(get_body["errcode"], "M_INVALID_PARAM", "its errcode");
-    assert_eq!(post, StatusCode::BAD_REQUEST, "POST for another server");
-    assert_eq!(post_body["errcode"], "M_INVALID_PARAM", "its errcode");
     assert_eq!(own, StatusCode::OK, "our own name is fine");
-    assert_eq!(ids(&own_answer), [room], "the local list");
+    assert_eq!(ids(&own_answer), [room.as_str()], "the local list");
+    assert_eq!(upper, StatusCode::OK, "in any case");
+    assert_eq!(ids(&upper_answer), [room.as_str()], "the local list again");
+    assert_eq!(post, StatusCode::OK, "by POST too");
+    assert_eq!(ids(&post_answer), [room.as_str()], "the local list by POST");
 }
