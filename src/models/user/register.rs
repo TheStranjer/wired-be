@@ -62,6 +62,7 @@ mod test_support;
 pub use claims::claim_identity;
 pub use error::RegisterError;
 pub use login::{authenticate, authenticate_any_status};
+pub use validate::NICKNAME_MAX_LEN;
 
 use std::{collections::BTreeMap, fmt};
 

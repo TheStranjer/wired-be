@@ -29,7 +29,7 @@ const INVALID_NICKNAME: &str = "Invalid nickname";
 pub(super) const SQLSTATE_UNIQUE_VIOLATION: &str = "23505";
 /// Longest allowed nickname; the shortest is 1, which the blank rule
 /// already enforces (Pleroma-era length bound 1..30).
-const NICKNAME_MAX_LEN: usize = 30;
+pub const NICKNAME_MAX_LEN: usize = 30;
 
 /// Nicknames registration never grants: routes this instance owns plus the
 /// spirit of Pleroma's `restricted_nicknames` (`lib/pleroma/user.ex`); the

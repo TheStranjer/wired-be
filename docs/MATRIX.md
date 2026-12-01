@@ -66,14 +66,21 @@ OAuth refresh code.
 
 `POST /_matrix/client/v3/register` creates a full `WiredBE` account through
 `create_local_user_without_email`, the path `POST /api/v1/accounts` takes: the
-Matrix localpart is the nickname, every enabled protocol claims an identity,
-and no email is needed. `MATRIX_REGISTRATION` decides the flow: `open` offers
+account keeps exactly the requested localpart as its Matrix identity (any
+localpart the Matrix rules allow: `a-z 0-9 . _ = - / +`), every enabled
+protocol claims an identity, and no email is needed. The nickname is the
+localpart when that is a valid free nickname; otherwise it is derived from it
+(every character outside `[a-zA-Z0-9_-]` becomes `_`, cut to the nickname
+length, with `_2`, `_3`, … appended while the nickname is taken or reserved),
+and the Matrix identity is requested explicitly so it stays the localpart. `MATRIX_REGISTRATION` decides the flow: `open` offers
 `[m.login.dummy]`, `token` offers `[m.login.registration_token]` (a `WiredBE`
 invite token, spent with the account and skipping moderator approval), and
 `closed` answers 403 `M_FORBIDDEN`. `kind=guest` is 403
 `M_GUEST_ACCESS_FORBIDDEN`. The username is checked before the
-authentication: the adapter's `validate_identifier`, then the nickname rules
-(`M_INVALID_USERNAME`), then availability (`M_USER_IN_USE`). An account that
+authentication: the adapter's `validate_identifier` alone judges it
+(`M_INVALID_USERNAME`), then it must be free in `matrix_accounts`
+(`M_USER_IN_USE`). The answer's `user_id` is the requested localpart, and the
+shared-secret `/_synapse/admin/v1/register` follows the same rule. An account that
 still awaits a moderator is created and the answer is 403 `M_FORBIDDEN`.
 `inhibit_login` answers `user_id` alone; otherwise the answer is a login's.
 `GET /v3/register/available` and
