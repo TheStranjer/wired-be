@@ -1,10 +1,12 @@
 //! The Matrix content repository, served under `/_matrix/media`.
 //!
 //! A file is addressed as `mxc://<server_name>/<media_id>`. This module holds
-//! the upload endpoint, `POST /_matrix/media/v3/upload`, the deprecated
-//! unauthenticated `GET /_matrix/media/v3/download/...` (local media only),
-//! and the [`download`] the authenticated `/_matrix/client/v1/media` routes
-//! share ([`crate::matrix::client::media`]).
+//! the upload endpoint, `POST /_matrix/media/v3/upload`, the asynchronous
+//! upload of [`reserve`], `GET /_matrix/media/v3/config`, the deprecated
+//! unauthenticated `GET /_matrix/media/v3/download/...` and
+//! `/thumbnail/...` (local media only), and the [`download`] the
+//! authenticated `/_matrix/client/v1/media` routes share
+//! ([`crate::matrix::client::media`]).
 //!
 //! The bytes are stored through the instance's uploader backend
 //! (`AppState.uploader`, [`crate::uploads`]) under a key
@@ -33,7 +35,7 @@ use axum::{
         header::{CONTENT_LENGTH, CONTENT_TYPE},
     },
     response::{IntoResponse as _, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use http_body_util::{BodyExt as _, LengthLimitError, Limited};
 use rand::{
@@ -60,10 +62,13 @@ use crate::{
 pub mod headers;
 pub mod multipart;
 pub mod remote;
+pub mod reserve;
 pub mod thumbnails;
 
 #[cfg(test)]
 mod inbound_tests;
+#[cfg(test)]
+mod reserve_tests;
 #[cfg(test)]
 pub mod test_rig;
 #[cfg(test)]
@@ -88,6 +93,16 @@ const UNREADABLE_BODY_MESSAGE: &str = "Could not read the upload request body";
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/v3/upload", post(upload))
+        .route("/v1/create", post(reserve::create))
+        .route(
+            "/v3/upload/{server_name}/{media_id}",
+            put(reserve::upload_to),
+        )
+        .route("/v3/config", get(config))
+        .route(
+            "/v3/thumbnail/{server_name}/{media_id}",
+            get(legacy_thumbnail),
+        )
         .route(
             "/v3/download/{server_name}/{media_id}",
             get(legacy_download),
@@ -147,15 +162,18 @@ async fn read_limited(body: Body, limit: usize) -> Result<Bytes, MatrixError> {
     }
 }
 
-/// `POST /_matrix/media/v3/upload`: stores the request body and answers its `mxc://` URI.
-async fn upload(
-    State(state): State<AppState>,
-    caller: MatrixUser,
-    RawQuery(query): RawQuery,
-    request_headers: HeaderMap,
+/// Reads an upload's body, refusing one over the instance's limit or empty.
+///
+/// # Errors
+///
+/// 413 `M_TOO_LARGE` over the limit (by `Content-Length` or by the bytes
+/// read), 400 `M_MISSING_PARAM` for an empty body, 400 `M_UNKNOWN` when the
+/// body cannot be read.
+async fn read_upload_body(
+    state: &AppState,
+    request_headers: &HeaderMap,
     body: Body,
-) -> Result<Json<Value>, MatrixError> {
-    deny_if_suspended(&caller)?;
+) -> Result<Bytes, MatrixError> {
     let limit = state.config.upload_limits.max_file_bytes;
     let declared_length = request_headers
         .get(CONTENT_LENGTH)
@@ -168,6 +186,19 @@ async fn upload(
     if bytes.is_empty() {
         return Err(MatrixError::missing_param(EMPTY_BODY_MESSAGE));
     }
+    Ok(bytes)
+}
+
+/// `POST /_matrix/media/v3/upload`: stores the request body and answers its `mxc://` URI.
+async fn upload(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    RawQuery(query): RawQuery,
+    request_headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Value>, MatrixError> {
+    deny_if_suspended(&caller)?;
+    let bytes = read_upload_body(&state, &request_headers, body).await?;
     let filename = filename_param(query.as_deref());
     let content_type = stored_content_type(&request_headers, &bytes);
     let content_uri = store_upload(
@@ -247,7 +278,8 @@ pub async fn store_upload(
 ///
 /// # Errors
 ///
-/// 404 `M_NOT_FOUND` for another server's file or an unknown id.
+/// 404 `M_NOT_FOUND` for another server's file or an unknown id, 504
+/// `M_NOT_YET_UPLOADED` for an id reserved and not uploaded yet.
 pub async fn local_file(
     state: &AppState,
     server_name: &str,
@@ -256,9 +288,10 @@ pub async fn local_file(
     if !is_local(state, server_name) {
         return Err(MatrixError::not_found(NOT_FOUND_MESSAGE));
     }
-    matrix_media::get(&state.db, server_name, media_id)
-        .await?
-        .ok_or_else(|| MatrixError::not_found(NOT_FOUND_MESSAGE))
+    match matrix_media::get(&state.db, server_name, media_id).await? {
+        Some(row) => Ok(row),
+        None => Err(reserve::missing(state, server_name, media_id).await),
+    }
 }
 
 /// Whether `server_name` is this server's own name.
@@ -317,6 +350,27 @@ async fn legacy_download(
     Path((server_name, media_id)): Path<(String, String)>,
 ) -> Result<Response, MatrixError> {
     download_local(&state, &server_name, &media_id, None).await
+}
+
+/// `GET /_matrix/media/v3/thumbnail/{serverName}/{mediaId}`: the deprecated, unauthenticated thumbnail.
+///
+/// This server's files only, like [`legacy_download`].
+async fn legacy_thumbnail(
+    State(state): State<AppState>,
+    Path((server_name, media_id)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
+) -> Result<Response, MatrixError> {
+    if !is_local(&state, &server_name) {
+        return Err(MatrixError::not_found(NOT_FOUND_MESSAGE));
+    }
+    let wanted = thumbnails::parse_query(query.as_deref())?;
+    let served = thumbnails::local_served(&state, &media_id, &wanted).await?;
+    Ok(served.into_download())
+}
+
+/// `GET /_matrix/media/v3/config` and `/_matrix/client/v1/media/config`: the largest upload this server takes.
+pub async fn config(State(state): State<AppState>, _: MatrixUser) -> Json<Value> {
+    Json(json!({ "m.upload.size": state.config.upload_limits.max_file_bytes }))
 }
 
 /// `GET /_matrix/media/v3/download/{serverName}/{mediaId}/{fileName}`.

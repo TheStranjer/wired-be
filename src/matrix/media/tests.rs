@@ -101,7 +101,7 @@ pub(super) fn get(uri: &str, token: Option<&str>) -> Request<Body> {
 }
 
 /// An upload of `body` to `uri` as `content_type`, authenticated with `token`.
-fn upload_request(
+pub(super) fn upload_request(
     uri: &str,
     token: Option<&str>,
     content_type: Option<&str>,

@@ -474,7 +474,27 @@ tests/api/
   Requests for one file made together share one fetch (`Flights`). A file over
   the limit is 502 `M_TOO_LARGE`, an unreachable server 504 `M_UNKNOWN`.
   Thumbnails of remote images are made locally from the cached original. The
-  legacy `/_matrix/media/v3/download` serves local media only.
+  The legacy, unauthenticated `/_matrix/media/v3/download` and
+  `/thumbnail` serve local media only, a decision made on purpose: the spec
+  deprecates them and lets a server refuse, and serving another server's
+  media there would let an anonymous caller make this server fetch and cache
+  any remote file. Complement tests that read *remote* media through the
+  legacy routes (`TestMediaWithoutFileName`, `TestRemotePngThumbnail`) fail
+  knowingly; the authenticated `/_matrix/client/v1/media` routes serve it.
+  `GET /_matrix/media/v3/config` answers what `/_matrix/client/v1/media/config`
+  does.
+- **`media/reserve.rs`.** Asynchronous uploads (spec v1.7). `POST
+  /_matrix/media/v1/create` reserves an `mxc://` URI in `matrix_media_pending`
+  and answers `{content_uri, unused_expires_at}` (24 hours on); a user holds
+  at most 5 unexpired reservations (429 `M_LIMIT_EXCEEDED`), and every create
+  first deletes the lapsed ones. `PUT /_matrix/media/v3/upload/{serverName}/{mediaId}`
+  stores the bytes once, for the reserving user only: 403 `M_FORBIDDEN` for
+  another user, 409 `M_CANNOT_OVERWRITE_MEDIA` when already uploaded, 404 for
+  an id nobody reserved or whose reservation lapsed. The same size limit as a
+  plain upload applies, and a refused body leaves the reservation usable. A
+  download or thumbnail of a live reservation with no bytes is 504
+  `M_NOT_YET_UPLOADED` straight away; `timeout_ms` is accepted and not waited
+  on.
 - **`federation/transactions.rs`, `federation/edu.rs`.** `PUT
   /_matrix/federation/v1/send/{txnId}`. The body's `origin` must be the
   authenticated one (403), and more than 50 PDUs or 100 EDUs is 400. Each

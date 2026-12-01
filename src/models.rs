@@ -87,6 +87,8 @@ pub mod matrix_lazy_members_sent;
 #[cfg(feature = "matrix")]
 pub mod matrix_media;
 #[cfg(feature = "matrix")]
+pub mod matrix_media_pending;
+#[cfg(feature = "matrix")]
 pub mod matrix_media_thumbnail;
 #[cfg(feature = "matrix")]
 pub mod matrix_membership_sync;
