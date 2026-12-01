@@ -12,9 +12,10 @@
 //! event then names, as `join_authorised_via_users_server`, a local member
 //! with the power to invite. A caller who is invited joins without the field.
 //! A caller in none of the allowed rooms, or a room where no local member can
-//! authorise, gets 403 `M_FORBIDDEN`. Allowed rooms this server is not in
-//! count as rooms the caller is not in, so they answer 403 as well; joining
-//! through them needs federation.
+//! authorise, gets 403 `M_FORBIDDEN`. Membership of an allowed room is read
+//! from this server's own copy of it, so an allowed room on another server
+//! that this server is in counts like a local one; an allowed room this
+//! server is not in counts as a room the caller is not in.
 //!
 //! A room this server is not in is joined through the servers that have it,
 //! by [`remote_join::join_remote`]: the servers of the `via` and

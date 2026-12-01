@@ -328,6 +328,8 @@ pub(super) struct Mock {
     send_join: Mutex<(u16, Value)>,
     /// The status and body of the alias directory query.
     directory: Mutex<(u16, Value)>,
+    /// The status and body of the space hierarchy query.
+    hierarchy: Mutex<(u16, Value)>,
     /// Whether `send_join` also answers with the event it was sent, as `event`.
     echo_event: AtomicBool,
     /// Every request, in order.
@@ -348,6 +350,11 @@ impl Mock {
     /// Answers the alias directory query with `status` and `body` from now on.
     pub(super) fn answer_directory(&self, status: u16, body: Value) {
         *self.directory.lock().expect("the answer lock") = (status, body);
+    }
+
+    /// Answers the space hierarchy query with `status` and `body` from now on.
+    pub(super) fn answer_hierarchy(&self, status: u16, body: Value) {
+        *self.hierarchy.lock().expect("the answer lock") = (status, body);
     }
 
     /// Makes `send_join` send the event it received back as `event`.
@@ -389,6 +396,8 @@ async fn answer(
         mock.send_join.lock().expect("the answer lock").clone()
     } else if path.contains("/query/directory") {
         mock.directory.lock().expect("the answer lock").clone()
+    } else if path.contains("/hierarchy/") {
+        mock.hierarchy.lock().expect("the answer lock").clone()
     } else {
         (
             404,
@@ -421,7 +430,8 @@ pub(super) async fn start_mock() -> Arc<Mock> {
         destination,
         make_join: Mutex::new(nothing.clone()),
         send_join: Mutex::new(nothing.clone()),
-        directory: Mutex::new(nothing),
+        directory: Mutex::new(nothing.clone()),
+        hierarchy: Mutex::new(nothing),
         echo_event: AtomicBool::new(false),
         log: Mutex::new(Vec::new()),
     });

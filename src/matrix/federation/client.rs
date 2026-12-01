@@ -59,6 +59,7 @@ use self::{
 };
 use super::{
     auth::sign_request,
+    hierarchy::HierarchyCache,
     resolve::{Destination, Resolver},
 };
 use crate::{
@@ -174,6 +175,9 @@ pub struct FederationClient {
     /// The joins of local users to remote rooms running now, see
     /// [`crate::matrix::federation::remote_join`].
     join_flights: Flights<Result<String, MatrixError>>,
+    /// What other servers said of the rooms of space trees, see
+    /// [`crate::matrix::federation::hierarchy`].
+    hierarchy_cache: HierarchyCache,
 }
 
 impl FederationClient {
@@ -202,7 +206,14 @@ impl FederationClient {
             clock,
             media_flights: Flights::default(),
             join_flights: Flights::default(),
+            hierarchy_cache: HierarchyCache::default(),
         }
+    }
+
+    /// The answers other servers gave about the rooms of space trees, kept five minutes.
+    #[must_use]
+    pub const fn hierarchy_cache(&self) -> &HierarchyCache {
+        &self.hierarchy_cache
     }
 
     /// The remote-media fetches running now, so concurrent requests share one.

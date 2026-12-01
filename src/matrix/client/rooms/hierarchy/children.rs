@@ -21,19 +21,19 @@ const MAX_ORDER_LEN: usize = 50;
 
 /// One valid `m.space.child` link.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Link {
+pub struct Link {
     /// The child room: the event's state key.
-    pub(super) room_id: String,
+    pub room_id: String,
     /// The servers the child can be reached through.
-    pub(super) via: Vec<String>,
+    pub via: Vec<String>,
     /// Whether the link is marked `suggested`.
-    pub(super) suggested: bool,
+    pub suggested: bool,
     /// The link's `order`, when valid.
-    pub(super) order: Option<String>,
+    pub order: Option<String>,
     /// The link event's `origin_server_ts`.
-    pub(super) origin_server_ts: i64,
+    pub origin_server_ts: i64,
     /// The link as a stripped state event with `origin_server_ts`.
-    pub(super) stripped: Value,
+    pub stripped: Value,
 }
 
 impl Link {
@@ -85,6 +85,35 @@ impl Link {
     }
 }
 
+/// The ordered links of a remote room, read from the stripped `children_state` events it sent.
+///
+/// Events that are not `m.space.child` events or have no valid `via` are
+/// skipped; only the suggested links stay when `suggested_only`.
+#[must_use]
+pub fn from_stripped(events: &[Value], suggested_only: bool) -> Vec<Link> {
+    let mut links: Vec<Link> = events
+        .iter()
+        .filter(|event| event.get("type").and_then(Value::as_str) == Some(CHILD_TYPE))
+        .filter_map(|event| {
+            Link::parse(
+                event.get("state_key")?.as_str()?,
+                event
+                    .get("sender")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                event
+                    .get("origin_server_ts")
+                    .and_then(Value::as_i64)
+                    .unwrap_or_default(),
+                event.get("content")?,
+            )
+        })
+        .filter(|link| link.suggested || !suggested_only)
+        .collect();
+    links.sort_by_cached_key(Link::sort_key);
+    links
+}
+
 /// Whether `order` is 50 characters or fewer, all from space to `~`.
 fn valid_order(order: &str) -> bool {
     order.len() <= MAX_ORDER_LEN && order.bytes().all(|byte| (0x20..=0x7E).contains(&byte))
@@ -95,7 +124,7 @@ fn valid_order(order: &str) -> bool {
 /// # Errors
 ///
 /// Any database failure arrives as an [`AppError`](crate::error::AppError).
-pub(super) async fn of_room(
+pub async fn of_room(
     state: &AppState,
     room_id: &str,
     suggested_only: bool,
@@ -199,6 +228,37 @@ mod tests {
                 "!none-early:x",
                 "!none-late:x"
             ]
+        );
+    }
+
+    #[test]
+    fn a_remote_rooms_links_are_read_from_its_stripped_events() {
+        let linked = |key: &str, suggested: bool, ts: i64| {
+            json!({
+                "type": "m.space.child",
+                "state_key": key,
+                "content": {"via": ["x.test"], "suggested": suggested},
+                "sender": "@a:x.test",
+                "origin_server_ts": ts,
+            })
+        };
+        let events = vec![
+            linked("!late:x.test", true, 9),
+            linked("!early:x.test", false, 1),
+            json!({"type": "m.space.child", "state_key": "!gone:x.test", "content": {}}),
+            json!({"type": "m.room.name", "state_key": "", "content": {"name": "n"}}),
+            json!("junk"),
+        ];
+
+        assert_eq!(
+            sorted(from_stripped(&events, false)),
+            ["!early:x.test", "!late:x.test"],
+            "valid links, in order, nothing else"
+        );
+        assert_eq!(
+            sorted(from_stripped(&events, true)),
+            ["!late:x.test"],
+            "only the suggested one"
         );
     }
 

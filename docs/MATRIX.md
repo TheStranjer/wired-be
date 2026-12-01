@@ -336,6 +336,22 @@ tests/api/
   the invite as an outlier, sets the invitee's membership to `invite`, keeps
   the stripped `invite_room_state` in `matrix_invite_room_state` for `/sync`,
   wakes the invitee and answers `{event}`.
+- **`federation/hierarchy.rs`.** Space trees across servers. Inbound
+  `GET /v1/hierarchy/{roomId}?suggested_only=` answers `{room, children,
+  inaccessible_children}` for one room, with the summaries of the client
+  hierarchy endpoint; a server sees a room it has a member in and every public
+  or restricted room, and anything else is 404. Outbound
+  `fetch_remote_hierarchy(state, room_id, via)` is what the client walk calls
+  for a child this server is not in: it asks the `via` servers (then the room
+  ID's server), merges the answer's room and children into the walk, and keeps
+  answers and failures for five minutes (`FederationClient::hierarchy_cache`).
+  A remote restricted room is shown to a user who is joined to one of its
+  `allowed_room_ids`, by our copy of that room.
+- **`federation/remote_join/restricted.rs`.** A resident server that answers
+  `make_join` or `send_join` with `M_UNABLE_TO_AUTHORISE_JOIN` or
+  `M_UNABLE_TO_GRANT_JOIN` is skipped, and the servers of the allowed rooms
+  the user is in (learned from that server's hierarchy) are tried next. A user
+  in none of the allowed rooms is told 403 `M_FORBIDDEN`.
 - **`federation/resolve.rs`.** Outbound only: turns a server name into a
   `Destination` (host, port, `Host` header, TLS name) by the spec's
   "Resolving server names" steps. DNS and the well-known fetch are traits so
