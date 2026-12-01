@@ -11,6 +11,11 @@
 //! submodule); a remote invitee's come from the profile cache, never a fetch.
 //! The `public_chat` preset sends no `m.room.guest_access` event, as Synapse.
 //!
+//! A `predecessor` in `creation_content` makes the room a manual upgrade: the
+//! creator, if they were joined to that room, gets their push rules and tags
+//! of it for the new room (see
+//! [`upgrade_state`](crate::matrix::client::upgrade_state)).
+//!
 //! The room's row in `matrix_rooms` is written before its first event, and
 //! the events are not one transaction: a request that fails half way leaves
 //! the room as far as it got. `invite_3pid` is not supported yet, and refused
@@ -49,6 +54,7 @@ use crate::{
         client::{
             directory::alias,
             membership::{self, Change, invite_remote},
+            upgrade_state::copy_after_join,
         },
         error::MatrixError,
         events::{
@@ -239,5 +245,6 @@ async fn make_room(
         .await?;
         persist_accepted(state, layout.version, &pdu).await?;
     }
+    copy_after_join(state, creator, &create.room_id).await;
     Ok(create.room_id)
 }

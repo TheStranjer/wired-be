@@ -29,6 +29,7 @@ pub mod send;
 pub mod state;
 pub mod sync;
 pub mod to_device;
+pub mod upgrade_state;
 pub mod user_directory;
 pub mod versions;
 

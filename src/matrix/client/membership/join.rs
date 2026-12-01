@@ -27,6 +27,10 @@
 //! names. A join that takes longer than a minute carries on as a job and the
 //! request answers 500 `M_UNKNOWN`; asking again waits for the same job.
 //!
+//! Once the caller is in, a room whose create event names a `predecessor` the
+//! caller was joined to gets the caller's push rules and tags of that room,
+//! see [`upgrade_state`](crate::matrix::client::upgrade_state).
+//!
 //! An alias is looked up here when it is this server's (`matrix_room_aliases`)
 //! and on its server otherwise (`/query/directory`, answers remembered for 5
 //! minutes); an alias nobody holds, or whose server cannot be reached, is 404
@@ -48,6 +52,7 @@ use crate::{
         client::{
             directory::alias,
             profile::{LocalProfile, local_profile},
+            upgrade_state::copy_after_join,
         },
         error::MatrixError,
         events::builder::room_version_of,
@@ -289,6 +294,7 @@ async fn join(
             content: join_fields(profile, body.reason, Map::new()),
         };
         let joined = remote_join::join_remote(state, remote).await?;
+        copy_after_join(state, user_id, &joined).await;
         return Ok(Json(json!({ "room_id": joined })));
     }
     if body.extra.is_empty()
@@ -301,6 +307,7 @@ async fn join(
     let authoriser = authoriser_for(state, &room_id, caller, existing.as_ref()).await?;
     let content = with_authoriser(join_content(profile, body.reason, body.extra), authoriser);
     send_membership(state, &room_id, user_id, &content).await?;
+    copy_after_join(state, user_id, &room_id).await;
     Ok(Json(json!({ "room_id": room_id })))
 }
 

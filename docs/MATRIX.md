@@ -146,6 +146,17 @@ The new room keeps the copied canonical alias, which is now valid. A room that
 was in the directory is published under its new ID and unpublished under the
 old one.
 
+A user's per-room settings follow them into the replacement room, as in
+Synapse (`copy_user_state_on_room_upgrade`): their `room` push rule whose ID is
+the old room, their `override` and `underride` rules with a `room_id` condition
+on the old room (copied with the new room in the condition), and their `m.tag`
+tags. It runs for the upgrading user when `/upgrade` ends, and for a local user
+who joins a room whose `m.room.create` has a `predecessor` they were joined to:
+by a local or remote join, and for the creator of a room made with
+`creation_content.predecessor` (a manual upgrade). Disabled rules are not
+copied, and nothing the user already has for the new room is overwritten. A
+failure to copy is logged and never fails the join or the upgrade.
+
 ### Server name
 
 `MATRIX_SERVER_NAME` is the domain in every local user ID, room alias and

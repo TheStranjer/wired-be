@@ -18,7 +18,10 @@
 //! 5. restricts the old room, raising `events_default` and `invite` to 50 (or
 //!    one above `users_default`) when the caller's level allows it;
 //! 6. puts the old room's own power levels in the new room if raising the
-//!    caller changed them.
+//!    caller changed them;
+//! 7. copies the caller's push rules and tags of the old room to the new one,
+//!    see [`upgrade_state`](crate::matrix::client::upgrade_state). Other local
+//!    members get theirs when they join the new room.
 //!
 //! Members are not moved; clients follow the tombstone. A room in the
 //! directory is published under the new ID and unpublished under the old one.
@@ -32,6 +35,8 @@ mod plan;
 mod tests;
 #[cfg(test)]
 mod tests_aliases;
+#[cfg(test)]
+mod tests_user_state;
 
 use axum::{
     Json, Router,
@@ -47,7 +52,7 @@ use super::create::persist_accepted;
 use crate::{
     matrix::{
         auth::{MatrixUser, deny_if_suspended},
-        client::directory::alias,
+        client::{directory::alias, upgrade_state::copy_logged},
         error::MatrixError,
         events::{
             builder::{
@@ -437,6 +442,7 @@ impl Upgrade<'_> {
                 .send(POWER_LEVELS, "", &kept)
                 .await?;
         }
+        copy_logged(self.state, self.user, self.old.id, &create.room_id).await;
         Ok(create.room_id)
     }
 }
