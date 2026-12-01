@@ -71,6 +71,8 @@ pub mod matrix_event;
 #[cfg(feature = "matrix")]
 pub mod matrix_event_relation;
 #[cfg(feature = "matrix")]
+pub mod matrix_event_search;
+#[cfg(feature = "matrix")]
 pub mod matrix_event_stream;
 #[cfg(feature = "matrix")]
 pub mod matrix_event_txn;

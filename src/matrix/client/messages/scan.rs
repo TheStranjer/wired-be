@@ -30,29 +30,29 @@ const SCAN_CAP: usize = 10_000;
 
 /// Where a walk starts, which way it goes and how many events it wants.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Walk<'a> {
+pub(in crate::matrix::client) struct Walk<'a> {
     /// The room to walk.
-    pub(super) room_id: &'a str,
+    pub(in crate::matrix::client) room_id: &'a str,
     /// The order to walk in, and the way along it.
-    pub(super) order: Order,
+    pub(in crate::matrix::client) order: Order,
     /// The position to start from; the walk is strictly beyond it.
-    pub(super) from: Position,
+    pub(in crate::matrix::client) from: Position,
     /// The most events to return.
-    pub(super) want: usize,
+    pub(in crate::matrix::client) want: usize,
     /// The users the caller ignores; their events are skipped.
-    pub(super) ignored: &'a HashSet<OwnedUserId>,
+    pub(in crate::matrix::client) ignored: &'a HashSet<OwnedUserId>,
 }
 
 /// What a walk found.
 #[derive(Clone, Debug)]
-pub(super) struct Found {
+pub(in crate::matrix::client) struct Found {
     /// The events that passed, nearest to the start first.
-    pub(super) events: Vec<MatrixEvent>,
+    pub(in crate::matrix::client) events: Vec<MatrixEvent>,
     /// The position of the last event looked at, whether it passed or not.
     ///
     /// `None` when the walk looked at nothing. Walking on from here skips what
     /// this walk already ruled out.
-    pub(super) edge: Option<Position>,
+    pub(in crate::matrix::client) edge: Option<Position>,
 }
 
 /// The IDs of the events of `page` that `user_id` may see.
@@ -71,7 +71,7 @@ async fn visible_ids(
 ///
 /// Any database failure arrives as [`AppError::Database`](crate::error::AppError);
 /// an unusable stored state as [`AppError::Internal`](crate::error::AppError).
-pub(super) async fn collect<F: Fn(&MatrixEvent) -> bool>(
+pub(in crate::matrix::client) async fn collect<F: Fn(&MatrixEvent) -> bool>(
     conn: &mut PgConnection,
     user_id: &str,
     request: Walk<'_>,

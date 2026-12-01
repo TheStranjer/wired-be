@@ -24,6 +24,7 @@ pub mod relations;
 pub mod reports;
 pub mod room_keys;
 pub mod rooms;
+pub mod search;
 pub mod send;
 pub mod state;
 pub mod sync;
@@ -53,6 +54,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .merge(send::router(state))
         .merge(state::router())
         .merge(messages::router())
+        .merge(search::router())
         .merge(notifications::router())
         .merge(sync::router())
         .merge(profile::router())

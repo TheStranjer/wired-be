@@ -99,7 +99,7 @@ async fn filters_of(
 }
 
 /// `event` as the client-format JSON an [`EventFilter`] reads.
-fn filter_view(event: &MatrixEvent) -> Value {
+pub(in crate::matrix::client) fn filter_view(event: &MatrixEvent) -> Value {
     json!({
         "type": event.kind,
         "sender": event.sender,
@@ -118,7 +118,11 @@ fn token_at(position: Position) -> String {
 }
 
 /// The token for the far end of one side: where the walk stopped, else the event itself.
-fn side_token(side: &Found, order: Order, main: &MatrixEvent) -> String {
+pub(in crate::matrix::client) fn side_token(
+    side: &Found,
+    order: Order,
+    main: &MatrixEvent,
+) -> String {
     token_at(side.edge.unwrap_or_else(|| order.position_of(main)))
 }
 
