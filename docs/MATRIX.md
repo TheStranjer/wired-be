@@ -216,6 +216,28 @@ visible to the reporter is a 404, as is a room that is private and one the
 reporter was never in. Reports are limited per user by the `matrix_report`
 rate-limit bucket.
 
+### Suspension, locking and whois
+
+`WiredBE`'s moderation states carry over to Matrix, read from the `users` row:
+
+- **Suspended** (`users.suspended_at`, set by a suspension or an admin
+  deactivation): the account still authenticates, `MatrixUser.suspended` is
+  true, and the endpoints the spec forbids answer 403 `M_USER_SUSPENDED`
+  through `deny_if_suspended`: sending (`/send`), state changes, invites, kick,
+  ban and unban, joins, room creation and upgrade, profile changes, alias
+  creation and removal and media upload. Reading, `/sync`, leaving (which
+  also rejects an invite), forgetting, logout and redacting the account's own
+  events stay allowed; redacting another's is refused.
+- **Locked** (`users.disabled_at`, the admin "disable" that only takes the owner's
+  sign-in away): every endpoint but `/logout` and `/logout/all` answers 401
+  `M_USER_LOCKED` with `soft_logout: true`. Tokens are not revoked.
+  A deactivated Matrix account or a deletion under way is
+  `M_USER_DEACTIVATED`, whatever else is set.
+
+`GET /_matrix/client/v3/admin/whois/{userId}` is for the user themself or a
+`WiredBE` admin (`users.is_admin`), and lists the devices of a local user with
+the last-seen address, time and user agent of each.
+
 ### Big rooms
 
 Large rooms are a normal case:

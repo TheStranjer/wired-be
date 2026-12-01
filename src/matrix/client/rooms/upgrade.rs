@@ -39,7 +39,7 @@ use self::plan::{COPIED_TYPES, NewLevels, POWER_LEVELS, TOMBSTONE};
 use super::create::persist_accepted;
 use crate::{
     matrix::{
-        auth::MatrixUser,
+        auth::{MatrixUser, deny_if_suspended},
         error::MatrixError,
         events::{
             builder::{
@@ -421,6 +421,7 @@ async fn upgrade(
     Path(room_id): Path<String>,
     MatrixJson(body): MatrixJson<UpgradeBody>,
 ) -> Result<Json<Value>, MatrixError> {
+    deny_if_suspended(&caller)?;
     let user = caller.user_id.as_str();
     let version = SupportedRoomVersion::parse(&body.new_version)?;
     let extras = extra_creators(&body, user, version)?;

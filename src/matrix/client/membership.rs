@@ -27,7 +27,10 @@
 //! - `unban` sends `membership: leave` for a banned target; any other target
 //!   is refused with 403.
 //!
-//! Joins and invites count against the join bucket, [`MATRIX_JOIN`].
+//! Joins and invites count against the join bucket, [`MATRIX_JOIN`]. A
+//! suspended account may leave, forget and list its rooms, and nothing else
+//! here: joining, inviting, kicking, banning and unbanning are 403
+//! `M_USER_SUSPENDED`.
 //!
 //! `WiredBE`'s own account blocks (a user blocking the inviter) do not apply
 //! to the invite endpoint: a Matrix invite is never dropped because the target
@@ -56,7 +59,7 @@ use serde_json::{Map, Value, json};
 use super::profile::local_profile;
 use crate::{
     matrix::{
-        auth::MatrixUser,
+        auth::{MatrixUser, deny_if_suspended},
         error::MatrixError,
         events::{
             builder::{BuildRequest, Pdu, build_event},
@@ -386,6 +389,7 @@ async fn invite_handler(
     Path(room_id): Path<String>,
     MatrixJson(body): MatrixJson<TargetBody>,
 ) -> Result<Json<Value>, MatrixError> {
+    deny_if_suspended(&caller)?;
     let target = target_of(&body)?;
     let change = Change {
         room_id: &room_id,
@@ -405,6 +409,7 @@ async fn act(
     action: Action,
     body: &TargetBody,
 ) -> Result<Json<Value>, MatrixError> {
+    deny_if_suspended(caller)?;
     let target = target_of(body)?;
     let change = Change {
         room_id,

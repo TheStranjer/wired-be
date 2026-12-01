@@ -34,7 +34,7 @@ use url::form_urlencoded;
 use super::send_membership;
 use crate::{
     matrix::{
-        auth::MatrixUser,
+        auth::{MatrixUser, deny_if_suspended},
         client::profile::{LocalProfile, local_profile},
         error::MatrixError,
         events::builder::room_version_of,
@@ -166,6 +166,7 @@ async fn join(
     query: Option<&str>,
     body: JoinBody,
 ) -> Result<Json<Value>, MatrixError> {
+    deny_if_suspended(caller)?;
     let via = via_servers(query);
     let room_id = if target.starts_with('#') {
         resolve_alias(target)?

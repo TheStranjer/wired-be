@@ -16,7 +16,16 @@
 //!   account still awaiting approval: 401 `M_UNKNOWN_TOKEN` with
 //!   `soft_logout: false`;
 //! - a deactivated account: 401 `M_USER_DEACTIVATED`;
+//! - an account an admin disabled (`users.disabled_at`, the one `WiredBE`
+//!   state that locks an owner out and nothing else): it is a Matrix *locked*
+//!   account, 401 `M_USER_LOCKED` with `soft_logout: true`, on every endpoint
+//!   but logout, which uses [`MatrixUserEvenIfLocked`];
 //! - an account without a `matrix_accounts` row: 403 `M_FORBIDDEN`.
+//!
+//! An account `WiredBE` suspended (`users.suspended_at`) still authenticates:
+//! the caller has [`MatrixUser::suspended`] set, and the endpoints the spec
+//! forbids to a suspended user call [`deny_if_suspended`]. A deletion under
+//! way is a deactivation, never a suspension.
 //!
 //! A request that passes also records the device's `last_seen`, which
 //! [`matrix_device::touch_last_seen`] throttles itself.
@@ -56,6 +65,10 @@ const UNKNOWN_TOKEN_MESSAGE: &str = "Unrecognised access token";
 const DEACTIVATED_MESSAGE: &str = "This account has been deactivated";
 /// The message of the `M_FORBIDDEN` answer for an account without a Matrix identity.
 const NO_MATRIX_ACCOUNT_MESSAGE: &str = "This account has no Matrix identity";
+/// The message of an `M_USER_LOCKED` answer.
+const LOCKED_MESSAGE: &str = "This account has been locked";
+/// The message of an `M_USER_SUSPENDED` answer.
+const SUSPENDED_MESSAGE: &str = "You cannot perform this action while suspended.";
 
 /// The authenticated caller of a Matrix client request.
 ///
@@ -72,6 +85,66 @@ pub struct MatrixUser {
     pub device_id: OwnedDeviceId,
     /// The access token the request authenticated with.
     pub token: OauthToken,
+    /// Whether `WiredBE` suspended the account: it may read, leave and
+    /// redact its own events, but not write (see [`deny_if_suspended`]).
+    pub suspended: bool,
+}
+
+/// The caller of an endpoint that a locked account may still use: logout.
+///
+/// Authenticates exactly like [`MatrixUser`], except that an account an admin
+/// locked is let through instead of answered 401 `M_USER_LOCKED`.
+#[derive(Debug)]
+pub struct MatrixUserEvenIfLocked(
+    /// The authenticated caller.
+    pub MatrixUser,
+);
+
+/// Refuses a suspended caller with 403 `M_USER_SUSPENDED`.
+///
+/// Called by every endpoint the spec forbids to a suspended account.
+///
+/// # Errors
+///
+/// 403 `M_USER_SUSPENDED` when `caller` is suspended.
+pub fn deny_if_suspended(caller: &MatrixUser) -> Result<(), MatrixError> {
+    if caller.suspended {
+        return Err(MatrixError::user_suspended(SUSPENDED_MESSAGE));
+    }
+    Ok(())
+}
+
+/// Whether an account may sign in as it is, or an admin limits it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    /// Nothing limits the account.
+    Normal,
+    /// `WiredBE` suspended the account: read-only.
+    Suspended,
+    /// An admin disabled the account: every endpoint but logout is closed.
+    Locked,
+}
+
+/// What an account's moderation state means on Matrix.
+///
+/// A disable outranks a suspension: it closes more.
+const fn standing_of(user: &User) -> Standing {
+    if user.is_disabled() {
+        Standing::Locked
+    } else if user.suspended_at.is_some() {
+        Standing::Suspended
+    } else {
+        Standing::Normal
+    }
+}
+
+/// Which accounts [`authenticate`] lets through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Locks {
+    /// A locked account is refused.
+    Refuse,
+    /// A locked account is let through.
+    Allow,
 }
 
 /// The caller of an endpoint where authentication is optional.
@@ -95,7 +168,23 @@ impl FromRequestParts<AppState> for MatrixUser {
         let Some(raw) = bearer_string(parts) else {
             return Err(MatrixError::missing_token(MISSING_TOKEN_MESSAGE));
         };
-        authenticate(parts, state, &raw).await
+        authenticate(parts, state, &raw, Locks::Refuse).await
+    }
+}
+
+impl FromRequestParts<AppState> for MatrixUserEvenIfLocked {
+    type Rejection = MatrixError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let Some(raw) = bearer_string(parts) else {
+            return Err(MatrixError::missing_token(MISSING_TOKEN_MESSAGE));
+        };
+        authenticate(parts, state, &raw, Locks::Allow)
+            .await
+            .map(Self)
     }
 }
 
@@ -107,7 +196,10 @@ impl FromRequestParts<AppState> for MaybeMatrixUser {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         match bearer_string(parts) {
-            Some(raw) => authenticate(parts, state, &raw).await.map(Some).map(Self),
+            Some(raw) => authenticate(parts, state, &raw, Locks::Refuse)
+                .await
+                .map(Some)
+                .map(Self),
             None => Ok(Self(None)),
         }
     }
@@ -123,6 +215,7 @@ async fn authenticate(
     parts: &Parts,
     state: &AppState,
     raw: &str,
+    locks: Locks,
 ) -> Result<MatrixUser, MatrixError> {
     let token = live_token(state, raw).await?;
     let user = active_user(state, &token).await?;
@@ -132,6 +225,9 @@ async fn authenticate(
         .ok_or_else(|| MatrixError::forbidden(NO_MATRIX_ACCOUNT_MESSAGE))?;
     if account.deactivated_at.is_some() {
         return Err(deactivated());
+    }
+    if standing_of(&user) == Standing::Locked && locks == Locks::Refuse {
+        return Err(MatrixError::user_locked(LOCKED_MESSAGE));
     }
     record_seen(parts, state, &device).await;
     caller(state, user, account, device, token)
@@ -151,7 +247,9 @@ async fn live_token(state: &AppState, raw: &str) -> Result<OauthToken, MatrixErr
 /// The account `token` acts as, provided it may still sign in.
 ///
 /// An app-only token, a vanished account and one awaiting approval count as
-/// an unknown token; a deactivated account is `M_USER_DEACTIVATED`.
+/// an unknown token; a deactivated account, or one whose deletion started, is
+/// `M_USER_DEACTIVATED`. A suspended or disabled account passes: what it may
+/// do is [`standing_of`]'s to say.
 async fn active_user(state: &AppState, token: &OauthToken) -> Result<User, MatrixError> {
     let Some(user_id) = token.user_id else {
         return Err(unknown_token());
@@ -159,6 +257,12 @@ async fn active_user(state: &AppState, token: &OauthToken) -> Result<User, Matri
     let Some(user) = user::get_by_id(&state.db, user_id).await? else {
         return Err(unknown_token());
     };
+    if user.deleted_at.is_some() {
+        return Err(deactivated());
+    }
+    if standing_of(&user) != Standing::Normal {
+        return Ok(user);
+    }
     match user.account_status() {
         AccountStatus::Deactivated => Err(deactivated()),
         AccountStatus::ApprovalPending => Err(unknown_token()),
@@ -212,6 +316,7 @@ fn caller(
     device: MatrixDevice,
     token: OauthToken,
 ) -> Result<MatrixUser, MatrixError> {
+    let suspended = standing_of(&user) == Standing::Suspended;
     let user_id = matrix_user_id(&state.config.matrix, &account.localpart).ok_or_else(|| {
         MatrixError::from(AppError::Internal(
             "a stored Matrix localpart does not form a user ID".to_owned(),
@@ -223,5 +328,6 @@ fn caller(
         user_id,
         device_id: OwnedDeviceId::from(device.device_id),
         token,
+        suspended,
     })
 }

@@ -29,7 +29,12 @@ use serde_json::{Map, Value};
 use crate::{
     api::accounts::profile_text::sanitized_name,
     error::AppError,
-    matrix::{auth::MatrixUser, avatar_sync, error::MatrixError, json::MatrixJson},
+    matrix::{
+        auth::{MatrixUser, deny_if_suspended},
+        avatar_sync,
+        error::MatrixError,
+        json::MatrixJson,
+    },
     models::{
         matrix_account, matrix_profile,
         user::{self, User, update_display_name},
@@ -269,6 +274,7 @@ async fn put_displayname(
     Path(user_id): Path<String>,
     MatrixJson(body): MatrixJson<DisplaynameBody>,
 ) -> Result<Json<Value>, MatrixError> {
+    deny_if_suspended(&caller)?;
     require_self(&caller, &user_id)?;
     let name = sanitized_name(&body.displayname, state.config.max_display_name_chars)?;
     let updated = update_display_name(&state.db, &caller.user, &name)
@@ -311,6 +317,7 @@ async fn put_avatar_url(
     Path(user_id): Path<String>,
     MatrixJson(body): MatrixJson<AvatarBody>,
 ) -> Result<Json<Value>, MatrixError> {
+    deny_if_suspended(&caller)?;
     require_self(&caller, &user_id)?;
     if !is_mxc_uri(&body.avatar_url) {
         return Err(MatrixError::invalid_param(

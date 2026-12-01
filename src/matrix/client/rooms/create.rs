@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use self::plan::{CreateRoomBody, Plan};
 use crate::{
     matrix::{
-        auth::MatrixUser,
+        auth::{MatrixUser, deny_if_suspended},
         client::directory::alias,
         error::MatrixError,
         events::{
@@ -67,6 +67,7 @@ async fn create_room(
     caller: MatrixUser,
     MatrixJson(body): MatrixJson<CreateRoomBody>,
 ) -> Result<Json<Value>, MatrixError> {
+    deny_if_suspended(&caller)?;
     let wanted = requested_alias(&state, &body).await?;
     let layout = plan::plan(&body, caller.user_id.as_str(), wanted.as_deref())?;
     let room_id = make_room(&state, &SystemEventClock, caller.user_id.as_str(), &layout).await?;

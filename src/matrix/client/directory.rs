@@ -48,7 +48,10 @@ use serde_json::{Value, json};
 
 use crate::{
     matrix::{
-        auth::MatrixUser, error::MatrixError, events::clock::SystemEventClock, json::MatrixJson,
+        auth::{MatrixUser, deny_if_suspended},
+        error::MatrixError,
+        events::clock::SystemEventClock,
+        json::MatrixJson,
     },
     models::{matrix_room_alias, matrix_room_state, user::admin::Role},
     state::AppState,
@@ -123,6 +126,7 @@ async fn create_alias(
     Path(raw): Path<String>,
     MatrixJson(body): MatrixJson<AliasBody>,
 ) -> Result<Json<Value>, MatrixError> {
+    deny_if_suspended(&caller)?;
     let parsed = alias::parse(&raw)?;
     if !is_ours(&state, parsed.server) {
         return Err(MatrixError::invalid_param(
@@ -172,6 +176,7 @@ async fn delete_alias(
     caller: MatrixUser,
     Path(raw): Path<String>,
 ) -> Result<Json<Value>, MatrixError> {
+    deny_if_suspended(&caller)?;
     let parsed = alias::parse(&raw)?;
     if !is_ours(&state, parsed.server) {
         return Err(MatrixError::invalid_param(
