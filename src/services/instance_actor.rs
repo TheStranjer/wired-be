@@ -108,7 +108,7 @@ async fn insert_with_identity(pool: &PgPool, config: &Config, keys: KeyPair) -> 
 /// Whether `err` is a Postgres unique violation (SQLSTATE `23505`) — the
 /// shape a lost race against the instance actor's unique `nickname` or
 /// `ap_id` arrives as.
-fn is_unique_violation(err: &AppError) -> bool {
+pub(crate) fn is_unique_violation(err: &AppError) -> bool {
     let AppError::Database(SqlxError::Database(db_err)) = err else {
         return false;
     };

@@ -88,23 +88,34 @@ pub const DEFAULT_SCOPE: &str = "public";
 /// It is deliberately not a registrable handle and never a listed account.
 pub const INSTANCE_ACTOR_NICKNAME: &str = "internal.fetch";
 
-/// Shared SQL fragment appending the exclusion of the instance actor to a
-/// `WHERE` clause: ` AND nickname <> 'internal.fetch'`.
+/// The nickname of the server-notices account: the local `Application`
+/// account Matrix server notices come from (see `matrix::server_notices`).
 ///
-/// Every query that counts or lists users for a public listing (instance
-/// stats, `NodeInfo` counters, and their search/directory/suggestions
+/// Like the instance actor's it is not a registrable handle and never a
+/// listed account.
+pub const SERVER_NOTICES_NICKNAME: &str = "internal.notices";
+
+/// Shared SQL fragment appending the exclusion of the internal accounts to a
+/// `WHERE` clause: ` AND nickname NOT IN ('internal.fetch', 'internal.notices')`.
+///
+/// The internal accounts are the instance actor and the server-notices
+/// account. Every query that counts or lists users for a public listing
+/// (instance stats, `NodeInfo` counters, and their search/directory/suggestions
 /// counterparts when they arrive) ends its predicate with this fragment, so
-/// the actor never shows up in them; lookups that name the account directly
+/// the accounts never show up in them; lookups that name an account directly
 /// ([`get_by_nickname`], [`get_by_acct`]) are allowed to find it.
 ///
-/// The literal is kept in step with [`INSTANCE_ACTOR_NICKNAME`] by a test.
-pub const NOT_INSTANCE_ACTOR: &str = " AND nickname <> 'internal.fetch'";
+/// The literals are kept in step with [`INSTANCE_ACTOR_NICKNAME`] and
+/// [`SERVER_NOTICES_NICKNAME`] by a test.
+pub const NOT_INSTANCE_ACTOR: &str = " AND nickname NOT IN ('internal.fetch', 'internal.notices')";
 
 /// [`NOT_INSTANCE_ACTOR`] for a query that aliases `users` as `u`:
-/// ` AND u.nickname <> 'internal.fetch'`.
+/// ` AND u.nickname NOT IN ('internal.fetch', 'internal.notices')`.
 ///
-/// The literal is kept in step with [`INSTANCE_ACTOR_NICKNAME`] by a test.
-pub const NOT_INSTANCE_ACTOR_U: &str = " AND u.nickname <> 'internal.fetch'";
+/// The literals are kept in step with [`INSTANCE_ACTOR_NICKNAME`] and
+/// [`SERVER_NOTICES_NICKNAME`] by a test.
+pub const NOT_INSTANCE_ACTOR_U: &str =
+    " AND u.nickname NOT IN ('internal.fetch', 'internal.notices')";
 
 /// A Postgres `boolean` column as a named flag.
 ///
@@ -238,6 +249,14 @@ mod tests {
         );
         assert!(
             NOT_INSTANCE_ACTOR_U.contains(INSTANCE_ACTOR_NICKNAME),
+            "so does the `u`-aliased fragment"
+        );
+        assert!(
+            NOT_INSTANCE_ACTOR.contains(SERVER_NOTICES_NICKNAME),
+            "the fragment excludes the server-notices account too"
+        );
+        assert!(
+            NOT_INSTANCE_ACTOR_U.contains(SERVER_NOTICES_NICKNAME),
             "so does the `u`-aliased fragment"
         );
     }

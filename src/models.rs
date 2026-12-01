@@ -130,6 +130,8 @@ pub mod matrix_room_summary;
 #[cfg(feature = "matrix")]
 pub mod matrix_server_key;
 #[cfg(feature = "matrix")]
+pub mod matrix_server_notice_room;
+#[cfg(feature = "matrix")]
 pub mod matrix_state_group;
 #[cfg(feature = "matrix")]
 pub mod matrix_timeline;

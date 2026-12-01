@@ -132,6 +132,9 @@ below.
 | `MATRIX_SIGNING_KEY` | no | unset | The Matrix signing key in Synapse's `signing.key` format, `ed25519 <key_id> <base64 seed>`. When unset a key is generated and stored once. A secret |
 | `MATRIX_REGISTRATION` | no | follows the instance: `open` with `REGISTRATIONS_OPEN`, `token` with only `INVITES_ENABLED`, else `closed` | Policy for the Matrix `/register` endpoint: `open`, `token` or `closed` |
 | `MATRIX_REGISTRATION_SHARED_SECRET` | no | unset | Enables shared-secret admin registration when set. A secret, redacted in `Debug` |
+| `MATRIX_SERVER_NOTICES_LOCALPART` | no | unset | The localpart of the Matrix account server notices come from (lowercase letters, digits and `. _ = - / +`). Unset leaves server notices off; set, a WiredBE admin can send them with `POST /_synapse/admin/v1/send_server_notice` |
+| `MATRIX_SERVER_NOTICES_DISPLAY_NAME` | no | `Server Notices` | The display name of the server-notices account |
+| `MATRIX_SERVER_NOTICES_ROOM_NAME` | no | `Server Notices` | The name of each user's server-notices room |
 | `MATRIX_PRESENCE` | no | `true` | Whether Matrix presence is on (`true`/`false`, or `1`/`0`) |
 | `MATRIX_URL_PREVIEWS` | no | `true` | Whether the Matrix URL preview endpoint (`preview_url`) fetches pages for clients (`true`/`false`, or `1`/`0`); while `false` it is refused with 403 `M_FORBIDDEN` and the `m.preview_url` capability is off |
 | `MATRIX_FEDERATION` | no | `true` | Whether the Matrix homeserver federates; while `false` nothing goes out and inbound federation is refused with 403 |

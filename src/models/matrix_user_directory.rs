@@ -3,10 +3,10 @@
 //! [`search`] looks through two kinds of user. Local ones are every live
 //! account with a Matrix identity (`matrix_accounts` joined to `users` for the
 //! display name and to `matrix_profiles` for the `mxc://` avatar); deactivated
-//! and suspended accounts are left out. Remote ones are the other members of
-//! the rooms the searcher has joined (`matrix_memberships`, which carries
-//! their `display_name` and `avatar_url`). Local users come first, then
-//! everyone by display name.
+//! and suspended accounts are left out, and so is the server-notices account.
+//! Remote ones are the other members of the rooms the searcher has joined
+//! (`matrix_memberships`, which carries their `display_name` and
+//! `avatar_url`). Local users come first, then everyone by display name.
 //!
 //! A search term is split on whitespace and every word has to match: as a
 //! prefix of a word of the display name, as a prefix of the localpart, or as a
@@ -38,6 +38,7 @@ const SEARCH_SQL: &str = "WITH candidates AS (
        AND a.deactivated_at IS NULL
        AND NOT u.local_deactivated
        AND u.suspended_at IS NULL
+       AND u.nickname <> 'internal.notices'
     UNION ALL
     (SELECT DISTINCT ON (m.user_id)
             m.user_id AS user_id,
