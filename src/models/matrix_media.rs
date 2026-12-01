@@ -5,7 +5,7 @@
 //! [`get`] reads a file's row back.
 
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 
 use crate::error::AppResult;
 
@@ -67,7 +67,10 @@ pub struct NewMatrixMedia<'a> {
 ///
 /// A `(server_name, media_id)` already recorded fails the primary key; any
 /// database failure arrives as [`AppError::Database`](crate::error::AppError).
-pub async fn insert(pool: &PgPool, media: &NewMatrixMedia<'_>) -> AppResult<MatrixMedia> {
+pub async fn insert<'e, E>(executor: E, media: &NewMatrixMedia<'_>) -> AppResult<MatrixMedia>
+where
+    E: PgExecutor<'e>,
+{
     let row = sqlx::query_as::<_, MatrixMedia>(INSERT_SQL)
         .bind(media.server_name)
         .bind(media.media_id)
@@ -76,7 +79,7 @@ pub async fn insert(pool: &PgPool, media: &NewMatrixMedia<'_>) -> AppResult<Matr
         .bind(media.filename)
         .bind(media.size)
         .bind(media.storage_key)
-        .fetch_one(pool)
+        .fetch_one(executor)
         .await?;
     Ok(row)
 }

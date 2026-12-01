@@ -8,12 +8,11 @@
 //! drives them through the whole Matrix router.
 
 use axum::{
-    Json, Router,
+    Router,
     extract::{Path, RawQuery, State},
     response::Response,
     routing::get,
 };
-use serde_json::{Value, json};
 
 use crate::{
     matrix::{
@@ -27,7 +26,7 @@ use crate::{
 /// The media area's routes.
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/v1/media/config", get(config))
+        .route("/v1/media/config", get(media::config))
         .route("/v1/media/download/{server_name}/{media_id}", get(download))
         .route(
             "/v1/media/download/{server_name}/{media_id}/{file_name}",
@@ -37,11 +36,6 @@ pub fn router() -> Router<AppState> {
             "/v1/media/thumbnail/{server_name}/{media_id}",
             get(thumbnail),
         )
-}
-
-/// `GET /_matrix/client/v1/media/config`: the largest upload this server takes.
-async fn config(State(state): State<AppState>, _: MatrixUser) -> Json<Value> {
-    Json(json!({ "m.upload.size": state.config.upload_limits.max_file_bytes }))
 }
 
 /// `GET /_matrix/client/v1/media/download/{serverName}/{mediaId}`.
