@@ -24,7 +24,10 @@
 //!   rows of deactivated actors never appear; with `with_muted` left
 //!   false the caller's muted actors, muted threads, blocked actors and
 //!   blocked domains are hidden too — and Pleroma's `with_muted` never
-//!   uncovers blocks. The caller's active filters then apply in the
+//!   uncovers blocks. A notification naming a status the caller may not
+//!   see (deleted, or refused by [`crate::models::status_visibility`])
+//!   never appears either, in any read, and is counted nowhere; it is cut
+//!   in the query, so a page is not left short of visible rows. The caller's active filters then apply in the
 //!   `notifications` context: a notification whose rendered status a
 //!   warning filter matched carries the status's `filtered` annotation,
 //!   and one an `irreversible` filter matched leaves the listing with it

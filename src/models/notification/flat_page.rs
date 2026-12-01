@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     error::AppResult,
+    models::status_visibility::{ViewerRef, push_visible_to},
     pagination::{PageParams, keyset_page},
 };
 
@@ -60,13 +61,42 @@ pub(super) fn push_scope(qb: &mut QueryBuilder<Postgres>, user_id: Uuid) {
     );
 }
 
+/// The `AND` fragment that drops a notification naming a status its
+/// recipient cannot see: the status is gone, deleted, or refused to them by
+/// the rules of [`crate::models::status_visibility`] — the author blocked
+/// them, the author is deactivated, or the audience leaves them out.
+///
+/// A notification without a `status_id` (a follow, a chat mention, an admin
+/// type) is untouched. The check runs in the statement itself, so it
+/// narrows the rows before the page's limit and a page is never short of
+/// visible rows that exist. Notifications are only told to local accounts,
+/// so the recipient reads as one of this instance's own (rule 4).
+fn push_status_visible(qb: &mut QueryBuilder<Postgres>, user_id: Uuid) {
+    let _open: &mut _ = qb.push(
+        " AND (n.status_id IS NULL OR EXISTS \
+             (SELECT 1 FROM statuses ns WHERE ns.id = n.status_id AND ",
+    );
+    push_visible_to(
+        qb,
+        ViewerRef {
+            id: user_id,
+            local: true,
+        },
+        "ns",
+    );
+    let _close: &mut _ = qb.push("))");
+}
+
 /// [`push_scope`] plus what the recipient refused: [`BLOCKED_CAUSES`] always
 /// and [`MUTED_CAUSES`] unless `with_muted` (Pleroma's `for_user_query` with
-/// `exclude_blocked` and `exclude_notification_muted`). Every read a client
-/// sees goes through this one helper; only the dismissals stay on the plain
-/// scope, so they still reach hidden rows.
+/// `exclude_blocked` and `exclude_notification_muted`), and every
+/// notification whose status the recipient may not see (see
+/// [`push_status_visible`]). Every read a client sees goes through this one
+/// helper; only the dismissals stay on the plain scope, so they still reach
+/// hidden rows.
 pub(super) fn push_visible_scope(qb: &mut QueryBuilder<Postgres>, user_id: Uuid, with_muted: bool) {
     push_scope(qb, user_id);
+    push_status_visible(qb, user_id);
     let _blocked: &mut _ = qb.push(BLOCKED_CAUSES);
     if !with_muted {
         let _muted: &mut _ = qb.push(MUTED_CAUSES);
