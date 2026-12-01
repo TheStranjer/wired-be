@@ -23,6 +23,9 @@ const IS_PUBLIC_SQL: &str = "SELECT is_public FROM matrix_rooms WHERE room_id = 
 /// [`set_public`]: publishes or unpublishes the room.
 const SET_PUBLIC_SQL: &str = "UPDATE matrix_rooms SET is_public = $2 WHERE room_id = $1";
 
+/// [`delete`]: forgets a room's record.
+const DELETE_SQL: &str = "DELETE FROM matrix_rooms WHERE room_id = $1";
+
 /// A room to record.
 #[derive(Clone, Copy, Debug)]
 pub struct NewMatrixRoom<'a> {
@@ -112,6 +115,23 @@ pub async fn set_public<'e, E: PgExecutor<'e>>(
     Ok(changed > 0)
 }
 
+/// Forgets the record of a room; `true` when there was one.
+///
+/// Only for a room whose first events never made it in: the room's events
+/// and state are left alone.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn delete<'e, E: PgExecutor<'e>>(executor: E, room_id: &str) -> AppResult<bool> {
+    let removed = sqlx::query(DELETE_SQL)
+        .bind(room_id)
+        .execute(executor)
+        .await?
+        .rows_affected();
+    Ok(removed > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +214,29 @@ mod tests {
         assert!(first, "the first call writes");
         assert!(!second, "the second finds the room");
         assert_eq!(version, "10", "the first version stays");
+    }
+
+    #[tokio::test]
+    async fn delete_forgets_a_recorded_room_only() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let room = NewMatrixRoom {
+            room_id: "!gone:example.test",
+            room_version: "11",
+            creator: "@alice:example.test",
+            is_public: false,
+        };
+        insert(db.pool(), &room).await.expect("the room inserts");
+
+        let first = delete(db.pool(), room.room_id).await.expect("deletes");
+        let second = delete(db.pool(), room.room_id).await.expect("deletes");
+
+        assert!(first, "the room was recorded");
+        assert!(!second, "and now it is not");
+        assert_eq!(
+            is_public(db.pool(), room.room_id).await.expect("reads"),
+            None,
+            "unknown"
+        );
     }
 
     #[tokio::test]

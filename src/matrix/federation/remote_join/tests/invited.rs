@@ -1,10 +1,12 @@
 //! Tests of accepting an invite to a room another server hosts.
 
+use std::time::Duration;
+
 use serde_json::json;
 
 use super::{
-    current_state, join,
-    support::{ALICE, ROOM, Rig, id_of, rig, start_mock},
+    count, current_state, join,
+    support::{ALICE, FakeRoom, ROOM, Rig, id_of, rig, start_mock},
 };
 use crate::models::{
     matrix_event::{self, NewMatrixEvent},
@@ -165,5 +167,52 @@ async fn a_refused_join_keeps_the_invite() {
             .expect("reads")
             .is_some(),
         "and the stored invite stays"
+    );
+}
+
+#[tokio::test]
+async fn an_invite_whose_first_acceptance_failed_can_be_accepted_again() {
+    let rig = rig().await;
+    invited(&rig).await;
+    let room = &rig.room;
+    let incomplete = FakeRoom::answer(
+        &[room.create.clone(), room.levels.clone(), room.rules.clone()],
+        &[room.create.clone(), room.levels.clone()],
+    );
+    let first = rig.serving(incomplete).await;
+
+    let failed = join(&rig, &[&first.destination]).await;
+
+    assert!(failed.is_err(), "the first acceptance fails");
+    assert_eq!(
+        count(&rig, "matrix_rooms").await,
+        0,
+        "the failed attempt leaves no room record, so the room is not taken for one held here"
+    );
+    assert!(
+        matrix_invite_room_state::get(rig.db.pool(), ROOM, &rig.user())
+            .await
+            .expect("reads")
+            .is_some(),
+        "the invite stays"
+    );
+
+    rig.clock.advance(Duration::from_secs(1));
+    let second = rig.serving(rig.room.good_answer()).await;
+    let joined = join(&rig, &[&second.destination]).await;
+
+    assert_eq!(joined.as_deref().ok(), Some(ROOM), "the second try joins");
+    assert!(
+        matrix_room_state::is_joined(rig.db.pool(), ROOM, &rig.user())
+            .await
+            .expect("reads"),
+        "the user is in the room"
+    );
+    assert!(
+        current_state(&rig)
+            .await
+            .iter()
+            .all(|(_, _, event_id)| event_id != INVITE),
+        "and the invite is gone from the state"
     );
 }

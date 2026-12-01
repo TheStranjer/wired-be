@@ -5,6 +5,7 @@ mod chain;
 mod invited;
 mod partial;
 mod restricted;
+mod retry;
 mod support;
 
 use std::{collections::BTreeSet, time::Duration};
