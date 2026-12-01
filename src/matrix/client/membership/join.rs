@@ -23,8 +23,10 @@
 //! request answers 500 `M_UNKNOWN`; asking again waits for the same job.
 //!
 //! An alias is looked up here when it is this server's (`matrix_room_aliases`)
-//! and on its server otherwise (`/query/directory`); an alias nobody holds is
-//! 404 `M_NOT_FOUND`.
+//! and on its server otherwise (`/query/directory`, answers remembered for 5
+//! minutes); an alias nobody holds, or whose server cannot be reached, is 404
+//! `M_NOT_FOUND`. The servers the lookup lists are tried for the join after the
+//! ones the client named.
 
 use axum::{
     Json,

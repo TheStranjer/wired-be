@@ -28,11 +28,29 @@ fn unknown(alias: &str) -> MatrixError {
 
 /// The room `alias` names according to `server`, which hosts the alias.
 ///
+/// An answer is remembered for 5 minutes (see
+/// [`ALIAS_CACHE_TTL`](crate::matrix::federation::client::ALIAS_CACHE_TTL)),
+/// so a repeated lookup sends nothing. A failure is not remembered.
+///
 /// # Errors
 ///
 /// 404 `M_NOT_FOUND` when the server cannot be reached, does not know the
 /// alias or answers with something that is not a room.
 pub async fn resolve_alias(
+    matrix: &MatrixState,
+    alias: &str,
+    server: &str,
+) -> Result<ResolvedAlias, MatrixError> {
+    if let Some(known) = matrix.federation.cached_alias(alias) {
+        return Ok(known);
+    }
+    let found = ask_server(matrix, alias, server).await?;
+    matrix.federation.remember_alias(alias, found.clone());
+    Ok(found)
+}
+
+/// Asks `server` what `alias` names, without the cache.
+async fn ask_server(
     matrix: &MatrixState,
     alias: &str,
     server: &str,
