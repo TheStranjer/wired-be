@@ -26,7 +26,9 @@ use crate::{
 /// inactive when the remote lifts its suspension (WBE-873), and an `Update`
 /// that leaves the suspension as it was leaves `is_active` as it was.
 /// `local`, the login columns, the moderation
-/// roles and the denormalised counters are deliberately not touched:
+/// roles and the denormalised counters are deliberately not touched (nor
+/// are the counts the origin reports, which
+/// [`refresh`](crate::federation::remote_counts::refresh) stores):
 /// re-fetching a remote actor must not undo anything this instance knows
 /// beyond the document itself. The endpoints and keys go to the
 /// `activitypub_actors` row, written by [`upsert_remote_user`] beside this.

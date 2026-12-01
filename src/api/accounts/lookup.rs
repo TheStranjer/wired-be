@@ -57,6 +57,7 @@ use crate::{
     auth::{AuthUser, MaybeAuthUser},
     entities::{account::Account, relationship::Relationship},
     error::{AppError, AppResult},
+    federation::remote_counts::refreshed_for_read,
     models::user,
     oauth::scopes::{READ_ACCOUNTS, READ_FOLLOWS},
     state::AppState,
@@ -88,6 +89,12 @@ const MISSING_ACCT: &str = "Missing parameter: acct";
 /// is looking at someone else gets their relationship to the account
 /// embedded (see [`render_account`]).
 ///
+/// A remote account whose follower, following and post counts are missing
+/// or older than a day waits for them to be read from its own server, at
+/// most three seconds (see [`refreshed_for_read`]); past that it renders the
+/// stored counts and the read finishes in the background. `lookup` does the
+/// same, and no other endpoint waits.
+///
 /// # Errors
 ///
 /// [`AppError::NotFound`] for an unknown, deactivated or (to this viewer)
@@ -115,6 +122,7 @@ pub(super) async fn show_account(
             .ok_or(AppError::NotFound)?
     };
     require_profile_read(&state.config, viewer.as_ref(), &found)?;
+    let found = refreshed_for_read(&state, found).await;
     Ok(Json(render_account(&state, viewer.as_ref(), &found).await?))
 }
 
@@ -259,6 +267,7 @@ pub(super) async fn lookup_account(
         None => return Err(AppError::NotFound),
     };
     require_profile_read(&state.config, viewer, &found)?;
+    let found = refreshed_for_read(&state, found).await;
     Ok(Json(render_account(&state, viewer, &found).await?))
 }
 

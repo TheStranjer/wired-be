@@ -23,14 +23,25 @@ pub(super) fn is_owner_of(viewer: AccountViewer<'_>, user: &User) -> bool {
     viewer.is_some_and(|account| account.id == user.id)
 }
 
-/// `followers_count` as a viewer may see it: the stored counter, or `0`
-/// for anyone but the owner once the account hides the count (the
-/// behaviour Pleroma's renderer gates on `hide_followers_count`).
+/// The count an account shows: for a remote account the count its own
+/// server reported (`remote`) when it is known, else the `seen` counter
+/// this instance keeps; a local account always shows `seen`.
+const fn shown_count(user: &User, remote: Option<i32>, seen: i32) -> i32 {
+    match remote {
+        Some(reported) if !user.local.get() => reported,
+        _ => seen,
+    }
+}
+
+/// `followers_count` as a viewer may see it: the count the account's own
+/// server reported when it is a remote account and that is known, else the
+/// stored counter; `0` for anyone but the owner once the account hides the
+/// count (the behaviour Pleroma's renderer gates on `hide_followers_count`).
 pub(super) const fn visible_followers_count(user: &User, is_self: bool) -> i32 {
     if user.hide_followers_count.get() && !is_self {
         0
     } else {
-        user.followers_count
+        shown_count(user, user.remote_followers_count, user.followers_count)
     }
 }
 
@@ -40,8 +51,15 @@ pub(super) const fn visible_following_count(user: &User, is_self: bool) -> i32 {
     if user.hide_follows_count.get() && !is_self {
         0
     } else {
-        user.following_count
+        shown_count(user, user.remote_following_count, user.following_count)
     }
+}
+
+/// `statuses_count` as the entity shows it: the count the account's own
+/// server reported when it is a remote account and that is known, else the
+/// stored counter. Nothing hides it.
+pub(super) const fn visible_statuses_count(user: &User) -> i32 {
+    shown_count(user, user.remote_statuses_count, user.statuses_count)
 }
 
 /// The avatar/banner URL a remote user's profile renders with: the stored
@@ -297,6 +315,89 @@ mod tests {
             "https://remote.example/avatar.png",
             "the proxied avatar decodes back to the stored url"
         );
+    }
+
+    /// A remote mirror whose own server reported 357 / 329 / 30993 while
+    /// this instance has seen 1 / 2 / 3.
+    fn remote_with_reported_counts() -> User {
+        let mut bob = base_user("bob@remote.example", "https://remote.example/users/bob");
+        bob.followers_count = 1;
+        bob.following_count = 2;
+        bob.statuses_count = 3;
+        bob.remote_followers_count = Some(357);
+        bob.remote_following_count = Some(329);
+        bob.remote_statuses_count = Some(30993);
+        bob
+    }
+
+    #[test]
+    fn a_remote_account_renders_the_counts_its_server_reported() {
+        let config = Config::for_tests();
+        let value = render(&remote_with_reported_counts(), &config);
+        assert_eq!(value["followers_count"], 357, "reported followers");
+        assert_eq!(value["following_count"], 329, "reported following");
+        assert_eq!(value["statuses_count"], 30993, "reported statuses");
+    }
+
+    #[test]
+    fn unknown_remote_counts_fall_back_to_the_local_counters_one_by_one() {
+        let config = Config::for_tests();
+        let mut bob = remote_with_reported_counts();
+        bob.remote_followers_count = None;
+        bob.remote_following_count = None;
+        bob.remote_statuses_count = None;
+        let value = render(&bob, &config);
+        assert_eq!(value["followers_count"], 1, "local followers");
+        assert_eq!(value["following_count"], 2, "local following");
+        assert_eq!(value["statuses_count"], 3, "local statuses");
+
+        bob.remote_followers_count = Some(0);
+        let partial = render(&bob, &config);
+        assert_eq!(
+            partial["followers_count"], 0,
+            "a reported zero is a count, not an unknown"
+        );
+        assert_eq!(partial["following_count"], 2, "the others still fall back");
+    }
+
+    #[test]
+    fn a_hidden_remote_count_is_still_zero_for_others_and_shown_to_the_owner() {
+        let config = Config::for_tests();
+        let mut bob = remote_with_reported_counts();
+        bob.hide_followers_count = Flag::new(true);
+        bob.hide_follows_count = Flag::new(true);
+        let stranger = mallory();
+
+        let others = render_for(Some(&stranger), &bob, &config);
+        assert_eq!(others["followers_count"], 0, "hidden followers stay zero");
+        assert_eq!(others["following_count"], 0, "hidden following stays zero");
+        assert_eq!(
+            others["statuses_count"], 30993,
+            "the post count has no hide rule"
+        );
+
+        let own = render_for(Some(&bob), &bob, &config);
+        assert_eq!(
+            own["followers_count"], 357,
+            "the owner sees the reported count"
+        );
+        assert_eq!(own["following_count"], 329, "and the reported following");
+    }
+
+    #[test]
+    fn a_local_account_ignores_remote_count_columns() {
+        let config = Config::for_tests();
+        let mut alice = alice_with_pleroma_profile();
+        alice.followers_count = 5;
+        alice.following_count = 6;
+        alice.statuses_count = 7;
+        alice.remote_followers_count = Some(100);
+        alice.remote_following_count = Some(200);
+        alice.remote_statuses_count = Some(300);
+        let value = render(&alice, &config);
+        assert_eq!(value["followers_count"], 5, "local followers");
+        assert_eq!(value["following_count"], 6, "local following");
+        assert_eq!(value["statuses_count"], 7, "local statuses");
     }
 
     #[test]

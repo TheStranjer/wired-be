@@ -110,6 +110,10 @@ fn fixture_user(nickname: &str, ap_id: &str, local: bool) -> User {
         disabled_at: None,
         remote_suspended: Flag::new(false),
         locale: "en".to_owned(),
+        remote_followers_count: None,
+        remote_following_count: None,
+        remote_statuses_count: None,
+        remote_counts_fetched_at: None,
     }
 }
 

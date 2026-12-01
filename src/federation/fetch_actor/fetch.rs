@@ -155,8 +155,10 @@ fn same_authority(left: &str, right: &str) -> bool {
 /// the body cap at `max_bytes` (the object fetcher, see
 /// [`crate::federation::fetch_object`], caps at its own 2 MiB through
 /// [`fetch_contained_document`]). Returns the document with the final URL
-/// that served it, so callers can contain redirects.
-async fn fetch_document(
+/// that served it, so callers can contain redirects. The collection-count
+/// refresh (see [`crate::federation::remote_counts`]) reads the top of a
+/// collection through it, since a collection need not name its own URL.
+pub(crate) async fn fetch_document(
     http: &HttpClient,
     url: &str,
     signer: Option<&Signer>,

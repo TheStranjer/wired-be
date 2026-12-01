@@ -6,24 +6,20 @@
 //! (`lib/pleroma/web/activity_pub/views/user_view.ex`): the actor id and
 //! type, the collections derived from the id, the profile text, the
 //! `endpoints` and `publicKey` objects, and the JSON-LD context.
-//!
 //! [`actor_json`] is pure (decision 3): every value comes from the [`User`]
 //! row, from the instance [`Config`], from the `activitypub_actors` row its
 //! caller read, or from a documented constant, so a test needs no database.
-//! It renders the document of a *local* user: the
-//! collections are derived from `ap_id` the way Pleroma derives them, not
-//! read back from the endpoint columns, and the endpoints themselves are
-//! this instance's, which only makes sense for an actor this instance owns.
-//! The route that serves it ([`crate::api::activitypub`]) answers 404 for a
-//! remote mirror.
-//!
+//! It renders the document of a *local* user: the collections are derived
+//! from `ap_id` the way Pleroma derives them, not read back from the
+//! endpoint columns, and the endpoints themselves are this instance's, which
+//! only makes sense for an actor this instance owns. The route that serves
+//! it ([`crate::api::activitypub`]) answers 404 for a remote mirror.
 //! Deliberately absent, unlike Pleroma: the `uploadMedia` endpoint (no
 //! upload-over-AP endpoint yet) and `webfinger`, which arrive with their
 //! own tickets. `vcard:bday` is emitted, as Pleroma does, only while the
-//! user shows a birthday; otherwise the key is left out.
-//!
-//! The `tag` list carries one `Emoji` tag per local custom emoji the profile
-//! text uses. The document stays pure by taking those rows as an argument;
+//! user shows a birthday; otherwise the key is left out. The `tag` list
+//! carries one `Emoji` tag per local custom emoji the profile text uses.
+//! The document stays pure by taking those rows as an argument;
 //! [`profile_emojis`] is the async lookup its callers run first.
 
 use std::collections::{BTreeSet, HashSet};
@@ -428,6 +424,10 @@ mod tests {
             disabled_at: None,
             remote_suspended: Flag::new(false),
             locale: "en".to_owned(),
+            remote_followers_count: None,
+            remote_following_count: None,
+            remote_statuses_count: None,
+            remote_counts_fetched_at: None,
         }
     }
 

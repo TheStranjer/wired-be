@@ -300,6 +300,10 @@ mod tests {
             disabled_at: None,
             remote_suspended: Flag::new(false),
             locale: "en".to_owned(),
+            remote_followers_count: None,
+            remote_following_count: None,
+            remote_statuses_count: None,
+            remote_counts_fetched_at: None,
         }
     }
 
