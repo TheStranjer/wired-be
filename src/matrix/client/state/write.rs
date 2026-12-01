@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use super::{MEMBER, NOT_IN_ROOM_MESSAGE, Slot};
 use crate::{
     matrix::{
-        auth::MatrixUser,
+        auth::{MatrixUser, deny_if_suspended},
         error::MatrixError,
         events::{
             builder::{BuildRequest, build_event},
@@ -76,6 +76,7 @@ async fn send_state(
     slot: &Slot<'_>,
     content: Map<String, Value>,
 ) -> Result<Json<Value>, MatrixError> {
+    deny_if_suspended(caller)?;
     let sender = caller.user_id.as_str();
     if !matrix_room_state::is_joined(&state.db, slot.room_id, sender).await? {
         return Err(MatrixError::forbidden(NOT_IN_ROOM_MESSAGE));

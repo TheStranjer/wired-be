@@ -12,7 +12,7 @@ use sqlx::PgPool;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use super::{MatrixUser, MaybeMatrixUser};
+use super::{MatrixUser, MatrixUserEvenIfLocked, MaybeMatrixUser};
 use crate::{
     models::{
         matrix_account, matrix_device,
@@ -33,7 +33,13 @@ async fn whoami(caller: MatrixUser) -> Json<Value> {
         "device_id": caller.device_id.as_str(),
         "token_id": caller.token.id,
         "nickname": caller.user.nickname,
+        "suspended": caller.suspended,
     }))
+}
+
+/// What a [`MatrixUserEvenIfLocked`] handler echoes back.
+async fn locked_ok(MatrixUserEvenIfLocked(caller): MatrixUserEvenIfLocked) -> Json<Value> {
+    Json(json!({ "user_id": caller.user_id.as_str() }))
 }
 
 /// What a [`MaybeMatrixUser`] handler echoes back.
@@ -46,6 +52,7 @@ fn app(state: AppState) -> Router {
     Router::new()
         .route("/whoami", get(whoami))
         .route("/maybe", get(maybe_whoami))
+        .route("/locked-ok", get(locked_ok))
         .with_state(state)
 }
 
@@ -340,4 +347,122 @@ async fn maybe_with_a_bad_token_is_rejected() {
     let result = get_json(&state, "/maybe", Some("Bearer no-such-token")).await;
 
     assert_rejected(&result, StatusCode::UNAUTHORIZED, "M_UNKNOWN_TOKEN");
+}
+
+/// Runs `sql` over the user `id`.
+async fn update_user(pool: &PgPool, sql: &'static str, id: Uuid) {
+    sqlx::query(sql)
+        .bind(id)
+        .execute(pool)
+        .await
+        .map(drop)
+        .expect("update the user");
+}
+
+/// A suspended account authenticates, flagged `suspended`.
+#[tokio::test]
+async fn a_suspended_user_authenticates_flagged() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = app_state(db.pool());
+    let who = signed(db.pool(), "matrix_auth_susp", Setup::Complete).await;
+    let (_status, before) = get_json(&state, "/whoami", Some(&bearer(&who.token))).await;
+    update_user(
+        db.pool(),
+        "UPDATE users SET is_active = false, local_deactivated = true, suspended_at = now()
+          WHERE id = $1",
+        who.user.id,
+    )
+    .await;
+
+    let (status, after) = get_json(&state, "/whoami", Some(&bearer(&who.token))).await;
+
+    assert_eq!(before["suspended"], false, "not suspended at first");
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert_eq!(after["suspended"], true, "now suspended");
+}
+
+/// A suspended account whose deletion started is deactivated, not suspended.
+#[tokio::test]
+async fn a_deleted_suspended_user_is_deactivated() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = app_state(db.pool());
+    let who = signed(db.pool(), "matrix_auth_gone", Setup::Complete).await;
+    update_user(
+        db.pool(),
+        "UPDATE users SET is_active = false, suspended_at = now(), deleted_at = now()
+          WHERE id = $1",
+        who.user.id,
+    )
+    .await;
+
+    let result = get_json(&state, "/whoami", Some(&bearer(&who.token))).await;
+
+    assert_rejected(&result, StatusCode::UNAUTHORIZED, "M_USER_DEACTIVATED");
+}
+
+/// An admin-disabled account is 401 `M_USER_LOCKED` with `soft_logout: true`.
+#[tokio::test]
+async fn a_disabled_user_is_locked() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = app_state(db.pool());
+    let who = signed(db.pool(), "matrix_auth_lock", Setup::Complete).await;
+    update_user(
+        db.pool(),
+        "UPDATE users SET disabled_at = now() WHERE id = $1",
+        who.user.id,
+    )
+    .await;
+
+    for uri in ["/whoami", "/maybe"] {
+        let result = get_json(&state, uri, Some(&bearer(&who.token))).await;
+
+        assert_rejected(&result, StatusCode::UNAUTHORIZED, "M_USER_LOCKED");
+        assert_eq!(result.1["soft_logout"], true, "{uri}: soft_logout");
+    }
+}
+
+/// The locked-tolerant extractor lets a locked account through, and a normal one too.
+#[tokio::test]
+async fn the_locked_tolerant_extractor_lets_a_locked_user_through() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = app_state(db.pool());
+    let who = signed(db.pool(), "matrix_auth_lockok", Setup::Complete).await;
+    let (ordinary, _body) = get_json(&state, "/locked-ok", Some(&bearer(&who.token))).await;
+    assert_eq!(ordinary, StatusCode::OK, "an ordinary account");
+    update_user(
+        db.pool(),
+        "UPDATE users SET disabled_at = now() WHERE id = $1",
+        who.user.id,
+    )
+    .await;
+
+    let (status, body) = get_json(&state, "/locked-ok", Some(&bearer(&who.token))).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let expected = format!("@matrix_auth_lockok:{}", state.config.matrix.server_name);
+    assert_eq!(body["user_id"], expected, "the caller");
+}
+
+/// A locked account that is also deactivated stays deactivated.
+#[tokio::test]
+async fn a_deactivated_matrix_account_is_not_merely_locked() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = app_state(db.pool());
+    let who = signed(db.pool(), "matrix_auth_lockdeact", Setup::Complete).await;
+    update_user(
+        db.pool(),
+        "UPDATE users SET disabled_at = now() WHERE id = $1",
+        who.user.id,
+    )
+    .await;
+    update_user(
+        db.pool(),
+        "UPDATE matrix_accounts SET deactivated_at = now() WHERE user_id = $1",
+        who.user.id,
+    )
+    .await;
+
+    let result = get_json(&state, "/locked-ok", Some(&bearer(&who.token))).await;
+
+    assert_rejected(&result, StatusCode::UNAUTHORIZED, "M_USER_DEACTIVATED");
 }

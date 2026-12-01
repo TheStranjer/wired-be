@@ -9,6 +9,8 @@
 //! sees `unsigned.transaction_id` when it reads the event back.
 //!
 //! Refused:
+//! - any send by a suspended account (403 `M_USER_SUSPENDED`; it may still
+//!   redact its own events);
 //! - a state event type (400 `M_INVALID_PARAM`; those belong on the state
 //!   endpoint), and `m.room.redaction` (it has its own endpoint);
 //! - an event whose whole PDU, signatures included, is over
@@ -43,7 +45,7 @@ pub use crate::models::matrix_event_txn::txn_id_for;
 use crate::{
     error::AppError,
     matrix::{
-        auth::MatrixUser,
+        auth::{MatrixUser, deny_if_suspended},
         error::MatrixError,
         events::{
             builder::{BuildRequest, Pdu, build_event},
@@ -183,6 +185,7 @@ async fn send_event(
     Path((room_id, event_type, txn_id)): Path<(String, String, String)>,
     MatrixJson(content): MatrixJson<Value>,
 ) -> Result<Json<Value>, MatrixError> {
+    deny_if_suspended(&caller)?;
     let user_id = caller.user_id.as_str();
     let device_id = caller.device_id.as_str();
     if let Some(event_id) = matrix_event_txn::get(&state.db, user_id, device_id, &txn_id).await? {

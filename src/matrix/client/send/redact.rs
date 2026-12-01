@@ -15,7 +15,9 @@
 //! (403), a target in another room (400), the create event (403), and, for a
 //! caller without the room's `redact` power level, anyone's event but their
 //! own (403, or 404 when the target is not known). A redaction the pipeline
-//! rejects is 403 with its reason. Counts against the message bucket.
+//! rejects is 403 with its reason. A suspended caller may redact only their
+//! own events; any other target is 403 `M_USER_SUSPENDED`. Counts against the
+//! message bucket.
 
 use axum::{
     Json, Router,
@@ -30,7 +32,7 @@ use serde_json::{Value, json};
 
 use crate::{
     matrix::{
-        auth::MatrixUser,
+        auth::{MatrixUser, deny_if_suspended},
         error::MatrixError,
         events::{
             builder::{BuildRequest, build_event},
@@ -122,6 +124,22 @@ async fn check_allowed(
     }
 }
 
+/// Refuses a suspended caller's redaction of anyone's event but their own.
+async fn check_suspended(
+    state: &AppState,
+    caller: &MatrixUser,
+    target_id: &str,
+) -> Result<(), MatrixError> {
+    if !caller.suspended {
+        return Ok(());
+    }
+    let target = matrix_event::get(&state.db, target_id).await?;
+    if target.is_some_and(|known| known.sender == caller.user_id.as_str()) {
+        return Ok(());
+    }
+    deny_if_suspended(caller)
+}
+
 /// Builds and persists the redaction of `target_id`; returns its event ID.
 async fn send_redaction(
     state: &AppState,
@@ -182,6 +200,7 @@ async fn redact(
             "Invalid event ID {target_id}"
         )));
     }
+    check_suspended(&state, &caller, &target_id).await?;
     check_allowed(&state, &room_id, user, &target_id).await?;
     let sent = send_redaction(&state, &caller, &room_id, &target_id, &body).await?;
     let txn = NewTxn {

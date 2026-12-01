@@ -45,7 +45,10 @@ use tracing::warn;
 use url::form_urlencoded;
 use uuid::Uuid;
 
-use super::{auth::MatrixUser, error::MatrixError};
+use super::{
+    auth::{MatrixUser, deny_if_suspended},
+    error::MatrixError,
+};
 use crate::{
     error::AppResult,
     models::matrix_media::{self, MatrixMedia, NewMatrixMedia},
@@ -152,6 +155,7 @@ async fn upload(
     request_headers: HeaderMap,
     body: Body,
 ) -> Result<Json<Value>, MatrixError> {
+    deny_if_suspended(&caller)?;
     let limit = state.config.upload_limits.max_file_bytes;
     let declared_length = request_headers
         .get(CONTENT_LENGTH)

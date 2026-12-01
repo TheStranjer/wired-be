@@ -30,6 +30,11 @@ pub mod to_device;
 pub mod user_directory;
 pub mod versions;
 
+#[cfg(test)]
+mod suspension_tests;
+#[cfg(test)]
+mod test_accounts;
+
 use axum::Router;
 
 use crate::state::AppState;
