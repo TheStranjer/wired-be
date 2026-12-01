@@ -14,6 +14,9 @@ const INSERT_SQL: &str = "INSERT INTO matrix_rooms (room_id, room_version, creat
 /// [`is_public`]: whether the room is published in the room directory.
 const IS_PUBLIC_SQL: &str = "SELECT is_public FROM matrix_rooms WHERE room_id = $1";
 
+/// [`set_public`]: publishes or unpublishes the room.
+const SET_PUBLIC_SQL: &str = "UPDATE matrix_rooms SET is_public = $2 WHERE room_id = $1";
+
 /// A room to record.
 #[derive(Clone, Copy, Debug)]
 pub struct NewMatrixRoom<'a> {
@@ -61,9 +64,55 @@ pub async fn is_public<'e, E: PgExecutor<'e>>(
     Ok(public)
 }
 
+/// Publishes the room in the directory or takes it out; `false` for an unknown room.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn set_public<'e, E: PgExecutor<'e>>(
+    executor: E,
+    room_id: &str,
+    public: bool,
+) -> AppResult<bool> {
+    let changed = sqlx::query(SET_PUBLIC_SQL)
+        .bind(room_id)
+        .bind(public)
+        .execute(executor)
+        .await?
+        .rows_affected();
+    Ok(changed > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn set_public_flips_the_flag_of_known_rooms_only() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let room = NewMatrixRoom {
+            room_id: "!flip:example.test",
+            room_version: "11",
+            creator: "@alice:example.test",
+            is_public: false,
+        };
+        insert(db.pool(), &room).await.expect("the room inserts");
+
+        let known = set_public(db.pool(), room.room_id, true)
+            .await
+            .expect("updates");
+        let unknown = set_public(db.pool(), "!none:example.test", true)
+            .await
+            .expect("updates");
+
+        assert!(known, "a known room");
+        assert!(!unknown, "an unknown room");
+        assert_eq!(
+            is_public(db.pool(), room.room_id).await.expect("reads"),
+            Some(true),
+            "published"
+        );
+    }
 
     #[tokio::test]
     async fn is_public_reads_the_flag_and_knows_unknown_rooms() {
