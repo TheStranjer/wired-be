@@ -3,7 +3,15 @@
 //! A room is shown to a user who is joined or invited, to anyone when its join
 //! rule is `public`, `knock` or `knock_restricted` or its history is
 //! `world_readable`, and to a member of one of the rooms a `restricted` join
-//! rule allows. A room this server is not in is left to
+//! rule allows. Membership of an allowed room is read from this server's own
+//! copy of it, which may be a room on another server this server is in.
+//!
+//! The federation endpoint asks the same question for a whole server
+//! ([`Requester::Server`]): it sees a room it has a member in, and every
+//! public or restricted room; the requesting server filters further for its
+//! users.
+//!
+//! A room this server is not in is asked of the servers its link names, by
 //! [`fetch_remote_hierarchy`].
 
 use serde_json::{Map, Value, json};
@@ -12,7 +20,10 @@ use super::{
     children::{self, Link},
     token::QueueEntry,
 };
-use crate::{error::AppResult, models::matrix_room_state, state::AppState};
+use crate::{
+    error::AppResult, matrix::federation::hierarchy::fetch_remote_hierarchy,
+    models::matrix_room_state, state::AppState,
+};
 
 /// The type of the event that holds a room's creation content.
 const CREATE: &str = "m.room.create";
@@ -29,11 +40,31 @@ const JOINED_COUNT_SQL: &str =
 
 /// A visible room: its summary entry and the children to visit next.
 #[derive(Debug)]
-pub(super) struct Summary {
+pub struct Summary {
     /// The entry of the response's `rooms` list.
-    pub(super) json: Value,
+    pub json: Value,
     /// The room's child links, in order.
-    pub(super) children: Vec<Link>,
+    pub children: Vec<Link>,
+}
+
+/// Who asks for a room: a user of this server, or a whole other server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Requester<'a> {
+    /// A user of this server, by user ID.
+    User(&'a str),
+    /// Another server, by name, asking over federation.
+    Server(&'a str),
+}
+
+/// What this server knows of a room, for one requester.
+#[derive(Debug)]
+pub enum Local {
+    /// This server has no joined member in the room.
+    NotHere,
+    /// The room is here but the requester may not see it.
+    Hidden,
+    /// The room is here and the requester may see this summary.
+    Visible(Summary),
 }
 
 /// The rules that decide who sees a room.
@@ -112,34 +143,42 @@ async fn joined_count(state: &AppState, room_id: &str) -> AppResult<i64> {
     Ok(count)
 }
 
-/// Whether `user_id` may see the room under `access`.
-async fn can_see(
-    state: &AppState,
-    user_id: &str,
-    room_id: &str,
-    access: &Access,
-) -> AppResult<bool> {
-    if access.open_to_all() {
-        return Ok(true);
-    }
-    let membership = matrix_room_state::membership_of(&state.db, room_id, user_id).await?;
-    if membership.is_some_and(|row| matches!(row.membership.as_str(), "join" | "invite")) {
-        return Ok(true);
-    }
-    for allowed in &access.allowed_room_ids {
-        if matrix_room_state::is_joined(&state.db, allowed, user_id).await? {
+/// Whether `user_id` belongs to any of the rooms `allowed`, by this server's copy of them.
+async fn in_allowed_room(state: &AppState, user_id: &str, allowed: &[String]) -> AppResult<bool> {
+    for room in allowed {
+        if matrix_room_state::is_joined(&state.db, room, user_id).await? {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// The summary of a room this server is not in, from the servers `via` names.
-///
-/// Fetching over federation is not built yet, so this knows no remote room
-/// and the walk skips every room this server is not in.
-const fn fetch_remote_hierarchy(_room_id: &str, _via: &[String]) -> Option<Value> {
-    None
+/// Whether `requester` may see the room under `access`.
+async fn can_see(
+    state: &AppState,
+    requester: Requester<'_>,
+    room_id: &str,
+    access: &Access,
+) -> AppResult<bool> {
+    if access.open_to_all() {
+        return Ok(true);
+    }
+    match requester {
+        Requester::User(user_id) => {
+            let membership = matrix_room_state::membership_of(&state.db, room_id, user_id).await?;
+            if membership.is_some_and(|row| matches!(row.membership.as_str(), "join" | "invite")) {
+                return Ok(true);
+            }
+            in_allowed_room(state, user_id, &access.allowed_room_ids).await
+        }
+        Requester::Server(server) => {
+            if access.join_rule.as_deref() == Some("restricted") {
+                return Ok(true);
+            }
+            let servers = matrix_room_state::joined_servers(&state.db, room_id).await?;
+            Ok(servers.iter().any(|joined| joined == server))
+        }
+    }
 }
 
 /// Whether the summary of a remote room may be shown to anyone.
@@ -151,14 +190,76 @@ fn remote_open_to_all(summary: &Value) -> bool {
         )
 }
 
-/// The summary of a room this server is not in, if it is known and open to all.
-fn remote_summary(entry: &QueueEntry) -> Option<Summary> {
-    fetch_remote_hierarchy(&entry.room_id, &entry.via)
-        .filter(remote_open_to_all)
-        .map(|json| Summary {
-            json,
-            children: Vec::new(),
-        })
+/// The rooms whose members may join the remote room of `summary`.
+fn remote_allowed_rooms(summary: &Value) -> Vec<String> {
+    summary
+        .get("allowed_room_ids")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|room| room.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The summary of a room this server is not in, if a server gave it and the requester may see it.
+///
+/// A remote room is shown when it is open to all, or when a user is joined
+/// to one of the rooms it allows, by this server's copy of that room.
+async fn remote_summary(
+    state: &AppState,
+    requester: Requester<'_>,
+    entry: &QueueEntry,
+    suggested_only: bool,
+) -> AppResult<Option<Summary>> {
+    let Some(json) = fetch_remote_hierarchy(state, &entry.room_id, &entry.via).await else {
+        return Ok(None);
+    };
+    let visible = if remote_open_to_all(&json) {
+        true
+    } else if let Requester::User(user_id) = requester {
+        in_allowed_room(state, user_id, &remote_allowed_rooms(&json)).await?
+    } else {
+        false
+    };
+    if !visible {
+        return Ok(None);
+    }
+    let stripped = json
+        .get("children_state")
+        .and_then(Value::as_array)
+        .map_or_default(|events| children::from_stripped(events, suggested_only));
+    Ok(Some(Summary {
+        json,
+        children: stripped,
+    }))
+}
+
+/// What this server knows of the room `room_id` for `requester`.
+///
+/// # Errors
+///
+/// Any database failure arrives as an [`AppError`](crate::error::AppError).
+pub async fn local_summary(
+    state: &AppState,
+    requester: Requester<'_>,
+    room_id: &str,
+    suggested_only: bool,
+) -> AppResult<Local> {
+    if !is_local(state, room_id).await? {
+        return Ok(Local::NotHere);
+    }
+    let join_rules = content_of(state, room_id, "m.room.join_rules").await?;
+    let history = content_of(state, room_id, "m.room.history_visibility").await?;
+    let access = Access::from_content(&join_rules, &history);
+    if !can_see(state, requester, room_id, &access).await? {
+        return Ok(Local::Hidden);
+    }
+    let links = children::of_room(state, room_id, suggested_only).await?;
+    let json = entry_json(state, room_id, &access, &links).await?;
+    Ok(Local::Visible(Summary {
+        json,
+        children: links,
+    }))
 }
 
 /// The summary of the room `entry` names as `user_id` may see it.
@@ -174,22 +275,12 @@ pub(super) async fn summarize(
     entry: &QueueEntry,
     suggested_only: bool,
 ) -> AppResult<Option<Summary>> {
-    let room_id = entry.room_id.as_str();
-    if !is_local(state, room_id).await? {
-        return Ok(remote_summary(entry));
+    let requester = Requester::User(user_id);
+    match local_summary(state, requester, &entry.room_id, suggested_only).await? {
+        Local::NotHere => remote_summary(state, requester, entry, suggested_only).await,
+        Local::Hidden => Ok(None),
+        Local::Visible(summary) => Ok(Some(summary)),
     }
-    let join_rules = content_of(state, room_id, "m.room.join_rules").await?;
-    let history = content_of(state, room_id, "m.room.history_visibility").await?;
-    let access = Access::from_content(&join_rules, &history);
-    if !can_see(state, user_id, room_id, &access).await? {
-        return Ok(None);
-    }
-    let links = children::of_room(state, room_id, suggested_only).await?;
-    let json = entry_json(state, room_id, &access, &links).await?;
-    Ok(Some(Summary {
-        json,
-        children: links,
-    }))
 }
 
 /// The `rooms` entry of the room: its summary and the stripped child events.
@@ -293,14 +384,10 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_room_is_unknown_for_now() {
-        assert!(fetch_remote_hierarchy("!r:remote.test", &["remote.test".to_owned()]).is_none());
-        let entry = QueueEntry {
-            room_id: "!r:remote.test".to_owned(),
-            depth: 1,
-            via: vec!["remote.test".to_owned()],
-        };
-        assert!(remote_summary(&entry).is_none());
+    fn a_remote_room_names_its_allowed_rooms() {
+        let summary = json!({"allowed_room_ids": ["!a:x.test", 5, "!b:x.test"]});
+        assert_eq!(remote_allowed_rooms(&summary), ["!a:x.test", "!b:x.test"]);
+        assert!(remote_allowed_rooms(&json!({})).is_empty(), "none named");
     }
 
     #[test]

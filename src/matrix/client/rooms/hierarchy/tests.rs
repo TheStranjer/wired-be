@@ -1,5 +1,7 @@
 //! Tests of `GET /v1/rooms/{roomId}/hierarchy`, through the create, state and hierarchy routers.
 
+mod remote;
+
 use axum::{
     Router,
     body::Body,

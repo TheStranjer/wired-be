@@ -177,6 +177,47 @@ async fn an_allowed_room_this_server_is_not_in_answers_403() {
     assert_eq!(answer["errcode"], "M_FORBIDDEN", "errcode");
 }
 
+/// Records that `user_id` is joined to the room `room`, as this server's copy of it holds.
+async fn copy_membership(state: &AppState, room: &str, user_id: &str) {
+    sqlx::query(
+        "INSERT INTO matrix_memberships
+           (room_id, user_id, membership, event_id, stream_ordering, sender)
+         VALUES ($1, $2, 'join', $3, 1, $2)",
+    )
+    .bind(room)
+    .bind(user_id)
+    .bind(format!("$copy{user_id}"))
+    .execute(&state.db)
+    .await
+    .map(drop)
+    .expect("the copy's membership row inserts");
+}
+
+#[tokio::test]
+async fn membership_of_a_remote_allowed_room_comes_from_our_copy_of_it() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let alice = signed(db.pool(), &state, "mr_copy_a").await;
+    let bob = signed(db.pool(), &state, "mr_copy_b").await;
+    let carol = signed(db.pool(), &state, "mr_copy_c").await;
+    let remote_space = "!space:remote.test";
+    let room = restricted_room(&state, &alice, "restricted", remote_space, &[]).await;
+    copy_membership(&state, remote_space, "@founder:remote.test").await;
+    copy_membership(&state, remote_space, &bob.user_id).await;
+
+    let (status, answer) = room_action(&state, "join", &room, &bob).await;
+    let (outsider, refusal) = room_action(&state, "join", &room, &carol).await;
+
+    assert_eq!(status, StatusCode::OK, "bob is in our copy: {answer}");
+    assert_eq!(
+        authoriser_of(&state, &room, &bob.user_id).await,
+        json!(alice.user_id),
+        "alice vouches"
+    );
+    assert_eq!(outsider, StatusCode::FORBIDDEN, "carol is not: {refusal}");
+    assert_eq!(refusal["errcode"], "M_FORBIDDEN", "errcode");
+}
+
 #[tokio::test]
 async fn an_invited_user_joins_without_an_authoriser() {
     let db = crate::test_db::test_db().await.expect("test database slot");

@@ -10,11 +10,13 @@
 //!
 //! A page holds at most `limit` rooms. When the queue is not empty the answer
 //! carries a `next_batch` that resumes the walk (`token`). A root the
-//! caller may not see is 403 `M_FORBIDDEN`. Children on servers this one is
-//! not in are skipped until fetching them over federation is built.
+//! caller may not see is 403 `M_FORBIDDEN`. A room this server is not in is
+//! asked of the servers its parent's link names (`summary`), and the answer
+//! is merged into the walk like a local room's; the federation endpoint
+//! answers the same walk's single steps for other servers.
 
-mod children;
-mod summary;
+pub mod children;
+pub mod summary;
 #[cfg(test)]
 mod tests;
 mod token;

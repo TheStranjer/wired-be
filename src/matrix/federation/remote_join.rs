@@ -31,6 +31,13 @@
 //! retry of the same user and room joins the running job instead of starting
 //! another.
 //!
+//! A restricted room's resident server may answer `make_join` or `send_join`
+//! with 400 `M_UNABLE_TO_AUTHORISE_JOIN` or `M_UNABLE_TO_GRANT_JOIN`. That
+//! is not a refusal: the next server is tried, and the servers that have a
+//! member in a room the join rules allow, and the user is in, are added to
+//! the list (module `restricted`). A user who is in none of those rooms is
+//! told 403 `M_FORBIDDEN` at once.
+//!
 //! One `info` event (`room_id`, `servers_tried`, `state_events`,
 //! `auth_chain_events` and `elapsed_ms`) ends a successful join.
 //!
@@ -40,6 +47,7 @@
 mod alias;
 mod attempt;
 mod order;
+mod restricted;
 mod store;
 mod verify;
 
@@ -51,6 +59,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value};
 use tracing::{info, warn};
 
+use self::restricted::Servers;
 use crate::{
     matrix::{
         error::MatrixError, federation::client::FederationError, state_handle::MatrixState,
@@ -121,9 +130,15 @@ impl RemoteJoin {
 enum Failure {
     /// This server gave nothing usable; the next one may. The reason.
     Next(String),
+    /// This server cannot authorise the join of a restricted room; another
+    /// one, in a room the join rules allow, may (module `restricted`). The reason.
+    Restricted(String),
     /// The join cannot work through any server: what the client is told.
     Final(Box<MatrixError>),
 }
+
+/// The `errcode`s with which a resident server says it cannot authorise a restricted join.
+const UNABLE_TO_AUTHORISE: [&str; 2] = ["M_UNABLE_TO_AUTHORISE_JOIN", "M_UNABLE_TO_GRANT_JOIN"];
 
 impl From<MatrixError> for Failure {
     fn from(error: MatrixError) -> Self {
@@ -148,7 +163,11 @@ impl From<FederationError> for Failure {
                 )
                 .into();
             }
-            return Self::Next(format!("answered {status} {errcode}"));
+            let reason = format!("answered {status} {errcode}");
+            if UNABLE_TO_AUTHORISE.contains(&errcode.as_str()) {
+                return Self::Restricted(reason);
+            }
+            return Self::Next(reason);
         }
         Self::Next(error.kind().to_owned())
     }
@@ -235,10 +254,10 @@ async fn run(
     join: &RemoteJoin,
 ) -> Result<String, MatrixError> {
     let started = Instant::now();
-    let servers = join.candidate_servers(&matrix.signing_key.server_name);
-    for (index, server) in servers.iter().enumerate() {
-        let servers_tried = index.saturating_add(1);
-        match attempt_server(state, matrix, join, server).await {
+    let mut servers = Servers::new(join.candidate_servers(&matrix.signing_key.server_name));
+    while let Some(server) = servers.next_server() {
+        let servers_tried = servers.tried();
+        match attempt_server(state, matrix, join, &server).await {
             Ok(counts) => {
                 info!(
                     room_id = %join.room_id,
@@ -260,24 +279,34 @@ async fn run(
                 );
                 return Err(*error);
             }
-            Err(Failure::Next(reason)) => {
-                warn!(
-                    room_id = %join.room_id,
-                    server = %server,
-                    servers_tried,
-                    reason = %reason,
-                    "a server could not give the room"
-                );
+            Err(Failure::Restricted(reason)) => {
+                skipped(join, &server, servers_tried, &reason);
+                if servers.first_widening() {
+                    let more = restricted::more_servers(state, join, &server).await?;
+                    servers.insert_next(more);
+                }
             }
+            Err(Failure::Next(reason)) => skipped(join, &server, servers_tried, &reason),
         }
     }
     warn!(
         room_id = %join.room_id,
-        servers_tried = servers.len(),
+        servers_tried = servers.tried(),
         elapsed_ms = elapsed_ms(started),
         "no server could give the room"
     );
     Err(not_found(&join.room_id))
+}
+
+/// Logs that `server`, the `servers_tried`th, could not give the room.
+fn skipped(join: &RemoteJoin, server: &str, servers_tried: usize, reason: &str) {
+    warn!(
+        room_id = %join.room_id,
+        server = %server,
+        servers_tried,
+        reason = %reason,
+        "a server could not give the room"
+    );
 }
 
 /// The join through `server`: ask, sign, send, verify and store.

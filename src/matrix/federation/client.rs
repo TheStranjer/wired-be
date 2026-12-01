@@ -61,6 +61,7 @@ use self::{
 };
 use super::{
     auth::sign_request,
+    hierarchy::HierarchyCache,
     resolve::{Destination, Resolver},
 };
 use crate::{
@@ -178,6 +179,9 @@ pub struct FederationClient {
     join_flights: Flights<Result<String, MatrixError>>,
     /// Answers of other servers' directory queries, kept briefly.
     directory_answers: TtlCache<Value>,
+    /// What other servers said of the rooms of space trees, see
+    /// [`crate::matrix::federation::hierarchy`].
+    hierarchy_cache: HierarchyCache,
 }
 
 impl FederationClient {
@@ -207,6 +211,7 @@ impl FederationClient {
             media_flights: Flights::default(),
             join_flights: Flights::default(),
             directory_answers: TtlCache::default(),
+            hierarchy_cache: HierarchyCache::default(),
         }
     }
 
@@ -220,6 +225,12 @@ impl FederationClient {
     pub fn keep_directory_answer(&self, key: String, answer: Value, ttl: Duration) {
         self.directory_answers
             .insert(key, answer, self.clock.now(), ttl);
+    }
+
+    /// The answers other servers gave about the rooms of space trees, kept five minutes.
+    #[must_use]
+    pub const fn hierarchy_cache(&self) -> &HierarchyCache {
+        &self.hierarchy_cache
     }
 
     /// The remote-media fetches running now, so concurrent requests share one.
