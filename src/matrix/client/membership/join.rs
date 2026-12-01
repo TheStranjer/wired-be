@@ -16,11 +16,15 @@
 //! count as rooms the caller is not in, so they answer 403 as well; joining
 //! through them needs federation.
 //!
-//! A room this server is not in goes to [`join_remote`], which answers 404
-//! `M_NOT_FOUND` until joining over federation exists. An alias goes to
-//! [`resolve_alias`], which answers 404 until an alias module exists. The
-//! `via` and `server_name` query parameters name the servers to try; both are
-//! read, and only the remote join hook uses them.
+//! A room this server is not in is joined through the servers that have it,
+//! by [`remote_join::join_remote`]: the servers of the `via` and
+//! `server_name` query parameters, then the alias's, then the one the room ID
+//! names. A join that takes longer than a minute carries on as a job and the
+//! request answers 500 `M_UNKNOWN`; asking again waits for the same job.
+//!
+//! An alias is looked up here when it is this server's (`matrix_room_aliases`)
+//! and on its server otherwise (`/query/directory`); an alias nobody holds is
+//! 404 `M_NOT_FOUND`.
 
 use axum::{
     Json,
@@ -28,20 +32,28 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tracing::debug;
 use url::form_urlencoded;
 
 use super::send_membership;
 use crate::{
     matrix::{
         auth::{MatrixUser, deny_if_suspended},
-        client::profile::{LocalProfile, local_profile},
+        client::{
+            directory::alias,
+            profile::{LocalProfile, local_profile},
+        },
         error::MatrixError,
         events::builder::room_version_of,
-        federation::joins::restricted::{Joining, Voucher, voucher},
+        federation::{
+            joins::restricted::{Joining, Voucher, voucher},
+            remote_join::{self, RemoteJoin},
+        },
         json::MatrixJson,
     },
-    models::matrix_room_state::{self, MatrixMembership},
+    models::{
+        matrix_room_alias,
+        matrix_room_state::{self, MatrixMembership},
+    },
     state::AppState,
 };
 
@@ -85,31 +97,85 @@ fn via_servers(query: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// Resolves `alias` to a room ID.
-///
-/// There is no alias module yet, so every alias is unknown.
-///
-/// # Errors
-///
-/// 404 `M_NOT_FOUND`, always.
-fn resolve_alias(alias: &str) -> Result<String, MatrixError> {
-    Err(MatrixError::not_found(&format!(
-        "Room alias {alias} not found"
-    )))
+/// Where a join is headed: the room, and the servers that may have it.
+#[derive(Debug, PartialEq, Eq)]
+struct Destination {
+    /// The room ID.
+    room_id: String,
+    /// The servers the client or the alias lookup named, in order.
+    via: Vec<String>,
+    /// The server of the alias the client joined by, if any.
+    alias_server: Option<String>,
 }
 
-/// Joins a room this server is not in, by asking the servers in `via`.
+/// The 404 for an alias nobody holds.
+fn unknown_alias(alias: &str) -> MatrixError {
+    MatrixError::not_found(&format!("Room alias {alias} not found"))
+}
+
+/// Resolves `target`, an alias, to a room and the servers it lists.
 ///
-/// Joining over federation is not implemented yet, so no room is found.
+/// This server's own aliases are in the database; another server's are asked
+/// of that server, which needs federation.
 ///
 /// # Errors
 ///
-/// 404 `M_NOT_FOUND`, always.
-fn join_remote(room_id: &str, via: &[String]) -> Result<String, MatrixError> {
-    debug!(room_id, ?via, "remote joins are not implemented");
-    Err(MatrixError::not_found(&format!(
-        "Room {room_id} not found on this server"
-    )))
+/// 400 `M_INVALID_PARAM` for a malformed alias, 404 `M_NOT_FOUND` for one
+/// nobody holds or whose server cannot be asked.
+async fn resolve_alias(
+    state: &AppState,
+    target: &str,
+    via: Vec<String>,
+) -> Result<Destination, MatrixError> {
+    let parsed = alias::parse(target)?;
+    let server = parsed.server.to_owned();
+    if server == state.config.matrix.server_name {
+        let row = matrix_room_alias::get(&state.db, target)
+            .await?
+            .ok_or_else(|| unknown_alias(target))?;
+        return Ok(Destination {
+            room_id: row.room_id,
+            via,
+            alias_server: None,
+        });
+    }
+    let matrix = state
+        .matrix
+        .as_deref()
+        .filter(|_| state.config.matrix.federation.get())
+        .ok_or_else(|| unknown_alias(target))?;
+    let found = remote_join::resolve_alias(matrix, target, &server).await?;
+    Ok(Destination {
+        room_id: found.room_id,
+        via: via.into_iter().chain(found.servers).collect(),
+        alias_server: Some(server),
+    })
+}
+
+/// Reads where `target`, a room ID or an alias, leads.
+///
+/// # Errors
+///
+/// 400 `M_INVALID_PARAM` when it is neither; see [`resolve_alias`].
+async fn destination(
+    state: &AppState,
+    target: &str,
+    query: Option<&str>,
+) -> Result<Destination, MatrixError> {
+    let via = via_servers(query);
+    if target.starts_with('#') {
+        resolve_alias(state, target, via).await
+    } else if target.starts_with('!') {
+        Ok(Destination {
+            room_id: target.to_owned(),
+            via,
+            alias_server: None,
+        })
+    } else {
+        Err(MatrixError::invalid_param(
+            "Expected a room ID or a room alias",
+        ))
+    }
 }
 
 /// Whether the room is one this server is in, so a join can be sent here.
@@ -142,8 +208,8 @@ fn profile_unchanged(row: &MatrixMembership, profile: &LocalProfile) -> bool {
         && row.avatar_url == profile.avatar_url
 }
 
-/// The content of the caller's join event.
-fn join_content(profile: LocalProfile, reason: Option<String>) -> Value {
+/// The fields of the caller's join event content.
+fn join_fields(profile: LocalProfile, reason: Option<String>) -> Map<String, Value> {
     let mut content = Map::new();
     content.extend([
         ("membership".to_owned(), Value::from("join")),
@@ -155,7 +221,12 @@ fn join_content(profile: LocalProfile, reason: Option<String>) -> Value {
     if let Some(reason) = reason {
         content.extend([("reason".to_owned(), Value::from(reason))]);
     }
-    Value::Object(content)
+    content
+}
+
+/// The content of the caller's join event.
+fn join_content(profile: LocalProfile, reason: Option<String>) -> Value {
+    Value::Object(join_fields(profile, reason))
 }
 
 /// Joins the caller to `target`, a room ID or an alias.
@@ -167,23 +238,26 @@ async fn join(
     body: JoinBody,
 ) -> Result<Json<Value>, MatrixError> {
     deny_if_suspended(caller)?;
-    let via = via_servers(query);
-    let room_id = if target.starts_with('#') {
-        resolve_alias(target)?
-    } else if target.starts_with('!') {
-        target.to_owned()
-    } else {
-        return Err(MatrixError::invalid_param(
-            "Expected a room ID or a room alias",
-        ));
-    };
+    let Destination {
+        room_id,
+        via,
+        alias_server,
+    } = destination(state, target, query).await?;
     let user_id = caller.user_id.as_str();
     let existing = matrix_room_state::membership_of(&state.db, &room_id, user_id).await?;
-    if !server_is_in(state, &room_id, existing.as_ref()).await? {
-        let remote = join_remote(&room_id, &via)?;
-        return Ok(Json(json!({ "room_id": remote })));
-    }
+    let here = server_is_in(state, &room_id, existing.as_ref()).await?;
     let profile = local_profile(state, user_id).await?;
+    if !here {
+        let remote = RemoteJoin {
+            user_id: user_id.to_owned(),
+            room_id,
+            via,
+            alias_server,
+            content: join_fields(profile, body.reason),
+        };
+        let joined = remote_join::join_remote(state, remote).await?;
+        return Ok(Json(json!({ "room_id": joined })));
+    }
     if existing
         .as_ref()
         .is_some_and(|row| profile_unchanged(row, &profile))
@@ -255,11 +329,11 @@ mod tests {
     }
 
     #[test]
-    fn an_alias_and_a_remote_room_are_not_found() {
-        let alias = resolve_alias("#room:remote.test").expect_err("no alias module");
-        assert_eq!(alias.status.as_u16(), 404, "alias status");
-        let remote = join_remote("!room:remote.test", &[]).expect_err("no remote joins");
-        assert_eq!(remote.status.as_u16(), 404, "remote status");
+    fn the_unknown_alias_error_names_the_alias() {
+        let error = unknown_alias("#room:remote.test");
+        assert_eq!(error.status.as_u16(), 404, "status");
+        assert_eq!(error.errcode, "M_NOT_FOUND", "errcode");
+        assert!(error.error.contains("#room:remote.test"), "the message");
     }
 
     #[test]

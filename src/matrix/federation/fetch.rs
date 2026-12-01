@@ -171,6 +171,23 @@ impl<'a> Fetcher<'a> {
             .unwrap_or_else(|| Err(PduError::Malformed("no event to verify".to_owned())))
     }
 
+    /// Every PDU of `raws`, in order, each verified or refused on its own.
+    ///
+    /// The keys of the whole batch are fetched together, once per origin
+    /// server. For the events of a `send_join` answer.
+    ///
+    /// # Errors
+    ///
+    /// [`PduError::Malformed`] when `version` has no rules to verify with.
+    pub async fn verify_pdus(
+        &self,
+        raws: &[Value],
+        version: SupportedRoomVersion,
+    ) -> Result<Vec<Result<Pdu, PduError>>, PduError> {
+        let verifier = Verifier::new(self.key_ring, version)?;
+        Ok(verifier.verify_all(raws).await)
+    }
+
     /// The IDs of the state of `room_id` at `event_id`, and of its auth chain.
     ///
     /// The IDs are not checked: they only say what to fetch.

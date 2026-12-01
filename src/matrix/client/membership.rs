@@ -1,7 +1,8 @@
 //! Client API room membership endpoints.
 //!
 //! Holds joining (`POST /v3/rooms/{roomId}/join` and `/v3/join/{roomIdOrAlias}`,
-//! see the `join` submodule), `POST /v3/rooms/{roomId}/leave` (see the `leave`
+//! see the `join` submodule, which joins rooms on other servers over
+//! federation too), `POST /v3/rooms/{roomId}/leave` (see the `leave`
 //! submodule, which also rejects invites to rooms this server is not in),
 //! `POST /v3/rooms/{roomId}/forget`, `GET /v3/joined_rooms`, and the
 //! moderation half: `POST /v3/rooms/{roomId}/invite`, `kick`,

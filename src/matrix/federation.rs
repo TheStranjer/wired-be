@@ -19,6 +19,7 @@ pub mod leaves;
 pub mod media;
 pub mod public_rooms;
 pub mod queries;
+pub mod remote_join;
 pub mod resolve;
 pub mod sender;
 pub mod transactions;
