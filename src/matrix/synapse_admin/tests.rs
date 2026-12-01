@@ -19,7 +19,7 @@ use crate::{
         BASE_URL_VAR, Config, DATABASE_URL_VAR, PROTOCOLS_VAR, TEST_BASE_URL, TEST_DATABASE_URL,
         Toggle,
     },
-    models::oauth_token::get_with_app,
+    models::{matrix_account, oauth_token::get_with_app},
 };
 
 /// The path of the endpoint.
@@ -407,6 +407,45 @@ async fn a_taken_username_is_refused() {
     assert_eq!(body["errcode"], "M_USER_IN_USE", "{body}");
     let account = stored(db.pool(), "ivan").await.expect("the account");
     assert!(!account.is_admin.get(), "the first account is untouched");
+}
+
+/// A localpart with characters no nickname may hold registers, with a derived nickname.
+#[tokio::test]
+async fn a_special_localpart_gets_a_derived_nickname() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = state_for(db.pool(), Some(SECRET));
+    let server = state.config.matrix.server_name.clone();
+
+    let (status, body) = register_user(&state, "adm.user=x/y", false).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["user_id"], format!("@adm.user=x/y:{server}"), "{body}");
+    let account = stored(db.pool(), "adm_user_x_y")
+        .await
+        .expect("the derived nickname");
+    let claimed = matrix_account::get_by_localpart(db.pool(), "adm.user=x/y")
+        .await
+        .expect("the lookup runs")
+        .expect("the localpart is claimed");
+    assert_eq!(claimed.user_id, account.id, "the Matrix identity");
+}
+
+/// A taken nickname gets a suffix, and a taken special localpart is `M_USER_IN_USE`.
+#[tokio::test]
+async fn special_localparts_collide_by_localpart_not_nickname() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = state_for(db.pool(), Some(SECRET));
+    let (first, first_body) = register_user(&state, "kim.l", false).await;
+    let (second, second_body) = register_user(&state, "kim=l", false).await;
+
+    let (again, again_body) = register_user(&state, "kim.l", false).await;
+
+    assert_eq!(first, StatusCode::OK, "{first_body}");
+    assert_eq!(second, StatusCode::OK, "{second_body}");
+    assert!(stored(db.pool(), "kim_l").await.is_some(), "kim_l");
+    assert!(stored(db.pool(), "kim_l_2").await.is_some(), "kim_l_2");
+    assert_eq!(again, StatusCode::BAD_REQUEST, "{again_body}");
+    assert_eq!(again_body["errcode"], "M_USER_IN_USE", "{again_body}");
 }
 
 /// A name no rule accepts is a 400 `M_INVALID_USERNAME`.

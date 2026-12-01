@@ -23,11 +23,10 @@ use crate::{
         invite_token::{self, InviteParams},
         matrix_account,
         oauth_token::get_with_app,
-        user::{self, NewUser, User},
+        user::{self, User},
     },
     rate_limit::RateLimit,
     state::AppState,
-    test_fixtures::local_new,
 };
 
 /// The password the registrations use.
@@ -48,12 +47,12 @@ fn config_for(registration: MatrixRegistration) -> Config {
 }
 
 /// A test state over `pool` whose Matrix registration policy is `registration`.
-fn state_for(pool: &PgPool, registration: MatrixRegistration) -> AppState {
+pub(super) fn state_for(pool: &PgPool, registration: MatrixRegistration) -> AppState {
     AppState::for_tests(pool.clone(), config_for(registration))
 }
 
 /// Sends `method` `path` (under `/_matrix/client`, query included) and reads the answer.
-async fn send(
+pub(super) async fn send(
     state: &AppState,
     method: Method,
     path: &str,
@@ -86,7 +85,7 @@ async fn send(
 }
 
 /// `POST /v3/register` with `body`.
-async fn post_register(state: &AppState, body: &Value) -> (StatusCode, Value) {
+pub(super) async fn post_register(state: &AppState, body: &Value) -> (StatusCode, Value) {
     send(state, Method::POST, "/v3/register", Some(body)).await
 }
 
@@ -107,7 +106,11 @@ fn session_of(body: &Value) -> &str {
 }
 
 /// Registers `username` through the whole dummy flow and returns the final answer.
-async fn dummy_register(state: &AppState, username: &str, extra: &Value) -> (StatusCode, Value) {
+pub(super) async fn dummy_register(
+    state: &AppState,
+    username: &str,
+    extra: &Value,
+) -> (StatusCode, Value) {
     let mut body = json!({"username": username, "password": PASSWORD});
     if let (Some(fields), Some(more)) = (body.as_object_mut(), extra.as_object()) {
         fields.extend(more.clone());
@@ -119,7 +122,7 @@ async fn dummy_register(state: &AppState, username: &str, extra: &Value) -> (Sta
 }
 
 /// The stored account called `nickname`, if any.
-async fn stored(pool: &PgPool, nickname: &str) -> Option<User> {
+pub(super) async fn stored(pool: &PgPool, nickname: &str) -> Option<User> {
     user::get_by_nickname(pool, nickname)
         .await
         .expect("the lookup runs")
@@ -482,35 +485,19 @@ async fn guests_are_refused() {
     );
 }
 
-/// A taken name is a 400 `M_USER_IN_USE`, whether a Matrix account or only a nickname holds it.
+/// A localpart a Matrix account holds is a 400 `M_USER_IN_USE`.
 #[tokio::test]
 async fn a_taken_name_is_in_use() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = state_for(db.pool(), MatrixRegistration::Open);
     let (first, _answer) = dummy_register(&state, "taken", &json!({})).await;
-    let _plain = user::insert(
-        db.pool(),
-        &NewUser {
-            email: Some("plain@example.org".to_owned()),
-            ..local_new("plainnick")
-        },
-    )
-    .await
-    .expect("the user inserts");
 
-    let by_matrix =
+    let (status, body) =
         post_register(&state, &json!({"username": "taken", "password": PASSWORD})).await;
-    let by_nickname = post_register(
-        &state,
-        &json!({"username": "PlainNick", "password": PASSWORD}),
-    )
-    .await;
 
     assert_eq!(first, StatusCode::OK, "the first registration");
-    for (status, body) in [by_matrix, by_nickname] {
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert_eq!(body["errcode"], "M_USER_IN_USE", "{body}");
-    }
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["errcode"], "M_USER_IN_USE", "{body}");
 }
 
 /// A name the rules refuse is a 400 `M_INVALID_USERNAME`.
@@ -520,14 +507,7 @@ async fn an_invalid_name_is_refused() {
     let state = state_for(db.pool(), MatrixRegistration::Open);
     let too_long = "a".repeat(300);
 
-    for name in [
-        "bad name!",
-        "",
-        "a.b",
-        "admin",
-        "ünïcode",
-        too_long.as_str(),
-    ] {
+    for name in ["bad name!", "", "ünïcode", too_long.as_str()] {
         let (status, body) =
             post_register(&state, &json!({"username": name, "password": PASSWORD})).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {body}");

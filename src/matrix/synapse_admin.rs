@@ -7,7 +7,8 @@
 //! `nonce \0 username \0 password \0 ("admin" | "notadmin")` keyed with
 //! `MATRIX_REGISTRATION_SHARED_SECRET`, compared in constant time. The
 //! account is made by the code `POST /v3/register` runs, minus the auth and
-//! the registration policy, and signed in like a password login does.
+//! the registration policy (so a localpart that is no valid nickname gets a
+//! derived nickname), and signed in like a password login does.
 //!
 //! The routes exist only while the secret is configured; without it the path
 //! is an `M_UNRECOGNIZED` 404 from the `/_synapse` family's fallback.
@@ -191,15 +192,15 @@ async fn register(
     if !mac_matches(secret, &signed, given) {
         return Err(MatrixError::forbidden(BAD_MAC));
     }
-    let localpart = check_username(&state, signed.username).await?;
-    let created = insert_account(&state, &localpart, signed.password, None).await?;
+    let username = check_username(&state, signed.username).await?;
+    let created = insert_account(&state, &username, signed.password, None).await?;
     let user = finish_account(&state, created, signed.admin, body.displayname.as_deref()).await?;
     let device = DeviceRequest {
         device_id: None,
         display_name: None,
         refresh_token: false,
     };
-    let session = session_answer(&state, &user, &localpart, &device).await?;
+    let session = session_answer(&state, &user, &username.localpart, &device).await?;
     let field = |key: &str| session.get(key).cloned().unwrap_or(Value::Null);
     Ok(Json(json!({
         "access_token": field("access_token"),

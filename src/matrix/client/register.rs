@@ -3,16 +3,24 @@
 //!
 //! A Matrix registration creates a full `WiredBE` account through
 //! [`create_local_user_without_email`], the path `POST /api/v1/accounts` takes:
-//! the Matrix localpart is the account's nickname, every enabled protocol
-//! claims an identity beside it, and an invite token spends the way it does
-//! there. The policy is `MATRIX_REGISTRATION`: `open` asks for `m.login.dummy`,
+//! the account keeps exactly the localpart the client asked for as its Matrix
+//! identity, and its nickname is that localpart when it is a valid free
+//! nickname, otherwise a nickname derived from it ([`check_username`]). Every
+//! enabled protocol claims an identity beside it, and an invite token spends
+//! the way it does there. The policy is `MATRIX_REGISTRATION`: `open` asks for `m.login.dummy`,
 //! `token` for `m.login.registration_token` (an invite token), `closed` refuses
 //! everyone. A registration that still awaits a moderator's approval creates
 //! the account and answers 403 with a message saying so. All three routes
 //! count in the `matrix_registration` rate-limit bucket.
 
+mod username;
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod username_tests;
+
+pub use self::username::{Username, check_username};
 
 use std::collections::BTreeMap;
 
@@ -40,16 +48,16 @@ use crate::{
     },
     models::{
         invite_token::InviteToken,
-        matrix_account,
         user::{
-            User, nickname_taken,
+            User,
             register::{
                 FieldErrors, NICKNAME_FIELD, RegisterError, RegisterParams,
-                create_local_user_without_email, validated_nickname,
+                create_local_user_without_email,
             },
         },
     },
     protocols::{
+        ProtocolId,
         adapter::ProtocolAdapter as _,
         matrix::{Matrix, matrix_user_id},
     },
@@ -142,30 +150,6 @@ fn check_kind(query: &BTreeMap<String, String>) -> Result<(), MatrixError> {
     }
 }
 
-/// The localpart `raw` asks for, once it is acceptable and free.
-///
-/// It has to pass the Matrix adapter's rules and the nickname rules, since the
-/// localpart is the account's nickname, and nobody may hold it already.
-///
-/// # Errors
-///
-/// 400 `M_INVALID_USERNAME` for a name no rule accepts and 400
-/// `M_USER_IN_USE` for one that is taken.
-pub async fn check_username(state: &AppState, raw: &str) -> Result<String, MatrixError> {
-    let localpart = Matrix
-        .validate_identifier(raw, &state.config)
-        .map_err(|messages| MatrixError::invalid_username(&messages.join(", ")))?;
-    let nickname = validated_nickname(&localpart)
-        .map_err(|messages| MatrixError::invalid_username(&messages.join(", ")))?;
-    let claimed = matrix_account::get_by_localpart(&state.db, &localpart)
-        .await?
-        .is_some();
-    if claimed || nickname_taken(&state.db, &nickname).await? {
-        return Err(MatrixError::user_in_use(USERNAME_TAKEN));
-    }
-    Ok(localpart)
-}
-
 /// The invite behind a completed `m.login.registration_token` stage, if the flow had one.
 ///
 /// # Errors
@@ -227,7 +211,7 @@ fn invalid_fields(fields: &FieldErrors) -> MatrixError {
     MatrixError::invalid_param(&all.join("; "))
 }
 
-/// Creates the account `localpart` with `password`, spending `invite` when there is one.
+/// Creates the account `username` with `password`, spending `invite` when there is one.
 ///
 /// # Errors
 ///
@@ -235,40 +219,47 @@ fn invalid_fields(fields: &FieldErrors) -> MatrixError {
 /// account has to wait for a moderator.
 async fn create_account(
     state: &AppState,
-    localpart: &str,
+    username: &Username,
     password: &str,
     invite: Option<&InviteToken>,
 ) -> Result<User, MatrixError> {
-    let user = insert_account(state, localpart, password, invite).await?;
+    let user = insert_account(state, username, password, invite).await?;
     if user.approval_pending.get() {
         return Err(MatrixError::forbidden(AWAITING_APPROVAL));
     }
     Ok(user)
 }
 
-/// Creates the account `localpart` with `password` and returns it as stored.
+/// Creates the account `username` with `password` and returns it as stored.
 ///
-/// The row may still await a moderator's approval; the caller decides what
-/// that means. The shared-secret admin registration reuses this.
+/// The account's nickname is `username.nickname`; when it differs from the
+/// localpart, the Matrix identity is requested explicitly so it keeps exactly
+/// the localpart. The row may still await a moderator's approval; the caller
+/// decides what that means. The shared-secret admin registration reuses this.
 ///
 /// # Errors
 ///
 /// The registration's refusals as Matrix errors.
 pub async fn insert_account(
     state: &AppState,
-    localpart: &str,
+    username: &Username,
     password: &str,
     invite: Option<&InviteToken>,
 ) -> Result<User, MatrixError> {
+    let identifiers = if username.nickname == username.localpart {
+        BTreeMap::new()
+    } else {
+        BTreeMap::from([(ProtocolId::Matrix, username.localpart.clone())])
+    };
     let params = RegisterParams {
-        nickname: localpart.to_owned(),
+        nickname: username.nickname.clone(),
         email: None,
         password: password.to_owned(),
         name: None,
         bio: None,
         reason: None,
         provider_email_verified: false,
-        identifiers: BTreeMap::new(),
+        identifiers,
     };
     create_local_user_without_email(state, params, invite)
         .await
@@ -303,21 +294,23 @@ async fn register(
         user: None,
         now: Utc::now(),
     };
-    let done = require_uia_about(&ctx, flows, &body, wanted.as_deref()).await?;
+    let about = wanted.as_ref().map(|username| username.localpart.as_str());
+    let done = require_uia_about(&ctx, flows, &body, about).await?;
     let password = request
         .password
         .as_deref()
         .filter(|given| !given.is_empty())
         .ok_or_else(|| MatrixError::missing_param("Missing password"))?;
-    let localpart = match wanted {
+    let username = match wanted {
         Some(name) => name,
         None => check_username(&state, &generated_localpart()).await?,
     };
+    let localpart = username.localpart.as_str();
     let invite = invite_of(&state, &done, &body).await?;
-    let user = create_account(&state, &localpart, password, invite.as_ref()).await?;
+    let user = create_account(&state, &username, password, invite.as_ref()).await?;
     UiaSession::delete(&state.db, &done.session_id).await?;
     if request.inhibit_login == Some(true) {
-        let user_id = matrix_user_id(&state.config.matrix, &localpart)
+        let user_id = matrix_user_id(&state.config.matrix, localpart)
             .ok_or_else(|| MatrixError::unknown("The account's Matrix ID is not valid"))?;
         return Ok(Json(json!({ "user_id": user_id })));
     }
@@ -327,7 +320,7 @@ async fn register(
         refresh_token: request.refresh_token == Some(true),
     };
     Ok(Json(
-        session_answer(&state, &user, &localpart, &device).await?,
+        session_answer(&state, &user, localpart, &device).await?,
     ))
 }
 
