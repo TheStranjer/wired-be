@@ -18,8 +18,9 @@ use crate::{
         media::test_rig::{key_of, trust, with_matrix},
         signing_key::ServerSigningKey,
     },
-    models::matrix_room_alias,
+    models::{matrix_account, matrix_room_alias},
     test_db::{TestDb, test_db},
+    test_fixtures::local_user,
     test_support::app_state_with,
 };
 
@@ -190,4 +191,53 @@ async fn an_unsigned_query_is_refused() {
 
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert_eq!(body["errcode"], "M_UNAUTHORIZED", "the errcode");
+}
+
+/// Asks `/v1/query/profile` for `user_id` (and `field`, if any), signed by the asking server.
+async fn ask_profile(rig: &Rig, user_id: &str, field: Option<&str>) -> (StatusCode, Value) {
+    let mut uri = format!(
+        "/_matrix/federation/v1/query/profile?user_id={}",
+        encode(user_id)
+    );
+    if let Some(name) = field {
+        uri.push_str("&field=");
+        uri.push_str(name);
+    }
+    let authorization =
+        sign_request(&rig.asker, "GET", &uri, rig.own(), None).expect("the request signs");
+    send(rig, &uri, Some(authorization)).await
+}
+
+/// An invalid or non-local user ID is 400, an unknown local one 404, a known one 200.
+#[tokio::test]
+async fn a_profile_query_tells_invalid_from_unknown() {
+    let rig = rig().await;
+    let alice = local_user(rig.db.pool(), "query_alice").await;
+    let wrote = matrix_account::insert_new(rig.db.pool(), alice.id, "query_alice")
+        .await
+        .expect("the account is written");
+    assert!(wrote, "the Matrix account was new");
+
+    for invalid in [
+        "@user1:localhost:http".to_owned(),
+        "@someone:elsewhere.test".to_owned(),
+        "not_a_user_id".to_owned(),
+    ] {
+        let (status, body) = ask_profile(&rig, &invalid, Some("displayname")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}: {body}");
+        assert_eq!(body["errcode"], "M_INVALID_PARAM", "{invalid}");
+    }
+
+    let unknown = format!("@nobody:{}", rig.own());
+    let (status, body) = ask_profile(&rig, &unknown, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["errcode"], "M_NOT_FOUND", "the errcode");
+
+    let known = format!("@query_alice:{}", rig.own());
+    let (known_status, known_body) = ask_profile(&rig, &known, Some("displayname")).await;
+    assert_eq!(known_status, StatusCode::OK, "{known_body}");
+    assert!(
+        known_body.get("displayname").is_some(),
+        "the display name: {known_body}"
+    );
 }

@@ -55,6 +55,9 @@ use crate::{
 /// The job kind of one avatar sync, handled by [`handle_sync`].
 pub const KIND_SYNC: &str = "matrix.avatar_sync";
 
+/// The most bytes the server name of an `mxc://` URI may take.
+const MXC_SERVER_MAX_BYTES: usize = 255;
+
 /// What an uploaded file is stored as when `infer` cannot name its type.
 const OCTET_STREAM: &str = "application/octet-stream";
 
@@ -192,6 +195,9 @@ pub async fn sync_to_matrix(state: &AppState, user: &User) -> AppResult<()> {
 ///
 /// `None` for another server's URI, an unknown media id and bytes the uploader no longer holds.
 async fn local_media_bytes(state: &AppState, mxc: &str) -> AppResult<Option<Bytes>> {
+    if !is_mxc_uri(mxc) {
+        return Ok(None);
+    }
     let Some((server, media_id)) = mxc
         .strip_prefix("mxc://")
         .and_then(|rest| rest.split_once('/'))
@@ -212,16 +218,50 @@ async fn local_media_bytes(state: &AppState, mxc: &str) -> AppResult<Option<Byte
     }
 }
 
+/// Whether `uri` is `mxc://<server>/<id>`.
+///
+/// The server name is non-empty, at most 255 bytes, and made of letters,
+/// digits and `. - : [ ]`; the media ID is non-empty and made of letters,
+/// digits, `_` and `-`.
+#[must_use]
+pub fn is_mxc_uri(uri: &str) -> bool {
+    let Some((server, media_id)) = uri
+        .strip_prefix("mxc://")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return false;
+    };
+    let server_ok = !server.is_empty()
+        && server.len() <= MXC_SERVER_MAX_BYTES
+        && server
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c));
+    let id_ok = !media_id.is_empty()
+        && media_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    server_ok && id_ok
+}
+
 /// Stores `mxc` as the Matrix avatar of `user`, and as their `WiredBE` avatar when it can be.
 ///
 /// An `mxc://` of this server whose file is an image `update_credentials`
 /// would accept replaces the `WiredBE` avatar and is announced as a profile
-/// change. Any other URI is stored on the Matrix side only.
+/// change. Any other value, including one that is no `mxc://` URI at all, is
+/// stored on the Matrix side only; the empty string clears the Matrix avatar
+/// and leaves the `WiredBE` one alone.
 ///
 /// # Errors
 ///
 /// Any storage or database failure.
 pub async fn adopt_avatar(state: &AppState, user: &User, mxc: &str) -> AppResult<()> {
+    if mxc.is_empty() {
+        let synced = matrix_profile::get(&state.db, user.id)
+            .await?
+            .and_then(|profile| profile.avatar_synced_url);
+        matrix_profile::set_synced_avatar(&state.db, user.id, None, synced.as_deref()).await?;
+        return queue_profile_fanout(state, user).await;
+    }
     if let Some(bytes) = local_media_bytes(state, mxc).await? {
         match replace_avatar(state, user, bytes).await {
             Ok(updated) => {

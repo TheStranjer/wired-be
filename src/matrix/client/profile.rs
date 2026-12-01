@@ -6,9 +6,9 @@
 //! Writes are for the caller's own profile only: a display name goes through
 //! [`update_display_name`], the model function behind
 //! `PATCH /api/v1/accounts/update_credentials`, with its length rules and its
-//! profile-change event; an avatar is stored once it is a well-formed
-//! `mxc://<server>/<id>`, and one of this server's own files also becomes the
-//! `WiredBE` avatar ([`avatar_sync`]).
+//! profile-change event; an avatar is any string of at most 1000 characters
+//! (empty clears it), and a well-formed `mxc://<server>/<id>` of this server's
+//! own files also becomes the `WiredBE` avatar ([`avatar_sync`]).
 //!
 //! Users of other servers are asked over federation (see the private `remote` module): their
 //! profile is fetched from `/v1/query/profile`, cached for ten minutes, and
@@ -55,8 +55,8 @@ const NO_FIELD_MESSAGE: &str = "Profile field not found";
 const OTHER_USER_MESSAGE: &str = "Cannot set another user's profile";
 /// The message of the 403 for writing a profile field this server does not keep.
 const FIELD_READ_ONLY_MESSAGE: &str = "This profile field cannot be set";
-/// The most bytes the server name of an `mxc://` URI may take.
-const MXC_SERVER_MAX_BYTES: usize = 255;
+/// The most characters an `avatar_url` may have (Synapse's `MAX_AVATAR_URL_LEN`).
+const MAX_AVATAR_URL_CHARS: usize = 1000;
 
 /// The profile area's routes.
 pub fn router() -> Router<AppState> {
@@ -86,7 +86,7 @@ struct DisplaynameBody {
 /// The body of `PUT /v3/profile/{userId}/avatar_url`.
 #[derive(Debug, Deserialize)]
 struct AvatarBody {
-    /// The new avatar, an `mxc://<server>/<id>` URI.
+    /// The new avatar, normally an `mxc://<server>/<id>` URI; empty clears it.
     avatar_url: String,
 }
 
@@ -116,21 +116,56 @@ enum Home<'a> {
     Remote(&'a str),
 }
 
+/// Whether `server` has a well-formed optional port: nothing, or `:` and 1 to 5 digits.
+fn port_is_valid(server: &str) -> bool {
+    let after_host = server.strip_prefix('[').map_or_else(
+        || {
+            Some(
+                server
+                    .find(':')
+                    .map_or("", |at| server.get(at..).unwrap_or_default()),
+            )
+        },
+        |rest| rest.split_once(']').map(|(_literal, tail)| tail),
+    );
+    after_host.is_some_and(|tail| {
+        tail.is_empty()
+            || tail.strip_prefix(':').is_some_and(|port| {
+                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+            })
+    })
+}
+
 /// Where `user_id` lives.
 ///
 /// # Errors
 ///
-/// 400 `M_INVALID_PARAM` when `user_id` is not `@localpart:server_name`.
+/// 400 `M_INVALID_PARAM` when `user_id` is not `@localpart:server_name`, or
+/// its server name has a port that is not a number.
 fn home_of<'a>(state: &AppState, user_id: &'a str) -> Result<Home<'a>, MatrixError> {
     let (localpart, server) = user_id
         .strip_prefix('@')
         .and_then(|rest| rest.split_once(':'))
-        .filter(|(localpart, server)| !localpart.is_empty() && !server.is_empty())
+        .filter(|(localpart, server)| {
+            !localpart.is_empty() && !server.is_empty() && port_is_valid(server)
+        })
         .ok_or_else(|| MatrixError::invalid_param("Invalid user ID"))?;
     if server.eq_ignore_ascii_case(&state.config.matrix.server_name) {
         Ok(Home::Local(localpart))
     } else {
         Ok(Home::Remote(server))
+    }
+}
+
+/// Refuses a `user_id` that is invalid or not on this server.
+///
+/// # Errors
+///
+/// 400 `M_INVALID_PARAM` for a malformed ID or one of another server.
+pub fn require_local_user_id(state: &AppState, user_id: &str) -> Result<(), MatrixError> {
+    match home_of(state, user_id)? {
+        Home::Local(_) => Ok(()),
+        Home::Remote(_) => Err(MatrixError::invalid_param("User is not on this server")),
     }
 }
 
@@ -284,33 +319,11 @@ async fn put_displayname(
     Ok(object([]))
 }
 
-/// Whether `uri` is `mxc://<server>/<id>`.
+/// `PUT /v3/profile/{userId}/avatar_url`: stores the caller's avatar.
 ///
-/// The server name is non-empty, at most 255 bytes, and made of letters,
-/// digits and `. - : [ ]`; the media ID is non-empty and made of letters,
-/// digits, `_` and `-`.
-fn is_mxc_uri(uri: &str) -> bool {
-    let Some((server, media_id)) = uri
-        .strip_prefix("mxc://")
-        .and_then(|rest| rest.split_once('/'))
-    else {
-        return false;
-    };
-    let server_ok = !server.is_empty()
-        && server.len() <= MXC_SERVER_MAX_BYTES
-        && server
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c));
-    let id_ok = !media_id.is_empty()
-        && media_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    server_ok && id_ok
-}
-
-/// `PUT /v3/profile/{userId}/avatar_url`: stores the caller's `mxc://` avatar.
-///
-/// A file of this server also becomes their `WiredBE` avatar; see [`avatar_sync::adopt_avatar`].
+/// Any string of at most 1000 characters is kept, as Synapse does; the empty
+/// string clears the avatar. A well-formed `mxc://` file of this server also
+/// becomes their `WiredBE` avatar; see [`avatar_sync::adopt_avatar`].
 async fn put_avatar_url(
     State(state): State<AppState>,
     caller: MatrixUser,
@@ -319,10 +332,10 @@ async fn put_avatar_url(
 ) -> Result<Json<Value>, MatrixError> {
     deny_if_suspended(&caller)?;
     require_self(&caller, &user_id)?;
-    if !is_mxc_uri(&body.avatar_url) {
-        return Err(MatrixError::invalid_param(
-            "avatar_url must be an mxc://<server>/<id> URI",
-        ));
+    if body.avatar_url.chars().count() > MAX_AVATAR_URL_CHARS {
+        return Err(MatrixError::invalid_param(&format!(
+            "Avatar URL is too long (max {MAX_AVATAR_URL_CHARS})"
+        )));
     }
     avatar_sync::adopt_avatar(&state, &caller.user, &body.avatar_url).await?;
     Ok(object([]))

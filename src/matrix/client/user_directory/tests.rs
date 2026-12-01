@@ -495,3 +495,45 @@ async fn searches_are_rate_limited_per_user() {
     let other = search(&state, Some(&bob.bearer), &body).await;
     assert_eq!(other.0, StatusCode::OK, "another user has their own window");
 }
+
+/// A name only a room's member event carries never indexes a local user; the global name does.
+#[tokio::test]
+async fn a_room_specific_name_does_not_index_a_local_user() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let eve = signed(db.pool(), &state, "dir_room_eve", None).await;
+    let alice = signed(db.pool(), &state, "dir_room_alice", Some("Alice Cooper")).await;
+    let bob = signed(db.pool(), &state, "dir_room_bob", None).await;
+    for who in [&alice, &bob] {
+        membership(
+            db.pool(),
+            "!private:test.example",
+            &who.user_id,
+            "join",
+            (
+                Some(if who.id == alice.id { "Freddy" } else { "Bob" }),
+                None,
+            ),
+        )
+        .await;
+    }
+
+    let private_name = search_ok(&state, &eve, &json!({"search_term": "Freddy"})).await;
+    assert!(
+        ids(&private_name).is_empty(),
+        "the room-specific name finds nobody"
+    );
+    let as_member = search_ok(&state, &bob, &json!({"search_term": "Freddy"})).await;
+    assert!(ids(&as_member).is_empty(), "not even for a room mate");
+
+    let public_name = search_ok(&state, &eve, &json!({"search_term": "Alice Cooper"})).await;
+    assert_eq!(
+        ids(&public_name),
+        [alice.user_id.as_str()],
+        "the global name"
+    );
+    assert_eq!(
+        public_name["results"][0]["display_name"], "Alice Cooper",
+        "and it is the name shown"
+    );
+}

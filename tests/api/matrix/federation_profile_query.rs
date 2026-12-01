@@ -123,7 +123,7 @@ async fn a_user_without_an_avatar_omits_it() {
     assert_eq!(avatar, (StatusCode::OK, json!({})), "no avatar to give");
 }
 
-/// Unknown, foreign, deactivated and erased users are all 404.
+/// Unknown, deactivated and erased local users are 404; a user of another server is 400.
 #[tokio::test]
 async fn users_without_a_profile_are_not_found() {
     let db = common::test_db().await;
@@ -143,10 +143,6 @@ async fn users_without_a_profile_are_not_found() {
 
     for (what, user_id) in [
         ("an unknown user", local_id("nobodyhere")),
-        (
-            "a user of another server",
-            "@someone:elsewhere.test".to_owned(),
-        ),
         ("a deactivated user", gone.user_id.clone()),
         ("an erased user", erased.user_id.clone()),
     ] {
@@ -155,6 +151,13 @@ async fn users_without_a_profile_are_not_found() {
         let by_field = ask(&fed, &fake, &user_id, Some("displayname")).await;
         assert_errcode(&by_field, StatusCode::NOT_FOUND, "M_NOT_FOUND");
         assert!(answer.1["error"].is_string(), "{what} has a message");
+    }
+
+    for user_id in ["@someone:elsewhere.test", "@user1:localhost:http"] {
+        let answer = ask(&fed, &fake, user_id, None).await;
+        assert_errcode(&answer, StatusCode::BAD_REQUEST, "M_INVALID_PARAM");
+        let by_field = ask(&fed, &fake, user_id, Some("displayname")).await;
+        assert_errcode(&by_field, StatusCode::BAD_REQUEST, "M_INVALID_PARAM");
     }
 }
 

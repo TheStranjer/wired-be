@@ -20,9 +20,12 @@
 //!
 //! A filter is validated when it is read: JSON of the wrong shape is
 //! `M_BAD_JSON`. Fields the spec does not know are ignored, as Synapse does.
+//! An upload is also checked by [`ids::validate`]: the room and sender lists
+//! must hold room and user IDs (`M_INVALID_PARAM`).
 
 mod fields;
 mod glob;
+pub mod ids;
 #[cfg(test)]
 mod tests;
 

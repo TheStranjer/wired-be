@@ -18,7 +18,10 @@ use serde_json::{Map, Value};
 use super::auth::FederationOrigin;
 use crate::{
     matrix::{
-        client::{directory::local_target, profile::local_profile},
+        client::{
+            directory::local_target,
+            profile::{local_profile, require_local_user_id},
+        },
         error::MatrixError,
     },
     state::AppState,
@@ -69,8 +72,8 @@ struct ProfileQuery {
 
 /// `GET /v1/query/profile`: the profile of a local user, or one field of it.
 ///
-/// An unknown, deactivated or erased user, and a user of another server, are
-/// 404 `M_NOT_FOUND`. A field this server does not keep gives `{}`; a user
+/// A user ID that is invalid or of another server is 400 `M_INVALID_PARAM`; an
+/// unknown, deactivated or erased local user is 404 `M_NOT_FOUND`. A field this server does not keep gives `{}`; a user
 /// without an avatar has no `avatar_url` in the answer.
 async fn query_profile(
     State(state): State<AppState>,
@@ -78,6 +81,7 @@ async fn query_profile(
     _origin: FederationOrigin,
 ) -> Result<Json<Value>, MatrixError> {
     let Query(query) = query.map_err(|err| MatrixError::missing_param(&err.body_text()))?;
+    require_local_user_id(&state, &query.user_id)?;
     let profile = local_profile(&state, &query.user_id).await?;
     let mut fields = Map::new();
     fields.extend([(DISPLAYNAME.to_owned(), Value::from(profile.displayname))]);
