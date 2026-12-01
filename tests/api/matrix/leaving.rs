@@ -15,7 +15,7 @@ use wired_be::{
         room_version::SupportedRoomVersion,
     },
     models::{
-        matrix_event,
+        matrix_event, matrix_federation_outbox as outbox,
         matrix_invite_room_state::{self, RemoteInvite},
         matrix_room_state::membership_of,
     },
@@ -324,6 +324,40 @@ async fn send_leave_persists_the_leave() {
     );
     let (again, _body) = send_leave(&world, &world.remote, &room_id, &leave).await;
     assert_eq!(again, StatusCode::OK, "sending it twice is harmless");
+}
+
+/// The event IDs queued for `destination`, oldest first.
+async fn queued_for(world: &World, destination: &str) -> Vec<String> {
+    outbox::next_batch(&world.fed.app.pool, destination, 100, 100)
+        .await
+        .expect("the outbox reads")
+        .into_iter()
+        .filter_map(|row| row.payload.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The leave of an invited user is queued for the room's other servers, not for its origin.
+#[tokio::test]
+async fn send_leave_forwards_the_leave_to_the_other_servers_but_not_the_origin() {
+    let world = world().await;
+    let room_id = room_inviting_bob(&world).await;
+    let dan = "@dan:other.test";
+    let _join = member(&world.fed.state, &room_id, dan, dan, "join").await;
+    let (_status, template) = make_leave(&world, &world.remote, &room_id, BOB).await;
+    let leave = signed_leave(&world.remote, &room_id, BOB, &template);
+
+    let (status, body) = send_leave(&world, &world.remote, &room_id, &leave).await;
+
+    assert_eq!(status, StatusCode::OK, "answered {body}");
+    assert_eq!(
+        queued_for(&world, OTHER).await,
+        std::slice::from_ref(&leave.event_id),
+        "the other server in the room is sent the leave"
+    );
+    assert!(
+        !queued_for(&world, REMOTE).await.contains(&leave.event_id),
+        "the origin is not sent its own leave"
+    );
 }
 
 /// A leave that is not one, or not of a user of the origin, or not the event named, is a 400.

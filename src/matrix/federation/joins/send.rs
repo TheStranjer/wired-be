@@ -21,7 +21,7 @@ use crate::{
             builder::Pdu,
             check::{IncomingPdu, Verdict, check_event},
             context::{ContextError, compute_context},
-            persist::{PersistOptions, PersistOutcome, persist_event},
+            persist::{Dispatch, PersistOptions, PersistOutcome, persist_event},
         },
         federation::{
             acl,
@@ -96,7 +96,11 @@ async fn admit(
     if verdict != Verdict::Accepted {
         return Err(refusal(&verdict));
     }
-    match persist_event(state, version, pdu, PersistOptions::default()).await? {
+    let options = PersistOptions {
+        dispatch: Dispatch::OnBehalfOfSender,
+        ..PersistOptions::default()
+    };
+    match persist_event(state, version, pdu, options).await? {
         PersistOutcome::Persisted {
             verdict: stored, ..
         } if stored != Verdict::Accepted => Err(refusal(&stored)),

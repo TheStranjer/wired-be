@@ -21,7 +21,7 @@ use crate::{
         events::{
             builder::Pdu,
             check::Verdict,
-            persist::{PersistOptions, PersistOutcome, persist_event},
+            persist::{Dispatch, PersistOptions, PersistOutcome, persist_event},
         },
         federation::{fetch::StateIds, remote_join::order::auth_order},
         state::StateMap,
@@ -69,6 +69,7 @@ async fn persist_outliers(room: &Room<'_>, pdus: Vec<Pdu>) -> AppResult<()> {
     let options = PersistOptions {
         outlier: true,
         backfilled: false,
+        dispatch: Dispatch::Local,
     };
     for pdu in auth_order(pdus) {
         let outcome = persist_event(room.state, room.version, &pdu, options).await?;

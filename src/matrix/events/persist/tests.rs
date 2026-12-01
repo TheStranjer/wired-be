@@ -29,6 +29,7 @@ use crate::{
     },
 };
 
+mod dispatch;
 mod logs;
 mod redactions;
 mod relations;
@@ -835,6 +836,7 @@ async fn an_outlier_is_not_queued() {
     let outlier = PersistOptions {
         outlier: true,
         backfilled: false,
+        dispatch: Dispatch::Local,
     };
     let _outcome = persist_with(&room.state, &message, outlier).await;
     assert!(room.queued("a.test").await.is_empty(), "not sent");
@@ -849,6 +851,7 @@ async fn a_backfilled_event_is_not_queued() {
     let backfilled = PersistOptions {
         outlier: false,
         backfilled: true,
+        dispatch: Dispatch::Local,
     };
     let _outcome = persist_with(&room.state, &message, backfilled).await;
     assert!(room.queued("a.test").await.is_empty(), "not sent");

@@ -48,7 +48,9 @@ use crate::{
             builder::Pdu,
             check::Verdict,
             context::EventContext,
-            persist::{PersistOptions, PersistOutcome, persist_event, persist_with_context},
+            persist::{
+                Dispatch, PersistOptions, PersistOutcome, persist_event, persist_with_context,
+            },
         },
         room_version::SupportedRoomVersion,
         state::StateMap,
@@ -103,6 +105,7 @@ async fn persist_outlier(
     let options = PersistOptions {
         outlier: true,
         backfilled: false,
+        dispatch: Dispatch::Local,
     };
     let outcome = persist_event(state, version, pdu, options)
         .await
@@ -158,7 +161,10 @@ async fn persist_join(
         state,
         accepted.version,
         &accepted.join,
-        PersistOptions::default(),
+        PersistOptions {
+            dispatch: Dispatch::Withheld,
+            ..PersistOptions::default()
+        },
         Some(context),
     )
     .await

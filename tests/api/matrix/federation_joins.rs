@@ -19,7 +19,7 @@ use wired_be::{
         room_version::{SupportedRoomVersion, event_id_for},
         signing::{Outcome, to_canonical_object, verify_event},
     },
-    models::{matrix_event, matrix_room_state},
+    models::{matrix_event, matrix_federation_outbox as outbox, matrix_room_state},
     state::AppState,
     test_db::TestDb,
 };
@@ -753,4 +753,47 @@ async fn send_join_to_an_unknown_room_is_not_found() {
     let answer = send_join(&world, &world.remote, "!nothing:test.example", &join, "").await;
 
     assert_errcode(&answer, StatusCode::NOT_FOUND, "M_NOT_FOUND");
+}
+
+/// The event IDs queued for `destination`, oldest first.
+async fn queued_for(world: &World, destination: &str) -> Vec<String> {
+    outbox::next_batch(&world.fed.app.pool, destination, 100, 100)
+        .await
+        .expect("the outbox reads")
+        .into_iter()
+        .filter_map(|row| row.payload.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A join through `send_join` is queued for the room's other servers, not for its origin.
+#[tokio::test]
+async fn send_join_forwards_the_join_to_the_other_servers_but_not_the_origin() {
+    let world = world().await;
+    let mut room = public_room(&world).await;
+    room.send(
+        "@erin:third.test",
+        MEMBER,
+        Some("@erin:third.test"),
+        &json!({"membership": "join"}),
+    )
+    .await;
+    let template = template_for(&world, &room, BOB).await;
+    let join = signed_join(&world.remote, room.version, &template);
+
+    let (status, body) = send_join(&world, &world.remote, &room.id, &join, "").await;
+
+    assert_eq!(status, StatusCode::OK, "answered {body}");
+    assert_eq!(
+        queued_for(&world, "third.test").await,
+        std::slice::from_ref(&join.event_id),
+        "the other remote server is sent the join"
+    );
+    assert!(
+        queued_for(&world, REMOTE).await.is_empty(),
+        "the origin is not sent its own join"
+    );
+    assert!(
+        queued_for(&world, OURS).await.is_empty(),
+        "nor is our own server"
+    );
 }
