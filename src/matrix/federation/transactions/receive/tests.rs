@@ -1,5 +1,6 @@
 //! Tests of the receiving PDU handler over a room with a mock origin.
 
+mod partial;
 mod support;
 
 use futures::FutureExt as _;

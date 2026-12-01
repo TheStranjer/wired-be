@@ -300,6 +300,22 @@ impl FakeRoom {
         })
     }
 
+    /// What `send_join` answers with when it leaves the members out, naming `servers` as in the room.
+    pub(super) fn partial_answer(&self, servers: &[&str]) -> Value {
+        json!({
+            "origin": REMOTE,
+            "state": self.state(),
+            "auth_chain": self.chain(),
+            "members_omitted": true,
+            "servers_in_room": servers,
+        })
+    }
+
+    /// The joined member number `index` of the room, signed by the remote server.
+    pub(super) fn numbered_member(&self, index: usize) -> Value {
+        self.member(&format!("@member{index}:{REMOTE}"), &self.key)
+    }
+
     /// What `send_join` answers with when nothing is wrong.
     pub(super) fn good_answer(&self) -> Value {
         Self::answer(&self.state(), &self.chain())
@@ -317,6 +333,9 @@ pub(super) struct Seen {
     pub(super) body: Option<Value>,
 }
 
+/// A canned answer: the status and the JSON body.
+type Canned = (u16, Value);
+
 /// A mock resident server: canned answers for the two join endpoints, and a log.
 #[derive(Debug)]
 pub(super) struct Mock {
@@ -330,6 +349,8 @@ pub(super) struct Mock {
     directory: Mutex<(u16, Value)>,
     /// The status and body of the space hierarchy query.
     hierarchy: Mutex<(u16, Value)>,
+    /// Answers for the paths that contain a text: the first match wins.
+    paths: Mutex<Vec<(String, Canned)>>,
     /// Whether `send_join` also answers with the event it was sent, as `event`.
     echo_event: AtomicBool,
     /// Every request, in order.
@@ -357,6 +378,16 @@ impl Mock {
         *self.hierarchy.lock().expect("the answer lock") = (status, body);
     }
 
+    /// Answers every request whose path contains `part` with `status` and `body`.
+    ///
+    /// Such answers come before the join endpoints'.
+    pub(super) fn answer_path(&self, part: &str, status: u16, body: Value) {
+        self.paths
+            .lock()
+            .expect("the answer lock")
+            .push((part.to_owned(), (status, body)));
+    }
+
     /// Makes `send_join` send the event it received back as `event`.
     pub(super) fn echo_the_join(&self) {
         self.echo_event.store(true, Ordering::SeqCst);
@@ -376,6 +407,24 @@ impl Mock {
     }
 }
 
+/// The answer for `path` from the join endpoints' table.
+fn join_answer(mock: &Mock, path: &str) -> Canned {
+    if path.contains("/make_join/") {
+        mock.make_join.lock().expect("the answer lock").clone()
+    } else if path.contains("/send_join/") {
+        mock.send_join.lock().expect("the answer lock").clone()
+    } else if path.contains("/query/directory") {
+        mock.directory.lock().expect("the answer lock").clone()
+    } else if path.contains("/hierarchy/") {
+        mock.hierarchy.lock().expect("the answer lock").clone()
+    } else {
+        (
+            404,
+            json!({"errcode": "M_UNRECOGNIZED", "error": "no such route"}),
+        )
+    }
+}
+
 /// Records the request and answers from the table.
 async fn answer(
     State(mock): State<Arc<Mock>>,
@@ -390,20 +439,14 @@ async fn answer(
         body: sent.clone(),
     });
     let path = uri.path();
-    let (status, mut value) = if path.contains("/make_join/") {
-        mock.make_join.lock().expect("the answer lock").clone()
-    } else if path.contains("/send_join/") {
-        mock.send_join.lock().expect("the answer lock").clone()
-    } else if path.contains("/query/directory") {
-        mock.directory.lock().expect("the answer lock").clone()
-    } else if path.contains("/hierarchy/") {
-        mock.hierarchy.lock().expect("the answer lock").clone()
-    } else {
-        (
-            404,
-            json!({"errcode": "M_UNRECOGNIZED", "error": "no such route"}),
-        )
-    };
+    let extra = mock
+        .paths
+        .lock()
+        .expect("the answer lock")
+        .iter()
+        .find(|(part, _)| path.contains(part.as_str()))
+        .map(|(_, answer)| answer.clone());
+    let (status, mut value) = extra.unwrap_or_else(|| join_answer(&mock, path));
     if status == 200
         && path.contains("/send_join/")
         && mock.echo_event.load(Ordering::SeqCst)
@@ -432,6 +475,7 @@ pub(super) async fn start_mock() -> Arc<Mock> {
         send_join: Mutex::new(nothing.clone()),
         directory: Mutex::new(nothing.clone()),
         hierarchy: Mutex::new(nothing),
+        paths: Mutex::new(Vec::new()),
         echo_event: AtomicBool::new(false),
         log: Mutex::new(Vec::new()),
     });

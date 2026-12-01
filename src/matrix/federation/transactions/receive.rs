@@ -15,7 +15,9 @@
 //!    from the room state at them.
 //! 5. Auth events this server lacks are fetched from the origin, as outliers.
 //! 6. [`persist_event`](crate::matrix::events::persist::persist_event) runs the auth checks and stores the PDU: rejected, or
-//!    soft-failed, as the checks decide.
+//!    soft-failed, as the checks decide. In a room whose state is partial
+//!    (see `partial`), a PDU the checks would reject is held back instead and
+//!    reprocessed once the state is complete.
 //!
 //! The events fetched in step 4 go through the same steps, to a limited
 //! depth. PDUs of one room are handled one at a time, so filling a gap does
@@ -29,6 +31,7 @@
 
 mod format;
 mod gap;
+mod partial;
 
 #[cfg(test)]
 mod tests;
@@ -299,6 +302,9 @@ async fn is_stored(ctx: &Ctx<'_>, event_id: &str) -> Result<bool, Ended> {
 
 /// Step 6: persists `pdu`, in the state fetched for it when it has one.
 async fn persist(ctx: &Ctx<'_>, pdu: &Pdu, state_before: Option<StateMap>) -> Handled {
+    if let Some(held) = partial::hold_back(ctx, pdu, state_before.as_ref()).await? {
+        return Ok(held);
+    }
     let opts = PersistOptions::default();
     let given = state_before.map(|state_before| EventContext {
         state_before,

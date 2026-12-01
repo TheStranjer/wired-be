@@ -1,5 +1,7 @@
 //! Tests of the member listing endpoints, through the area's router.
 
+mod partial;
+
 use axum::{
     body::Body,
     http::{Request, StatusCode, header::AUTHORIZATION},

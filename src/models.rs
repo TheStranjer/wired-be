@@ -89,6 +89,8 @@ pub mod matrix_media_thumbnail;
 #[cfg(feature = "matrix")]
 pub mod matrix_membership_sync;
 #[cfg(feature = "matrix")]
+pub mod matrix_partial_state;
+#[cfg(feature = "matrix")]
 pub mod matrix_presence;
 #[cfg(feature = "matrix")]
 pub mod matrix_presence_outbound;

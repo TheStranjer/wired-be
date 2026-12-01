@@ -8,6 +8,10 @@
 //! events that were rejected. The join is then persisted as an ordinary
 //! event with that state as its context, which makes it the room's only
 //! forward extremity and its state after the room's current state.
+//!
+//! A partial join (the members were left out) marks the room
+//! `partial_state` right after recording it, with the servers the answer
+//! named, so that the join's own fan-out already reaches them.
 
 use std::collections::HashSet;
 
@@ -32,7 +36,10 @@ use crate::{
         room_version::SupportedRoomVersion,
         state::StateMap,
     },
-    models::matrix_room::{self, NewMatrixRoom},
+    models::{
+        matrix_partial_state,
+        matrix_room::{self, NewMatrixRoom},
+    },
     state::AppState,
 };
 
@@ -150,6 +157,11 @@ async fn persist_join(
 /// refuse the join; [`Failure::Next`] when the state is not a state.
 pub(super) async fn store(state: &AppState, accepted: &Accepted) -> Result<(), Failure> {
     record_room(state, accepted).await?;
+    if let Some(servers) = &accepted.partial_servers {
+        matrix_partial_state::mark(&state.db, &accepted.room_id, servers)
+            .await
+            .map_err(internal)?;
+    }
     let in_chain: HashSet<&str> = accepted
         .chain
         .iter()

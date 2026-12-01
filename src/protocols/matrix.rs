@@ -108,7 +108,7 @@ fn matrix_client_api_router() -> Router<AppState> {
 /// The queues Matrix enqueues its outbound federation and background work onto.
 const MATRIX_JOB_QUEUES: &[&str] = &[QUEUE_MATRIX_FEDERATION_OUT, QUEUE_MATRIX_BACKGROUND];
 
-/// The Matrix job kinds, each with its handler: the sweeps, the thumbnails, the avatar sync and the federation send.
+/// The Matrix job kinds, each with its handler: the sweeps, the thumbnails, the avatar sync, the federation send and the partial-state resync.
 ///
 /// Without the `matrix` feature there are none.
 #[cfg(feature = "matrix")]
@@ -152,6 +152,10 @@ const MATRIX_JOB_HANDLERS: &[(&str, HandlerFn)] = &[
     (
         crate::matrix::account_events::KIND_DEPART,
         crate::matrix::account_events::handle_depart,
+    ),
+    (
+        crate::matrix::federation::partial_state::KIND_RESYNC,
+        crate::matrix::federation::partial_state::handle_resync,
     ),
 ];
 
@@ -250,7 +254,7 @@ impl ProtocolAdapter for Matrix {
         matrix_client_api_router()
     }
 
-    /// The Matrix job kinds: the sweeps, the thumbnail pass of an upload, the avatar sync and the federation send.
+    /// The Matrix job kinds: the sweeps, the thumbnail pass of an upload, the avatar sync, the federation send and the partial-state resync.
     ///
     /// Without the `matrix` feature the adapter is never mounted, and this is empty.
     fn job_handlers(&self) -> &'static [(&'static str, HandlerFn)] {
@@ -635,6 +639,7 @@ mod tests {
                 "matrix.federation_send",
                 "matrix.profile_fanout",
                 "matrix.depart",
+                "matrix.partial_state_resync",
             ]
         } else {
             &[]

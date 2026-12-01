@@ -262,8 +262,15 @@ the last-seen address, time and user agent of each.
 
 Large rooms are a normal case:
 
-- Joins can be partial-state: a server joining a big room asks for
-  `omit_members` and completes the member state afterwards.
+- Joins are partial-state: `join_remote` asks for `omit_members=true`. When the
+  resident server leaves the members out, the join returns at once, the room is
+  marked `partial_state` with the answer's `servers_in_room`, and a
+  `matrix.partial_state_resync` job on `matrix_background` fetches the missing
+  members (one resync per room, bounded by `MATRIX_STATE_RES_CONCURRENCY`,
+  retried with backoff). Meanwhile sending and `/sync` work, `/members` and
+  `/joined_members` wait up to 30 s for the resync, events that fail auth for
+  want of members are held and reprocessed afterwards, and federation fan-out
+  goes to `servers_in_room` as well as the joined servers.
 - `MATRIX_MAX_JOIN_MEMBERS` caps the member count of a room a local user may
   join; a join above the cap is refused.
 - State resolution and backfill run as jobs with limited concurrency, never

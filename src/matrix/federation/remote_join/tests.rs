@@ -1,5 +1,6 @@
 //! Tests of joining a room on other servers, against mock resident servers.
 
+mod partial;
 mod restricted;
 mod support;
 
@@ -76,11 +77,11 @@ fn assert_requests(rig: &Rig, mock: &support::Mock) -> Value {
     assert_eq!(request.method, "PUT", "send_join is a PUT");
     assert!(
         request.uri.ends_with(&format!(
-            "/send_join/{}/{}",
+            "/send_join/{}/{}?omit_members=true",
             encode(ROOM),
             encode(&id_of(&sent))
         )),
-        "the path names the room and the event, and omits no members: {}",
+        "the path names the room and the event, and asks to omit the members: {}",
         request.uri
     );
     assert_eq!(sent["sender"], json!(rig.user()), "the user joins");

@@ -143,8 +143,10 @@ pub(super) async fn make_join(
 
 /// Sends the signed join to `server` and returns its answer: the room's state and auth chain.
 ///
-/// The request does not ask for members to be left out, and may be as big as
-/// [`CallOptions::large`] allows.
+/// The request asks for the members to be left out (`omit_members=true`), so
+/// a big room answers quickly; a server that does not know the parameter
+/// sends the whole state, which is stored as a full join. The answer may be as
+/// big as [`CallOptions::large`] allows.
 ///
 /// # Errors
 ///
@@ -156,7 +158,7 @@ pub(super) async fn send_join(
     made: &Made,
 ) -> Result<Value, Failure> {
     let path = format!(
-        "{V2}/send_join/{}/{}",
+        "{V2}/send_join/{}/{}?omit_members=true",
         encode(&made.event.room_id),
         encode(&made.event.event_id)
     );

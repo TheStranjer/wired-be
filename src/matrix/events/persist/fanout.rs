@@ -3,7 +3,9 @@
 //! After a locally sent event is committed, [`fan_out`] queues it for every
 //! other server in the room through
 //! [`Sender::queue_pdu`](crate::matrix::federation::sender::Sender::queue_pdu):
-//! the servers with joined members after the event, plus, for a membership
+//! the servers with joined members after the event, plus the servers a
+//! partial-state join named as being in the room (they are forgotten when the
+//! resync completes the state), plus, for a membership
 //! event, the server of its target, so that the servers of invitees and of
 //! users who were kicked or banned learn about it. This server is never a
 //! destination. A server the room's server ACL denies is skipped too.
@@ -18,7 +20,11 @@ use std::collections::BTreeSet;
 use tracing::{info, warn};
 
 use super::{Job, MEMBER, is_local};
-use crate::{error::AppResult, matrix::federation::sender::Sender, models::matrix_room_state};
+use crate::{
+    error::AppResult,
+    matrix::federation::sender::Sender,
+    models::{matrix_partial_state, matrix_room_state},
+};
 
 /// The server part of a user ID, or `None` when it has none.
 fn server_of(user_id: &str) -> Option<&str> {
@@ -57,7 +63,8 @@ fn should_send(job: &Job<'_>) -> bool {
 
 /// The destinations of the job's event, read after its commit.
 async fn destinations_of(job: &Job<'_>) -> AppResult<Vec<String>> {
-    let joined = matrix_room_state::joined_servers(&job.state.db, &job.pdu.room_id).await?;
+    let mut joined = matrix_room_state::joined_servers(&job.state.db, &job.pdu.room_id).await?;
+    joined.extend(matrix_partial_state::servers(&job.state.db, &job.pdu.room_id).await?);
     let target = (job.fields.kind == MEMBER)
         .then_some(job.fields.state_key)
         .flatten();

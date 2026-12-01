@@ -8,8 +8,12 @@
 //!    of the join and the room's version (module `attempt`);
 //! 2. the template is filled in (origin, timestamp, the user's display name
 //!    and avatar), hashed, signed and named;
-//! 3. `PUT /v2/send_join/{room}/{event}` sends it. The answer holds the room's
-//!    state and auth chain;
+//! 3. `PUT /v2/send_join/{room}/{event}?omit_members=true` sends it. The
+//!    answer holds the room's state and auth chain. When it says
+//!    `members_omitted` the join is partial: the room is marked
+//!    `partial_state` with the answer's `servers_in_room`, the join returns
+//!    at once and a job on `matrix_background` completes the state (see
+//!    [`partial_state`]). Otherwise the state is full;
 //! 4. a state with more than `MATRIX_MAX_JOIN_MEMBERS` joined members is
 //!    refused before anything is stored, with 403 `M_FORBIDDEN`;
 //! 5. every event of the state and the auth chain is verified, and those that
@@ -46,7 +50,7 @@
 
 mod alias;
 mod attempt;
-mod order;
+pub(super) mod order;
 mod restricted;
 mod store;
 mod verify;
@@ -62,7 +66,9 @@ use tracing::{info, warn};
 use self::restricted::Servers;
 use crate::{
     matrix::{
-        error::MatrixError, federation::client::FederationError, state_handle::MatrixState,
+        error::MatrixError,
+        federation::{client::FederationError, partial_state},
+        state_handle::MatrixState,
         telemetry::elapsed_ms,
     },
     state::AppState,
@@ -180,6 +186,8 @@ struct Counts {
     state_events: usize,
     /// The auth chain events that verified.
     auth_chain_events: usize,
+    /// Whether the members were left out, so a resync is queued.
+    partial: bool,
 }
 
 /// Joins `join.user_id` to `join.room_id` through the servers that have the room.
@@ -264,6 +272,7 @@ async fn run(
                     servers_tried,
                     state_events = counts.state_events,
                     auth_chain_events = counts.auth_chain_events,
+                    partial_state = counts.partial,
                     elapsed_ms = elapsed_ms(started),
                     "joined a remote room"
                 );
@@ -319,12 +328,23 @@ async fn attempt_server(
     let made = attempt::make_join(matrix, server, join).await?;
     let answer = attempt::send_join(matrix, server, &made).await?;
     let cap = state.config.matrix.max_join_members;
-    let accepted = verify::open(matrix, join, cap, &made, &answer).await?;
+    let mut accepted = verify::open(matrix, join, cap, &made, &answer).await?;
+    if let Some(servers) = accepted.partial_servers.as_mut()
+        && !servers.iter().any(|known| known == server)
+    {
+        servers.push(server.to_owned());
+    }
     let counts = Counts {
         state_events: accepted.state.len(),
         auth_chain_events: accepted.chain.len(),
+        partial: accepted.partial_servers.is_some(),
     };
     store::store(state, &accepted).await?;
+    if counts.partial {
+        partial_state::queue_resync(state, &accepted.room_id, &accepted.join.event_id)
+            .await
+            .map_err(|error| Failure::from(MatrixError::from(error)))?;
+    }
     Ok(counts)
 }
 
