@@ -10,21 +10,28 @@
 //!    room's power levels with the caller raised to send every copied event,
 //!    then the name, topic, avatar, encryption, server ACL, join rules, guest
 //!    access, history visibility and canonical alias the old room has;
-//! 3. sends the tombstone in the old room;
-//! 4. restricts the old room, raising `events_default` and `invite` to 50 (or
+//! 3. moves every local alias of the old room to the new one, and sends the
+//!    old room an `m.room.canonical_alias` without the moved aliases (empty
+//!    content when none remain) if the caller may send it there, skipping
+//!    that silently otherwise;
+//! 4. sends the tombstone in the old room;
+//! 5. restricts the old room, raising `events_default` and `invite` to 50 (or
 //!    one above `users_default`) when the caller's level allows it;
-//! 5. puts the old room's own power levels in the new room if raising the
+//! 6. puts the old room's own power levels in the new room if raising the
 //!    caller changed them.
 //!
-//! Members are not moved; clients follow the tombstone. The new room keeps
-//! the old room's directory flag. Moving local aliases to the new room is
-//! not done yet: the server has no room aliases to move. The events are not
-//! one transaction: an upgrade that fails half way leaves the rooms as far as
-//! it got. Upgrades count against the join bucket, [`MATRIX_JOIN`].
+//! Members are not moved; clients follow the tombstone. A room in the
+//! directory is published under the new ID and unpublished under the old one.
+//! The new room's copied canonical alias stays, and is valid once its aliases
+//! point at the new room. The events are not one transaction: an upgrade that
+//! fails half way leaves the rooms as far as it got. Upgrades count against
+//! the join bucket, [`MATRIX_JOIN`].
 
 mod plan;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_aliases;
 
 use axum::{
     Json, Router,
@@ -40,6 +47,7 @@ use super::create::persist_accepted;
 use crate::{
     matrix::{
         auth::{MatrixUser, deny_if_suspended},
+        client::directory::alias,
         error::MatrixError,
         events::{
             builder::{
@@ -55,7 +63,7 @@ use crate::{
     },
     models::{
         matrix_room::{self, NewMatrixRoom},
-        matrix_room_state,
+        matrix_room_alias, matrix_room_state,
     },
     state::AppState,
 };
@@ -399,10 +407,29 @@ impl Upgrade<'_> {
             .await
     }
 
+    /// Moves the old room's local aliases and directory listing to the new room.
+    ///
+    /// The old room's canonical alias drops the moved aliases when the caller
+    /// may send it there, and is left alone otherwise.
+    async fn move_aliases(&self, new_id: &str) -> Result<(), MatrixError> {
+        let old_id = self.old.id;
+        let moved = matrix_room_alias::move_all(&self.state.db, old_id, new_id).await?;
+        if self.old_room.is_public {
+            let _known = matrix_room::set_public(&self.state.db, old_id, false).await?;
+        }
+        if moved.is_empty()
+            || !alias::can_send_state(self.state, old_id, self.user, alias::CANONICAL_ALIAS).await?
+        {
+            return Ok(());
+        }
+        alias::send_without(self.state, self.clock, old_id, &moved, self.user).await
+    }
+
     /// Makes the new room, tombstones and restricts the old one, and returns the new room's ID.
     async fn run(&self) -> Result<String, MatrixError> {
         let (create, tombstone) = self.build_pair().await?;
         let restored = self.populate(&create).await?;
+        self.move_aliases(&create.room_id).await?;
         persist_accepted(self.state, self.old_room.version, &tombstone).await?;
         self.restrict_old_room().await?;
         if let Some(kept) = restored {
