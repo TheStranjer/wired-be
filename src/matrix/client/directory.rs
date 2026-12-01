@@ -16,8 +16,11 @@
 //!   not have, 403 `M_FORBIDDEN` for a caller who is not joined, 409
 //!   `M_UNKNOWN` for a taken alias.
 //! - `GET` needs no token and answers the room and the servers in it, this
-//!   one first, or 404 `M_NOT_FOUND`. An alias on another server goes to
-//!   the `resolve_remote_alias` hook, which knows none yet.
+//!   one first, or 404 `M_NOT_FOUND`. An alias on another server is asked of
+//!   that server (`GET /v1/query/directory`, answers remembered for 5
+//!   minutes); an unreachable server or an unknown alias is 404 as well.
+//!   The same lookup, for this server's aliases, answers the federation
+//!   query (`federation::queries`).
 //! - `DELETE` is for the alias's creator, a `WiredBE` admin, and a joined user
 //!   with the power to send `m.room.canonical_alias`; others get 403.
 //!
@@ -57,6 +60,7 @@ use crate::{
         auth::{MatrixUser, deny_if_suspended},
         error::MatrixError,
         events::clock::SystemEventClock,
+        federation::remote_join,
         json::MatrixJson,
     },
     models::{matrix_room_alias, matrix_room_state, user::admin::Role},
@@ -93,20 +97,66 @@ struct AliasBody {
 
 /// What an alias names: a room and the servers to join it through.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct AliasTarget {
+pub struct AliasTarget {
     /// The room ID.
-    room_id: String,
+    pub room_id: String,
     /// Servers in the room, the first the best one to try.
-    servers: Vec<String>,
+    pub servers: Vec<String>,
+}
+
+impl AliasTarget {
+    /// The JSON answer of both the client and the federation directory queries.
+    #[must_use]
+    pub fn into_json(self) -> Value {
+        json!({ "room_id": self.room_id, "servers": self.servers })
+    }
 }
 
 /// Looks `alias`, whose server is `server`, up on that server.
 ///
-/// Federation lookups are not wired in yet, so every remote alias is unknown.
-fn resolve_remote_alias(alias: &str, server: &str) -> Result<AliasTarget, MatrixError> {
-    Err(MatrixError::not_found(&format!(
-        "Room alias {alias} not found: no lookups on {server} yet"
-    )))
+/// The answer of `GET /v1/query/directory` is remembered for 5 minutes. An
+/// unreachable server, an unknown alias and federation being off are all 404
+/// `M_NOT_FOUND`.
+async fn resolve_remote_alias(
+    state: &AppState,
+    alias: &str,
+    server: &str,
+) -> Result<AliasTarget, MatrixError> {
+    let matrix = state
+        .matrix
+        .as_deref()
+        .filter(|_| state.config.matrix.federation.get())
+        .ok_or_else(|| unknown_alias(alias))?;
+    let found = remote_join::resolve_alias(matrix, alias, server).await?;
+    Ok(AliasTarget {
+        room_id: found.room_id,
+        servers: found.servers,
+    })
+}
+
+/// The room an alias of this server names, and the servers in it, ours first.
+///
+/// # Errors
+///
+/// 400 `M_INVALID_PARAM` for a string that is not an alias; 404
+/// `M_NOT_FOUND` for an alias of another server, one nobody holds, or one
+/// whose room has no joined server.
+pub async fn local_target(state: &AppState, raw: &str) -> Result<AliasTarget, MatrixError> {
+    let parsed = alias::parse(raw)?;
+    if !is_ours(state, parsed.server) {
+        return Err(unknown_alias(raw));
+    }
+    let row = matrix_room_alias::get(&state.db, raw)
+        .await?
+        .ok_or_else(|| unknown_alias(raw))?;
+    let joined = matrix_room_state::joined_servers(&state.db, &row.room_id).await?;
+    if joined.is_empty() {
+        return Err(unknown_alias(raw));
+    }
+    Ok(AliasTarget {
+        room_id: row.room_id,
+        servers: ours_first(joined, parsed.server),
+    })
 }
 
 /// The 404 for an alias nobody holds.
@@ -157,23 +207,11 @@ async fn resolve_alias(
 ) -> Result<Json<Value>, MatrixError> {
     let parsed = alias::parse(&raw)?;
     let target = if is_ours(&state, parsed.server) {
-        let row = matrix_room_alias::get(&state.db, &raw)
-            .await?
-            .ok_or_else(|| unknown_alias(&raw))?;
-        let joined = matrix_room_state::joined_servers(&state.db, &row.room_id).await?;
-        if joined.is_empty() {
-            return Err(unknown_alias(&raw));
-        }
-        AliasTarget {
-            room_id: row.room_id,
-            servers: ours_first(joined, parsed.server),
-        }
+        local_target(&state, &raw).await?
     } else {
-        resolve_remote_alias(&raw, parsed.server)?
+        resolve_remote_alias(&state, &raw, parsed.server).await?
     };
-    Ok(Json(
-        json!({ "room_id": target.room_id, "servers": target.servers }),
-    ))
+    Ok(Json(target.into_json()))
 }
 
 /// `DELETE /v3/directory/room/{roomAlias}`: removes an alias.
