@@ -289,3 +289,58 @@ async fn disabled_federation_serves_nothing() {
         "forbidden"
     );
 }
+
+/// An image already inside the box is sent as it was uploaded, and a PNG thumbnail stays a PNG.
+#[tokio::test]
+async fn a_small_image_is_sent_as_it_is_and_a_png_thumbnail_is_a_png() {
+    let rig = rig("fed_thumb_png").await;
+    let small = png(16, 16);
+    let (_small_server, small_id) = upload_ok(
+        &rig.state,
+        &rig.token,
+        "?filename=small.png",
+        Some("image/png"),
+        &small,
+    )
+    .await;
+    let (_big_server, big_id) = upload_ok(
+        &rig.state,
+        &rig.token,
+        "?filename=big.png",
+        Some("image/png"),
+        &png(100, 100),
+    )
+    .await;
+
+    let kept = signed_get(
+        &rig,
+        &format!(
+            "/_matrix/federation/v1/media/thumbnail/{small_id}?width=32&height=32&method=scale"
+        ),
+    )
+    .await;
+    let made = signed_get(
+        &rig,
+        &format!("/_matrix/federation/v1/media/thumbnail/{big_id}?width=32&height=32&method=scale"),
+    )
+    .await;
+
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.json());
+    let kept_parts = parts_of(&kept);
+    assert_eq!(kept_parts.len(), 2, "two parts");
+    assert_eq!(
+        kept_parts[1].header("content-type"),
+        Some("image/png"),
+        "type"
+    );
+    assert_eq!(kept_parts[1].body, small.as_slice(), "the original bytes");
+    assert_eq!(made.status, StatusCode::OK, "{}", made.json());
+    let made_parts = parts_of(&made);
+    assert_eq!(made_parts.len(), 2, "two parts");
+    assert_eq!(
+        made_parts[1].header("content-type"),
+        Some("image/png"),
+        "type"
+    );
+    assert_eq!(dimensions(made_parts[1].body), (32, 32), "scaled to fit");
+}

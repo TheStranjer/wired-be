@@ -185,8 +185,8 @@ async fn a_hand_written_multipart_answer_is_read() {
     assert_eq!(answer.body.as_ref(), b"raw bytes", "the second part");
     assert_eq!(
         answer.header("content-type"),
-        "application/octet-stream",
-        "text/plain is not served as itself"
+        "text/plain",
+        "text/plain is served as itself"
     );
     assert_eq!(
         answer.header("content-disposition"),

@@ -186,7 +186,7 @@ pub fn process_image(bytes: &[u8], max_pixels: u64, max_edge: u32) -> AppResult<
         }
     };
     let resized = downscale(image, max_edge);
-    let thumbnail = thumbnail_of(&resized);
+    let thumbnail = thumbnail_of(&resized, false);
     let blurhash = blurhash_of(&downscale(resized, BLURHASH_EDGE));
     Ok(ProcessedImage {
         info,
@@ -196,9 +196,11 @@ pub fn process_image(bytes: &[u8], max_pixels: u64, max_edge: u32) -> AppResult<
 }
 
 /// Encodes an already-scaled image as the thumbnail record.
-fn thumbnail_of(resized: &DynamicImage) -> AppResult<Thumbnail> {
+///
+/// `keep_png` forces `PNG` even for an opaque image.
+fn thumbnail_of(resized: &DynamicImage, keep_png: bool) -> AppResult<Thumbnail> {
     let (width, height) = resized.dimensions();
-    let (encoded, content_type) = encode_thumbnail(resized)?;
+    let (encoded, content_type) = encode_thumbnail(resized, keep_png)?;
     Ok(Thumbnail {
         bytes: encoded,
         content_type,
@@ -306,10 +308,11 @@ fn decode(bytes: &[u8], max_pixels: u64, context: &str) -> AppResult<DynamicImag
 
 /// Encodes `image` for storage as a thumbnail, choosing the format by
 /// transparency: opaque images become quality-80 `JPEG` (after a
-/// conversion to `RGB`), anything with a translucent pixel stays `PNG`.
-fn encode_thumbnail(image: &DynamicImage) -> AppResult<(Vec<u8>, &'static str)> {
+/// conversion to `RGB`), anything with a translucent pixel stays `PNG`, and
+/// so does everything when `keep_png` is set (the source was a `PNG`).
+fn encode_thumbnail(image: &DynamicImage, keep_png: bool) -> AppResult<(Vec<u8>, &'static str)> {
     let mut out = Vec::new();
-    if has_transparency(image) {
+    if keep_png || has_transparency(image) {
         image
             .write_to(Cursor::new(&mut out), ImageFormat::Png)
             .map_err(|err| encoding_failed("PNG", &err))?;

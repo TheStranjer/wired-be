@@ -6,7 +6,7 @@
 //! may upscale: when the image cannot be brought down to a requested size,
 //! [`resize_images`] answers `None` for it and the caller serves the original.
 
-use image::imageops::FilterType;
+use image::{ImageFormat, imageops::FilterType};
 
 use super::{Thumbnail, analyze_image, decode, thumbnail_of};
 use crate::error::AppResult;
@@ -76,8 +76,8 @@ impl ResizeRequest {
 /// when the image is already no larger than the request. The header gate
 /// [`analyze_image`] runs first, so an image over `max_pixels` is refused
 /// before any pixel is decoded, and nothing is decoded when every request
-/// keeps the original. A thumbnail is a quality-80 `JPEG`, or a `PNG` when the
-/// image has transparency to keep; an animated image gives its first frame.
+/// keeps the original. A thumbnail is a `PNG` when the source is a `PNG` or has
+/// transparency to keep, else a quality-80 `JPEG`; an animated image gives its first frame.
 ///
 /// # Errors
 ///
@@ -99,6 +99,7 @@ pub fn resize_images(
         return Ok(requests.iter().map(|_| None).collect());
     }
     let image = decode(bytes, max_pixels, "resizing")?;
+    let keep_png = image::guess_format(bytes).is_ok_and(|format| format == ImageFormat::Png);
     requests
         .iter()
         .map(|request| {
@@ -113,7 +114,7 @@ pub fn resize_images(
                     image.resize_to_fill(request.width, request.height, FilterType::Lanczos3)
                 }
             };
-            thumbnail_of(&resized).map(Some)
+            thumbnail_of(&resized, keep_png).map(Some)
         })
         .collect()
 }
@@ -142,6 +143,19 @@ mod tests {
             Rgba([9, 99, 199, 255]),
         ))
         .write_to(Cursor::new(&mut out), ImageFormat::Png)
+        .expect("the fixture encodes");
+        out
+    }
+
+    /// A JPEG of `width` x `height`, every pixel one color.
+    fn jpeg(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            width,
+            height,
+            image::Rgb([9, 99, 199]),
+        ))
+        .write_to(Cursor::new(&mut out), ImageFormat::Jpeg)
         .expect("the fixture encodes");
         out
     }
@@ -181,13 +195,27 @@ mod tests {
     fn scale_fits_within_the_box_keeping_the_aspect_ratio() {
         assert_eq!(
             resized(&png(1000, 500), request(320, 240, ResizeMethod::Scale)),
-            Some((320, 160, "image/jpeg")),
+            Some((320, 160, "image/png")),
             "the width limits a wide image"
         );
         assert_eq!(
             resized(&png(500, 1000), request(320, 240, ResizeMethod::Scale)),
-            Some((120, 240, "image/jpeg")),
+            Some((120, 240, "image/png")),
             "the height limits a tall image"
+        );
+    }
+
+    #[test]
+    fn a_jpeg_thumbnail_is_a_jpeg_and_a_png_one_a_png() {
+        assert_eq!(
+            resized(&jpeg(1000, 500), request(320, 240, ResizeMethod::Scale)),
+            Some((320, 160, "image/jpeg")),
+            "a JPEG stays a JPEG"
+        );
+        assert_eq!(
+            resized(&png(1000, 500), request(32, 32, ResizeMethod::Scale)),
+            Some((32, 16, "image/png")),
+            "an opaque PNG stays a PNG"
         );
     }
 
@@ -195,17 +223,17 @@ mod tests {
     fn crop_fills_the_box_exactly() {
         assert_eq!(
             resized(&png(1000, 500), request(96, 96, ResizeMethod::Crop)),
-            Some((96, 96, "image/jpeg")),
+            Some((96, 96, "image/png")),
             "a wide image is cropped square"
         );
         assert_eq!(
             resized(&png(500, 1000), request(64, 48, ResizeMethod::Crop)),
-            Some((64, 48, "image/jpeg")),
+            Some((64, 48, "image/png")),
             "the box need not be square"
         );
         assert_eq!(
             resized(&png(96, 300), request(96, 96, ResizeMethod::Crop)),
-            Some((96, 96, "image/jpeg")),
+            Some((96, 96, "image/png")),
             "one edge matches, the other is cut"
         );
     }

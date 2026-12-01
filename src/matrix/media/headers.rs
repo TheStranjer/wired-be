@@ -55,6 +55,18 @@ const SAFE_INLINE_TYPES: &[&str] = &[
     "audio/x-flac",
 ];
 
+/// Types a browser renders as a page or runs as script, never served under their own name.
+const ACTIVE_TYPES: &[&str] = &[
+    "text/html",
+    "application/xhtml+xml",
+    "image/svg+xml",
+    "text/xml",
+    "application/xml",
+    "text/javascript",
+    "application/javascript",
+    "application/ecmascript",
+];
+
 /// Whether `content_type` is a safe image, video or audio type to serve inline.
 #[must_use]
 pub fn is_safe_inline(content_type: &str) -> bool {
@@ -104,6 +116,20 @@ pub fn content_disposition(inline: bool, filename: Option<&str>) -> String {
     }
 }
 
+/// The `Content-Type` a file stored as `content_type` is served with.
+///
+/// The uploader's own type, so `text/plain` and even `img/png` come back as
+/// they went in; an empty type, or one a browser would run as a page or script
+/// ([`ACTIVE_TYPES`]), is opaque.
+fn served_content_type(content_type: &str) -> String {
+    let media_type = essence(content_type);
+    if media_type.is_empty() || ACTIVE_TYPES.contains(&media_type.as_str()) {
+        OCTET_STREAM.to_owned()
+    } else {
+        media_type
+    }
+}
+
 /// The headers of a download of a `content_type` file named `filename`.
 ///
 /// A value that cannot be a header value is left out; none can be, as the
@@ -111,11 +137,7 @@ pub fn content_disposition(inline: bool, filename: Option<&str>) -> String {
 #[must_use]
 pub fn download_headers(content_type: &str, filename: Option<&str>) -> HeaderMap {
     let safe = is_safe_inline(content_type);
-    let served_type = if safe {
-        essence(content_type)
-    } else {
-        OCTET_STREAM.to_owned()
-    };
+    let served_type = served_content_type(content_type);
     let mut headers = HeaderMap::new();
     let pairs = [
         (CONTENT_TYPE, served_type),
@@ -198,6 +220,24 @@ mod tests {
         assert_eq!(
             headers[CROSS_ORIGIN_RESOURCE_POLICY], "cross-origin",
             "corp"
+        );
+    }
+
+    #[test]
+    fn download_headers_keep_a_declared_type_that_is_not_active() {
+        let headers = download_headers("text/plain; charset=utf-8", None);
+
+        assert_eq!(headers[CONTENT_TYPE], "text/plain", "type as declared");
+        assert_eq!(headers[CONTENT_DISPOSITION], "attachment", "attachment");
+        assert_eq!(
+            download_headers("img/png", None)[CONTENT_TYPE],
+            "img/png",
+            "even an odd type"
+        );
+        assert_eq!(
+            download_headers("", None)[CONTENT_TYPE],
+            OCTET_STREAM,
+            "an empty type is opaque"
         );
     }
 

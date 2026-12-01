@@ -342,7 +342,7 @@ async fn crop_and_scale_pick_their_own_thumbnails() {
         let (size, content_type) = fetched(&state, &token, &file, query).await;
 
         assert_eq!(size, expected, "{query}: the thumbnail's size");
-        assert_eq!(content_type, "image/jpeg", "{query}: the thumbnail's type");
+        assert_eq!(content_type, "image/png", "{query}: the thumbnail's type");
     }
     assert_eq!(
         stored(&state, &file.0, &file.1).await.len(),
@@ -363,7 +363,7 @@ async fn a_thumbnail_carries_the_download_headers() {
     let answer = fetch(&state, &token, &uri).await;
 
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
-    assert_eq!(answer.header("content-type"), "image/jpeg", "type");
+    assert_eq!(answer.header("content-type"), "image/png", "type");
     assert_eq!(answer.header("content-disposition"), "inline", "inline");
     assert!(
         answer
@@ -586,7 +586,10 @@ async fn animated_does_not_serve_other_images_as_they_are() {
         fetched(&state, &token, &file, "width=100&height=100&animated=true").await;
 
     assert_eq!(size, (320, 240), "a thumbnail");
-    assert_eq!(content_type, "image/jpeg", "not the PNG");
+    assert_eq!(
+        content_type, "image/png",
+        "a PNG thumbnail, not the original"
+    );
 }
 
 /// A bad query is a 400, a missing token a 401.
