@@ -19,7 +19,13 @@
 //! app whose every `redirect_uri` is on the `FRONTEND_BASE_URL` origin,
 //! WBE-822) and cover every
 //! requested scope, so a token can never mint a code for more than it
-//! holds, nor can an arbitrary app mint codes for another. Approval
+//! holds, nor can an arbitrary app mint codes for another. The Matrix
+//! scopes (`urn:matrix:` prefix, both spellings) are the exception to
+//! "hold it": the consent page's own session never holds the API scope, and
+//! the `device:<id>` scope names a device generated for this very request.
+//! They are approvable when the token holds both `read` and `write`, or
+//! already holds the Matrix API scope; every other requested scope must
+//! still be covered by the token. Approval
 //! mints the code for the token's user — no MFA detour, since that user
 //! passed it to obtain the token — and answers `{"redirect_uri": …}`
 //! carrying `code` and `state` (or `{"code": …}` for the out-of-band
@@ -55,7 +61,10 @@ use crate::{
         oauth_token::{self, CodeBinding, OauthToken},
         user::User,
     },
-    oauth::{pkce, scopes::Scopes},
+    oauth::{
+        pkce,
+        scopes::{self, Scopes},
+    },
     state::AppState,
 };
 
@@ -302,7 +311,7 @@ async fn apply_verdict(
         scope.as_deref(),
     )
     .await?;
-    if !scopes.is_subset_of(&Scopes::parse(&token.scopes)) {
+    if !token_covers(&Scopes::parse(&token.scopes), &scopes) {
         return Err(JsonFailure::oauth(
             StatusCode::FORBIDDEN,
             INVALID_SCOPE_CODE,
@@ -340,6 +349,24 @@ async fn apply_verdict(
         return Ok(json!({ "code": authorization.token }));
     }
     Ok(json!({ "redirect_uri": redirect_with(&delivery, ("code", authorization.token.as_str())) }))
+}
+
+/// Whether an approving token holding `held` may mint a code for `requested`.
+///
+/// The non-Matrix scopes must be a subset of `held`, as always. The Matrix
+/// scopes (`urn:matrix:` in either spelling) cannot be held by the consent
+/// page's own session, and the device scope names a device that does not
+/// exist yet, so they are approvable when `held` has both `read` and `write`
+/// (the Matrix client API reads and writes whatever the user can) or already
+/// has the Matrix API scope.
+fn token_covers(held: &Scopes, requested: &Scopes) -> bool {
+    let (matrix, rest) = requested.partition_matrix();
+    if !rest.is_subset_of(held) {
+        return false;
+    }
+    matrix.is_empty()
+        || held.has_matrix_api()
+        || (held.contains(scopes::READ) && held.contains(scopes::WRITE))
 }
 
 /// The user, token and app behind the request's bearer token.
@@ -484,6 +511,52 @@ mod tests {
         }
         let passed = JsonFailure::from(AppError::Unauthorized("x".to_owned()));
         assert!(matches!(passed, JsonFailure::App(_)), "401 passes through");
+    }
+
+    #[test]
+    fn matrix_scopes_need_read_and_write_or_the_api_scope() {
+        let matrix = Scopes::parse("read write urn:matrix:client:api:* urn:matrix:client:device:A");
+        let unstable = Scopes::parse(
+            "urn:matrix:org.matrix.msc2967.client:api:* \
+             urn:matrix:org.matrix.msc2967.client:device:A",
+        );
+        let frontend = Scopes::parse("read write follow push");
+        assert!(token_covers(&frontend, &matrix), "read+write approves");
+        assert!(token_covers(&frontend, &unstable), "either spelling");
+        assert!(
+            !token_covers(&Scopes::parse("read"), &matrix),
+            "read alone does not"
+        );
+        assert!(
+            !token_covers(&Scopes::parse("write follow"), &matrix),
+            "write alone does not"
+        );
+        assert!(
+            !token_covers(&Scopes::parse("read:accounts write:accounts"), &matrix),
+            "sub-scopes are not read and write"
+        );
+        assert!(
+            token_covers(
+                &Scopes::parse("read urn:matrix:client:api:*"),
+                &Scopes::parse("read urn:matrix:client:api:* urn:matrix:client:device:A")
+            ),
+            "a held API scope is enough for the Matrix part"
+        );
+        assert!(
+            !token_covers(
+                &frontend,
+                &Scopes::parse("admin:read urn:matrix:client:api:*")
+            ),
+            "the non-Matrix part is still checked"
+        );
+        assert!(
+            !token_covers(
+                &Scopes::parse("urn:matrix:client:api:*"),
+                &Scopes::parse("read")
+            ),
+            "a Matrix token grants no Mastodon scope"
+        );
+        assert!(token_covers(&frontend, &Scopes::parse("read")), "plain");
     }
 
     #[test]
