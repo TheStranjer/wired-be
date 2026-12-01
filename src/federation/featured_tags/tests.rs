@@ -572,3 +572,10 @@ async fn the_tags_job_skips_a_suspended_account() {
         "the stored set is unchanged"
     );
 }
+
+#[test]
+fn a_collection_kind_names_its_collection() {
+    assert_eq!(CollectionKind::FeaturedTags.label(), "featured tags");
+    assert_eq!(CollectionKind::Featured.label(), "featured");
+    assert_eq!(CollectionKind::Outbox.label(), "outbox");
+}

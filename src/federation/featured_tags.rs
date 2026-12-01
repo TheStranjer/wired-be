@@ -220,7 +220,15 @@ pub(crate) async fn sync_remote(
     }
     let names = match actor.get("featuredTags").filter(|field| !field.is_null()) {
         None => Vec::new(),
-        Some(reference) => match load_collection(state, &user.ap_id, reference, signer).await {
+        Some(reference) => match load_collection(
+            state,
+            &user.ap_id,
+            reference,
+            signer,
+            CollectionKind::FeaturedTags,
+        )
+        .await
+        {
             Some(collection) => hashtag_names(&collection),
             None => return,
         },
@@ -231,50 +239,77 @@ pub(crate) async fn sync_remote(
     }
 }
 
+/// Which of an actor's collections [`load_collection`] reads, for its log lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CollectionKind {
+    /// The `featuredTags` collection, read by the tags sync.
+    FeaturedTags,
+    /// The `featured` (pins) collection, read by the pins sync.
+    Featured,
+    /// The `outbox` collection, read by the outbox backfill.
+    Outbox,
+}
+
+impl CollectionKind {
+    /// The words that name the collection in a log line.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::FeaturedTags => "featured tags",
+            Self::Featured => "featured",
+            Self::Outbox => "outbox",
+        }
+    }
+}
+
 /// The collection `reference` names, `None` when it cannot be read.
 ///
 /// An inline collection is taken as it is; a URL on the actor's own origin
 /// is fetched, and so is its `first` page when the collection is paged.
-/// The actor's featured pins read their collection the same way.
+/// The actor's featured pins and outbox read theirs the same way; `kind`
+/// names the collection in the log lines of a failed or refused fetch.
 pub(crate) async fn load_collection(
     state: &AppState,
     actor_id: &str,
     reference: &Value,
     signer: Option<&Signer>,
+    kind: CollectionKind,
 ) -> Option<Value> {
     if has_items(reference) {
         return Some(reference.clone());
     }
-    let document = fetch_contained(state, actor_id, reference, signer).await?;
+    let document = fetch_contained(state, actor_id, reference, signer, kind).await?;
     if has_items(&document) {
         return Some(document);
     }
     match document.get("first") {
         Some(first) if has_items(first) => Some(first.clone()),
-        Some(first) => fetch_contained(state, actor_id, first, signer).await,
+        Some(first) => fetch_contained(state, actor_id, first, signer, kind).await,
         None => Some(document),
     }
 }
 
 /// The document `reference` names, fetched when it is on the actor's origin.
 ///
-/// A collection on another host is not the actor's to speak for.
+/// A collection on another host is not the actor's to speak for. `kind`
+/// names the collection in the log lines.
 async fn fetch_contained(
     state: &AppState,
     actor_id: &str,
     reference: &Value,
     signer: Option<&Signer>,
+    kind: CollectionKind,
 ) -> Option<Value> {
     let url = value_or_id(reference)?;
     let actor = parse_http_url(actor_id)?;
     if !parse_http_url(&url).is_some_and(|target| same_origin(&actor, &target)) {
-        debug!(%url, actor = %actor_id, "featured tags collection on another origin");
+        debug!(%url, actor = %actor_id, collection = kind.label(), "an actor's collection on another origin");
         return None;
     }
     match fetch_actor_json(&state.http_client, &url, signer).await {
         Ok(document) => Some(document),
         Err(err) => {
-            warn!(%err, %url, "could not fetch the featured tags collection");
+            warn!(%err, %url, collection = kind.label(), "could not fetch the actor's collection");
             None
         }
     }
