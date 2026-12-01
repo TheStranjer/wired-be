@@ -175,3 +175,38 @@ async fn a_recent_tag_change_does_not_stop_an_update_syncing_pins() {
     assert_handled(&folded);
     assert_eq!(pinned_ids(&pool, alice_id).await, [listed.id]);
 }
+
+/// An `Update` that suspends the actor leaves the stored pins alone, even
+/// when its document lists other statuses.
+#[tokio::test]
+async fn a_suspending_update_keeps_the_pins_and_syncs_nothing() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let state = app_state(&pool);
+    let alice = mirror(&pool).await;
+    let alice_id = alice.id;
+    let kept = mirror_post(&pool, &alice, "kept").await;
+    let listed = mirror_post(&pool, &alice, "listed").await;
+    let _row = pinned_status::pin(&pool, alice_id, kept.id)
+        .await
+        .expect("the fixture pin stores");
+
+    let mut document = document_featuring(&[&listed.uri]);
+    document["suspended"] = json!(true);
+    let folded = update_actor(state, view("Update", "pins-7", ALICE, document), alice).await;
+
+    assert_handled(&folded);
+    assert!(
+        crate::models::user::get_by_id(&pool, alice_id)
+            .await
+            .expect("the mirror reads")
+            .expect("the mirror exists")
+            .is_suspended(),
+        "the mirror is stored as suspended"
+    );
+    assert_eq!(
+        pinned_ids(&pool, alice_id).await,
+        [kept.id],
+        "the suspended actor's pins are left as they were"
+    );
+}

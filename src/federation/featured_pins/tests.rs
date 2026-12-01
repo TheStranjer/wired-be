@@ -612,3 +612,56 @@ async fn a_recent_tag_change_does_not_suppress_the_pin_sync() {
         [note_url(&base, "listed")]
     );
 }
+
+/// Marks the mirror `user_id` as suspended by its origin and reads it back.
+async fn suspend_remote(pool: &PgPool, user_id: Uuid) -> User {
+    let marked = sqlx::query("UPDATE users SET remote_suspended = true WHERE id = $1")
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .expect("the suspension stores")
+        .rows_affected();
+    assert_eq!(marked, 1, "one mirror suspended");
+    user::get_by_id(pool, user_id)
+        .await
+        .expect("the mirror reads")
+        .expect("the mirror exists")
+}
+
+#[tokio::test]
+async fn a_suspended_mirror_queues_no_pins_sync() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = state(db.pool().clone());
+    let bob = remote_user(&state.db, "bob").await;
+    let suspended = suspend_remote(&state.db, bob.id).await;
+    let advertising = json!({"featured": "https://remote.example/users/bob/featured"});
+
+    enqueue_sync(&state, &suspended, &advertising).await;
+
+    assert!(
+        queued_syncs(&state.db).await.is_empty(),
+        "a suspended actor's featured collection is not queued"
+    );
+}
+
+#[tokio::test]
+async fn the_pins_job_skips_a_suspended_mirror_and_keeps_its_pins() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = state(db.pool().clone());
+    let alice = alice(&state.db, "http://127.0.0.1:9").await;
+    let pinned = stored_status(&state.db, &alice, "http://127.0.0.1:9/objects/kept").await;
+    let _row = pinned_status::pin(&state.db, alice.id, pinned.id)
+        .await
+        .expect("the fixture pin stores");
+    let _suspended = suspend_remote(&state.db, alice.id).await;
+
+    handle_sync(state.clone(), json!({"user_id": alice.id.to_string()}))
+        .await
+        .expect("a suspended mirror is skipped quietly");
+
+    assert_eq!(
+        pinned_uris(&state.db, alice.id).await,
+        ["http://127.0.0.1:9/objects/kept"],
+        "the stored pins are unchanged"
+    );
+}

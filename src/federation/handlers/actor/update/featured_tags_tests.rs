@@ -1,5 +1,10 @@
 //! Tests of the featured-tags refresh an actor `Update` runs.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
 use axum::{Router, extract::State, response::IntoResponse as _, routing::get};
 use chrono::{Duration, Utc};
 use reqwest::header::CONTENT_TYPE;
@@ -32,10 +37,13 @@ struct Peer {
     base: String,
     /// The names `/users/alice/collections/tags` lists.
     tags: Vec<&'static str>,
+    /// How many times the collection route was hit.
+    hits: Arc<AtomicUsize>,
 }
 
 /// The peer's collection, Mastodon's shape.
 async fn collection(State(peer): State<Peer>) -> axum::response::Response {
+    let _before = peer.hits.fetch_add(1, Ordering::SeqCst);
     let items: Vec<Value> = peer
         .tags
         .iter()
@@ -132,11 +140,21 @@ async fn fold(state: &AppState, mirror: User, document: Value) {
 
 /// Serves `tags` as alice's collection; returns the origin and the server.
 async fn serve(tags: Vec<&'static str>) -> (String, tokio::task::JoinHandle<()>) {
+    let (base, _hits, server) = serve_counted(tags).await;
+    (base, server)
+}
+
+/// [`serve`], also returning the count of hits on the collection route.
+async fn serve_counted(
+    tags: Vec<&'static str>,
+) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
     let listener = bind().await;
     let base = origin(&listener);
+    let hits = Arc::new(AtomicUsize::new(0));
     let peer = Peer {
         base: base.clone(),
         tags,
+        hits: Arc::clone(&hits),
     };
     let server = spawn(
         listener,
@@ -144,7 +162,7 @@ async fn serve(tags: Vec<&'static str>) -> (String, tokio::task::JoinHandle<()>)
             .route("/users/alice/collections/tags", get(collection))
             .with_state(peer),
     );
-    (base, server)
+    (base, hits, server)
 }
 
 /// An `Update` whose document advertises a collection replaces the stored set.
@@ -274,5 +292,34 @@ async fn an_update_inside_the_grace_of_a_live_tag_change_keeps_the_tags() {
         featured_names(&pool, alice_id).await,
         ["stale"],
         "past the grace, and despite a recent pin change, the collection wins"
+    );
+}
+
+/// An `Update` that suspends the actor reads no collection and keeps the
+/// stored tags.
+#[tokio::test]
+async fn a_suspending_update_keeps_the_featured_tags_and_fetches_nothing() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let state = state(&pool);
+    let (base, hits, server) = serve_counted(vec!["fedlab"]).await;
+    let alice = mirror_featuring(&pool, &base, &["kept"]).await;
+    let alice_id = alice.id;
+
+    let advertised = json!(format!("{base}/users/alice/collections/tags"));
+    let mut document = actor_document(&base, Some(advertised));
+    document["suspended"] = json!(true);
+    fold(&state, alice, document).await;
+    server.abort();
+
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "the collection is not read");
+    assert!(
+        fresh_user(&pool, alice_id).await.is_suspended(),
+        "the mirror is stored as suspended"
+    );
+    assert_eq!(
+        featured_names(&pool, alice_id).await,
+        ["kept"],
+        "the stored tags are left as they were"
     );
 }
