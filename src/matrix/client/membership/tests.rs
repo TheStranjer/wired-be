@@ -2,9 +2,11 @@
 //!
 //! The shared account helpers live here; the moderation tests (invite, kick,
 //! ban, unban) are in `moderation`, the join, leave, forget and
-//! `joined_rooms` tests are in `joining` and the restricted-room joins are in
+//! `joined_rooms` tests are in `joining`, the request-body cases of join,
+//! leave and forget are in `bodies` and the restricted-room joins are in
 //! `restricted`.
 
+mod bodies;
 mod joining;
 mod moderation;
 mod restricted;

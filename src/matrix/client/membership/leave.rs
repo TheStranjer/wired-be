@@ -10,10 +10,9 @@
 
 use axum::{
     Json,
-    body::Bytes,
     extract::{Path, State},
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::{
     matrix::{
@@ -26,6 +25,7 @@ use crate::{
             persist::{PersistOptions, PersistOutcome, persist_event},
         },
         federation::leaves::reject::reject_remote_invite,
+        json::MatrixJsonOrEmpty,
     },
     models::{matrix_invite_room_state, matrix_room_state},
     state::AppState,
@@ -37,13 +37,8 @@ const MEMBER: &str = "m.room.member";
 /// The optional `reason` of a leave request body.
 ///
 /// An empty body is a leave without a reason.
-fn reason_of(body: &Bytes) -> Result<Option<String>, MatrixError> {
-    if body.is_empty() {
-        return Ok(None);
-    }
-    let value: Value = serde_json::from_slice(body)
-        .map_err(|err| MatrixError::not_json(&format!("Content not JSON: {err}")))?;
-    match value.get("reason") {
+fn reason_of(body: &Map<String, Value>) -> Result<Option<String>, MatrixError> {
+    match body.get("reason") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) => Ok(Some(text.clone())),
         Some(_) => Err(MatrixError::bad_json("`reason` must be a string")),
@@ -60,7 +55,7 @@ pub(super) async fn leave(
     State(state): State<AppState>,
     caller: MatrixUser,
     Path(room_id): Path<String>,
-    body: Bytes,
+    MatrixJsonOrEmpty(body): MatrixJsonOrEmpty<Map<String, Value>>,
 ) -> Result<Json<Value>, MatrixError> {
     let reason = reason_of(&body)?;
     let user_id = caller.user_id.as_str();

@@ -4,7 +4,8 @@
 //! see the `join` submodule, which joins rooms on other servers over
 //! federation too), `POST /v3/rooms/{roomId}/leave` (see the `leave`
 //! submodule, which also rejects invites to rooms this server is not in),
-//! `POST /v3/rooms/{roomId}/forget`, `GET /v3/joined_rooms`, and the
+//! `POST /v3/rooms/{roomId}/forget` (400 `M_UNKNOWN` while the caller has not
+//! left), `GET /v3/joined_rooms`, and the
 //! moderation half: `POST /v3/rooms/{roomId}/invite`, `kick`,
 //! `ban` and `unban`, each with a body `{user_id, reason?}` and the answer
 //! `{}`.
@@ -51,6 +52,7 @@ mod tests;
 use axum::{
     Json, Router,
     extract::{Path, State},
+    http::StatusCode,
     routing::{get, post},
 };
 use ruma::OwnedUserId;
@@ -79,8 +81,6 @@ use crate::{
 const MEMBER: &str = "m.room.member";
 /// The message of the 404 for a room the user has no membership record of.
 const NOT_A_KNOWN_ROOM_MESSAGE: &str = "Not a known room";
-/// The message of the 403 for forgetting a room the user has not left.
-const NOT_LEFT_MESSAGE: &str = "You must leave the room before forgetting it";
 
 /// The body of an invite, kick, ban or unban.
 #[derive(Debug, Deserialize)]
@@ -298,7 +298,10 @@ async fn send_membership(
 /// `POST /v3/rooms/{roomId}/forget`: hides a room the caller has left.
 ///
 /// 404 `M_NOT_FOUND` when the caller has no membership record of the room;
-/// 403 `M_FORBIDDEN` when the caller has not left it (joined, invited or knocking).
+/// 400 `M_UNKNOWN` ("User ... is in room ...", as Synapse) when the caller
+/// has not left it (joined, invited or knocking).
+///
+/// The request has no body to read.
 async fn forget(
     State(state): State<AppState>,
     caller: MatrixUser,
@@ -312,7 +315,11 @@ async fn forget(
         return Err(MatrixError::not_found(NOT_A_KNOWN_ROOM_MESSAGE));
     }
     if !matrix_room_state::forget_room(&state.db, &room_id, user_id).await? {
-        return Err(MatrixError::forbidden(NOT_LEFT_MESSAGE));
+        return Err(MatrixError::new(
+            StatusCode::BAD_REQUEST,
+            "M_UNKNOWN",
+            &format!("User {user_id} is in room {room_id}"),
+        ));
     }
     Ok(Json(json!({})))
 }

@@ -5,6 +5,9 @@
 //! over the size limit `M_TOO_LARGE`, all in the Matrix error shape: handlers
 //! under `/_matrix` take this and never `axum::Json`, whose rejections are
 //! plain text.
+//!
+//! [`MatrixJsonOrEmpty`] is the same for an all-optional body: an empty body
+//! is `T::default()`.
 
 use axum::{
     body::Bytes,
@@ -31,19 +34,52 @@ where
     type Rejection = MatrixError;
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
-        let bytes = Bytes::from_request(req, state).await.map_err(|rejection| {
-            if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                MatrixError::too_large("Request body too large")
-            } else {
-                MatrixError::not_json("Could not read the request body")
-            }
-        })?;
-        let value: Value = serde_json::from_slice(&bytes)
-            .map_err(|err| MatrixError::not_json(&format!("Content not JSON: {err}")))?;
-        serde_json::from_value(value)
-            .map(Self)
-            .map_err(|err| MatrixError::bad_json(&format!("Invalid JSON body: {err}")))
+        let bytes = read_body(req, state).await?;
+        parse(&bytes).map(Self)
     }
+}
+
+/// The JSON body of a request, or `T::default()` when the body is empty.
+///
+/// For endpoints whose body is all-optional, like Synapse's
+/// `allow_empty_body`. A body that is not empty must still be JSON of the
+/// shape `T`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatrixJsonOrEmpty<T>(pub T);
+
+impl<T, S> FromRequest<S> for MatrixJsonOrEmpty<T>
+where
+    T: DeserializeOwned + Default,
+    S: Send + Sync,
+{
+    type Rejection = MatrixError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let bytes = read_body(req, state).await?;
+        if bytes.is_empty() {
+            return Ok(Self(T::default()));
+        }
+        parse(&bytes).map(Self)
+    }
+}
+
+/// Reads the whole body, mapping a read failure to its Matrix error.
+async fn read_body<S: Send + Sync>(req: Request, state: &S) -> Result<Bytes, MatrixError> {
+    Bytes::from_request(req, state).await.map_err(|rejection| {
+        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            MatrixError::too_large("Request body too large")
+        } else {
+            MatrixError::not_json("Could not read the request body")
+        }
+    })
+}
+
+/// Deserializes `bytes` as JSON into `T`.
+fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, MatrixError> {
+    let value: Value = serde_json::from_slice(bytes)
+        .map_err(|err| MatrixError::not_json(&format!("Content not JSON: {err}")))?;
+    serde_json::from_value(value)
+        .map_err(|err| MatrixError::bad_json(&format!("Invalid JSON body: {err}")))
 }
 
 #[cfg(test)]
@@ -123,6 +159,60 @@ mod tests {
             assert_eq!(body["errcode"], "M_BAD_JSON", "{text} errcode");
             assert!(body["error"].is_string(), "{text} has a message");
         }
+    }
+
+    /// A body shape that can be empty.
+    #[derive(Debug, Default, Deserialize)]
+    struct Optional {
+        /// An optional note, echoed back.
+        note: Option<String>,
+    }
+
+    /// Echoes the note of the optional body, or `-` when there is none.
+    async fn echo_optional(MatrixJsonOrEmpty(body): MatrixJsonOrEmpty<Optional>) -> String {
+        body.note.unwrap_or_else(|| "-".to_owned())
+    }
+
+    /// Posts `body` to the optional route, reporting status and JSON-or-text body.
+    async fn post_optional(body: &str) -> (StatusCode, Value) {
+        let request = Request::post("/optional")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let response = Router::new()
+            .route("/optional", post(echo_optional))
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::from(String::from_utf8_lossy(&bytes).into_owned()));
+        (status, value)
+    }
+
+    /// An empty body is the default; a present body is read.
+    #[tokio::test]
+    async fn an_empty_body_is_the_default() {
+        let (empty_status, empty_body) = post_optional("").await;
+        assert_eq!(empty_status, StatusCode::OK, "empty is fine");
+        assert_eq!(empty_body, json!("-"), "the default");
+        let (note_status, note_body) = post_optional(r#"{"note": "hi"}"#).await;
+        assert_eq!(note_status, StatusCode::OK, "a body is read");
+        assert_eq!(note_body, json!("hi"), "the note");
+        let (object_status, object_body) = post_optional("{}").await;
+        assert_eq!(object_status, StatusCode::OK, "an empty object is fine");
+        assert_eq!(object_body, json!("-"), "no note");
+    }
+
+    /// A non-empty body that is not JSON is still `M_NOT_JSON`.
+    #[tokio::test]
+    async fn a_non_empty_body_that_is_not_json_is_m_not_json() {
+        let (text_status, text_body) = post_optional("not json").await;
+        assert_eq!(text_status, StatusCode::BAD_REQUEST, "status");
+        assert_eq!(text_body["errcode"], "M_NOT_JSON", "errcode");
+        let (list_status, list_body) = post_optional("[1]").await;
+        assert_eq!(list_status, StatusCode::BAD_REQUEST, "wrong shape status");
+        assert_eq!(list_body["errcode"], "M_BAD_JSON", "wrong shape errcode");
     }
 
     /// A body over the limit is `M_TOO_LARGE`.
