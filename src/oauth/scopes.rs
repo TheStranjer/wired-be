@@ -313,6 +313,26 @@ impl Scopes {
             .any(|scope| matrix_scopes::parse(scope) == Some(MatrixScope::Api))
     }
 
+    /// Splits the list into its Matrix-namespace scopes (`urn:matrix:`
+    /// prefix, well formed or not, either spelling) and everything else.
+    ///
+    /// Returns `(matrix, rest)`, each in the original order.
+    #[must_use]
+    pub fn partition_matrix(&self) -> (Self, Self) {
+        let (matrix, rest): (Vec<String>, Vec<String>) = self
+            .0
+            .iter()
+            .cloned()
+            .partition(|scope| matrix_scopes::is_matrix(scope));
+        (Self(matrix), Self(rest))
+    }
+
+    /// Whether the list holds no scope at all.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// The device id of the first Matrix device scope, in either spelling.
     #[must_use]
     pub fn matrix_device(&self) -> Option<&str> {
@@ -910,6 +930,23 @@ mod tests {
             !Scopes::parse("urn:matrix:client:api:*").is_subset_of(&Scopes::parse("read")),
             "a Matrix request is not covered by a Mastodon registration"
         );
+    }
+
+    #[test]
+    fn partition_matrix_splits_both_spellings_from_the_rest() {
+        let (matrix, rest) = Scopes::parse(
+            "read urn:matrix:client:api:* write urn:matrix:org.matrix.msc2967.client:device:D1",
+        )
+        .partition_matrix();
+        assert_eq!(
+            matrix.to_string(),
+            "urn:matrix:client:api:* urn:matrix:org.matrix.msc2967.client:device:D1",
+            "the Matrix scopes, in order"
+        );
+        assert_eq!(rest.to_string(), "read write", "the rest, in order");
+        let (none, all) = Scopes::parse("read").partition_matrix();
+        assert!(none.is_empty(), "no Matrix scope");
+        assert_eq!(all.to_string(), "read", "everything else");
     }
 
     #[test]

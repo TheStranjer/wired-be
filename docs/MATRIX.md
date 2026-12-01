@@ -42,6 +42,16 @@ Both spellings are accepted and mean the same. The device id in a
 Password `POST /_matrix/client/v3/login` and `POST /_matrix/client/v3/register`
 also exist.
 
+The frontend's consent approval (`POST /oauth/authorize` with a bearer token)
+may grant the Matrix scopes. Its session token is a trusted app's token with
+`read write follow push`, which never holds `urn:matrix:client:api:*` and can
+never hold the freshly generated `device:<id>` scope, so the Matrix scopes
+(`urn:matrix:` prefix, both spellings) are checked apart from the rest: they
+are approvable when the approving token holds both `read` and `write`, or
+already holds the Matrix API scope. The device scope never needs to be held.
+Every other requested scope must still be covered by the token, and the
+approving token's app must still be trusted.
+
 Password login issues an ordinary OAuth token pair to the internal application
 "Matrix password login", with the Matrix API scope and the scope of one device
 (a given `device_id` is reused and its old token revoked; otherwise a new one is

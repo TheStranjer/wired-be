@@ -60,6 +60,10 @@ mod code_grant;
 mod digest_lifecycle;
 /// The JSON `GET`/`POST /oauth/authorize` a trusted frontend drives.
 mod json_authorize;
+/// The frontend's consent approval of the Matrix scopes: `read` and `write`
+/// suffice, anything less is refused.
+#[cfg(feature = "matrix")]
+mod matrix_approval;
 /// The Matrix scopes: the device a token belongs to, created on every grant,
 /// kept by a refresh and left behind by a revocation.
 mod matrix_device;
