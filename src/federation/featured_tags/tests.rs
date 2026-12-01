@@ -108,6 +108,8 @@ struct Peer {
     /// Where the actor's `featuredTags` points, relative to the origin
     /// unless it is absolute; `None` leaves the property out.
     advertised: Option<String>,
+    /// Whether the actor document says `"suspended": true`.
+    suspended: bool,
 }
 
 /// A body labelled as `ActivityPub` JSON.
@@ -134,6 +136,9 @@ async fn actor(State(peer): State<Peer>) -> axum::response::Response {
             "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nPEM\n-----END PUBLIC KEY-----\n",
         },
     });
+    if peer.suspended {
+        document["suspended"] = json!(true);
+    }
     if let Some(advertised) = &peer.advertised {
         let url = if advertised.starts_with("http") {
             advertised.clone()
@@ -177,12 +182,23 @@ async fn refresh(
     advertised: Option<&str>,
     tags: Vec<&'static str>,
 ) -> (User, tokio::task::JoinHandle<()>) {
+    refresh_as(state, advertised, tags, false).await
+}
+
+/// [`refresh`] against a peer whose actor document carries `suspended`.
+async fn refresh_as(
+    state: &AppState,
+    advertised: Option<&str>,
+    tags: Vec<&'static str>,
+    suspended: bool,
+) -> (User, tokio::task::JoinHandle<()>) {
     let listener = bind().await;
     let base = origin(&listener);
     let peer = Peer {
         base: base.clone(),
         tags,
         advertised: advertised.map(str::to_owned),
+        suspended,
     };
     let server = spawn(
         listener,
@@ -472,5 +488,87 @@ async fn a_refresh_follows_the_casing_the_peer_now_uses() {
         featured_names(&state.db, remote.id).await,
         ["FedLabR4"],
         "the same tag, now in the peer's new casing, is still one row"
+    );
+}
+
+/// Marks the mirror `user_id` as suspended by its origin and reads it back.
+async fn suspend_remote(pool: &PgPool, user_id: Uuid) -> User {
+    let marked = sqlx::query("UPDATE users SET remote_suspended = true WHERE id = $1")
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .expect("the suspension stores")
+        .rows_affected();
+    assert_eq!(marked, 1, "one mirror suspended");
+    crate::models::user::get_by_id(pool, user_id)
+        .await
+        .expect("the mirror reads")
+        .expect("the mirror exists")
+}
+
+/// Features the tag `name` on `user_id`.
+async fn feature_named(pool: &PgPool, user_id: Uuid, name: &str) {
+    let tag = hashtag::find_or_create(pool, name)
+        .await
+        .expect("upserts")
+        .expect("usable");
+    let featured = featured_tag::feature(pool, user_id, &tag)
+        .await
+        .expect("features");
+    assert!(featured.entry().is_some(), "the tag fits");
+}
+
+#[tokio::test]
+async fn a_suspended_actor_fetch_queues_no_tags_sync() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = state(db.pool().clone());
+    let (user, server) = refresh_as(
+        &state,
+        Some("/users/alice/collections/tags"),
+        vec!["fedlab"],
+        true,
+    )
+    .await;
+    server.abort();
+
+    assert!(user.is_suspended(), "the mirror stores the suspension");
+    assert!(
+        queued_syncs(&state.db).await.is_empty(),
+        "a suspended actor's collection is not queued"
+    );
+
+    feature_named(&state.db, user.id, "kept").await;
+    let suspended = suspend_remote(&state.db, user.id).await;
+    enqueue_sync(&state, &suspended, &json!({"id": user.ap_id})).await;
+    assert_eq!(
+        featured_names(&state.db, user.id).await,
+        ["kept"],
+        "a suspended account's stored tags are not cleared"
+    );
+    assert!(queued_syncs(&state.db).await.is_empty(), "nothing queued");
+}
+
+#[tokio::test]
+async fn the_tags_job_skips_a_suspended_account() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = state(db.pool().clone());
+    let bob = remote_user(&state.db, "bob").await;
+    feature_named(&state.db, bob.id, "kept").await;
+    let _suspended = suspend_remote(&state.db, bob.id).await;
+
+    handle_sync(
+        state.clone(),
+        json!({
+            "user_id": bob.id.to_string(),
+            "collection": "http://127.0.0.1:9/users/bob/collections/tags",
+        }),
+    )
+    .await
+    .expect("a suspended account is skipped quietly");
+
+    assert_eq!(
+        featured_names(&state.db, bob.id).await,
+        ["kept"],
+        "the stored set is unchanged"
     );
 }

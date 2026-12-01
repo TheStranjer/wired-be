@@ -19,6 +19,10 @@
 //! [`handle`]) instead, as it does for the pins. Only an absent or inline
 //! `featuredTags`, which touches no network, is applied right away. The
 //! actor `Update` handler runs `sync_remote` inline, inside its own job.
+//!
+//! A suspended account is skipped everywhere, as Mastodon does: its
+//! collections are not read and its stored tags are left as they were. The
+//! origin answers 403 for them anyway.
 
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -123,10 +127,11 @@ pub fn sync_key(user_id: Uuid) -> String {
 /// Syncs the featured tags of the remote `user` after an actor fetch.
 ///
 /// An absent or inline `featuredTags` is applied at once, as it needs no
-/// network. A collection URL is queued as a [`KIND_SYNC`] job. Never fails
-/// the fetch that called it: a refused enqueue is logged.
+/// network. A collection URL is queued as a [`KIND_SYNC`] job. A suspended
+/// account is skipped, and its stored tags are left alone. Never fails the
+/// fetch that called it: a refused enqueue is logged.
 pub(crate) async fn enqueue_sync(state: &AppState, user: &User, document: &Value) {
-    if user.local.get() {
+    if user.local.get() || user.is_suspended() {
         return;
     }
     let reference = document
@@ -163,7 +168,8 @@ pub fn handle(state: AppState, _attempt: AttemptInfo, args: Value) -> HandlerFut
 ///
 /// [`JobError::Discard`] for args no enqueue should have built or an account
 /// that is gone; [`JobError::Retry`] for a failure to load the fetch signer.
-/// A collection that cannot be read is a quiet completion.
+/// A collection that cannot be read, or an account suspended since the job
+/// was queued, is a quiet completion.
 pub async fn handle_sync(state: AppState, args: Value) -> Result<(), JobError> {
     let Some(raw_id) = args.get("user_id").and_then(Value::as_str) else {
         return Err(JobError::Discard(
@@ -181,7 +187,7 @@ pub async fn handle_sync(state: AppState, args: Value) -> Result<(), JobError> {
         ));
     };
     let user = load_user(&state, user_id, "featured tags", false).await?;
-    if user.local.get() {
+    if user.local.get() || user.is_suspended() {
         return Ok(());
     }
     let signer = fetch_signer(&state)

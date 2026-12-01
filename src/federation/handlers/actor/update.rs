@@ -73,8 +73,13 @@ pub(super) async fn apply_update(
 /// advertises, signing the collection fetches the way an actor fetch does.
 ///
 /// Never fails the `Update`: when the fetch signer cannot be built the sync is
-/// skipped and the stored sets stay as they were.
+/// skipped and the stored sets stay as they were. A suspended actor is
+/// skipped the same way, before anything is fetched.
 async fn sync_featured(state: &AppState, updated: &User, document: &Value) {
+    if updated.is_suspended() {
+        debug!(account = %updated.nickname, "a suspended actor; featured sets not synced");
+        return;
+    }
     match fetch_signer(state).await {
         Ok(signer) => {
             featured_tags::sync_remote(state, updated, document, signer.as_ref()).await;

@@ -69,10 +69,11 @@ pub fn sync_key(user_id: Uuid) -> String {
 /// Queues the sync of `user`'s pins when its actor `document` advertises a
 /// `featured` collection.
 ///
-/// Never fails the refresh that called it: a refused enqueue is logged, and
-/// the next refresh queues the sync again.
+/// A suspended account is skipped, and its stored pins are left alone. Never
+/// fails the refresh that called it: a refused enqueue is logged, and the
+/// next refresh queues the sync again.
 pub(crate) async fn enqueue_sync(state: &AppState, user: &User, document: &Value) {
-    if user.local.get() || featured_reference(document).is_none() {
+    if user.local.get() || user.is_suspended() || featured_reference(document).is_none() {
         return;
     }
     let unique_key = sync_key(user.id);
@@ -105,7 +106,8 @@ pub fn handle(state: AppState, _attempt: AttemptInfo, args: Value) -> HandlerFut
 /// [`JobError::Discard`] for args no enqueue should have built or an account
 /// that is gone; [`JobError::Retry`] for a database or network failure that
 /// may pass on a later attempt. An account without a featured collection, or
-/// a collection that cannot be read, is a quiet completion.
+/// a collection that cannot be read, or an account suspended since the job
+/// was queued, is a quiet completion.
 pub async fn handle_sync(state: AppState, args: Value) -> Result<(), JobError> {
     let Some(raw_id) = args.get("user_id").and_then(Value::as_str) else {
         return Err(JobError::Discard(
@@ -118,7 +120,7 @@ pub async fn handle_sync(state: AppState, args: Value) -> Result<(), JobError> {
         )));
     };
     let user = load_user(&state, user_id, "featured pins", false).await?;
-    if user.local.get() {
+    if user.local.get() || user.is_suspended() {
         return Ok(());
     }
     let row = activitypub_actor::get(&state.db, user.id)
