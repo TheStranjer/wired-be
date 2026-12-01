@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use super::{
     dispatch::FederationError,
-    featured_tags::load_collection,
+    featured_tags::{CollectionKind, load_collection},
     fetch_actor::{Signer, fetch_signer},
     fetch_object::resolve_status_as_actor,
     json::{as_array, value_or_id},
@@ -180,7 +180,15 @@ pub(crate) async fn sync(
         debug!(actor = %user.ap_id, "a live pin change is recent; the collection may be cached, pins kept");
         return Ok(());
     }
-    let Some(collection) = load_collection(state, &user.ap_id, featured, signer).await else {
+    let Some(collection) = load_collection(
+        state,
+        &user.ap_id,
+        featured,
+        signer,
+        CollectionKind::Featured,
+    )
+    .await
+    else {
         return Ok(());
     };
     let Some(items) = collection_items(&collection) else {

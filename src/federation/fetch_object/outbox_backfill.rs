@@ -32,7 +32,7 @@ use crate::{
     error::AppResult,
     federation::{
         dispatch::FederationError,
-        featured_tags::load_collection,
+        featured_tags::{CollectionKind, load_collection},
         fetch_actor::fetch_signer,
         json::{as_array, first_type, value_or_id},
         mrf,
@@ -189,7 +189,14 @@ async fn read_outbox(state: &AppState, user: &User) -> Result<Option<Value>, Fed
     let signer = fetch_signer(state)
         .await
         .map_err(|err| FederationError::Transient(format!("no fetch signer: {err}")))?;
-    let page = load_collection(state, &user.ap_id, &Value::String(outbox), signer.as_ref()).await;
+    let page = load_collection(
+        state,
+        &user.ap_id,
+        &Value::String(outbox),
+        signer.as_ref(),
+        CollectionKind::Outbox,
+    )
+    .await;
     if page.is_none() {
         debug!(account = %user.ap_id, "the outbox could not be read");
     }
