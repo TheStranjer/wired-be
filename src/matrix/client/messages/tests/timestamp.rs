@@ -182,7 +182,7 @@ async fn events_the_caller_cannot_see_are_skipped() {
 }
 
 #[tokio::test]
-async fn a_user_who_cannot_see_the_room_finds_nothing() {
+async fn a_user_who_cannot_read_the_room_is_forbidden() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let scene = scene(db.pool()).await;
     let token = Some(scene.bob.token.as_str());
@@ -195,8 +195,46 @@ async fn a_user_who_cannot_see_the_room_finds_nothing() {
     )
     .await;
 
-    assert_error(&forward, StatusCode::NOT_FOUND, "M_NOT_FOUND");
-    assert_error(&backward, StatusCode::NOT_FOUND, "M_NOT_FOUND");
+    assert_error(&forward, StatusCode::FORBIDDEN, "M_FORBIDDEN");
+    assert_error(&backward, StatusCode::FORBIDDEN, "M_FORBIDDEN");
+}
+
+#[tokio::test]
+async fn a_world_readable_room_can_be_searched_by_anyone() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let mut scene = scene(db.pool()).await;
+    let _setting = scene
+        .timeline
+        .visibility("open", &scene.alice.mxid, "world_readable")
+        .await;
+    let token = Some(scene.bob.token.as_str());
+
+    let forward = get(&scene.state, &path(ROOM, "dir=f&ts=0"), token).await;
+
+    assert_eq!(forward.0, StatusCode::OK, "{}", forward.1);
+    assert_eq!(
+        forward.1["event_id"], "$open",
+        "bob sees from the event that opened the room: older ones were shared"
+    );
+}
+
+#[tokio::test]
+async fn a_user_who_left_can_still_search_what_they_could_see() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let mut scene = scene(db.pool()).await;
+    let _leave = scene
+        .timeline
+        .member("alice_leave", &scene.alice.mxid, "leave")
+        .await;
+
+    let answer = get(
+        &scene.state,
+        &path(ROOM, "dir=f&ts=0"),
+        Some(&scene.alice.token),
+    )
+    .await;
+
+    assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
 }
 
 #[tokio::test]

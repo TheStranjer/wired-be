@@ -770,3 +770,34 @@ async fn redacting_an_event_of_an_unknown_room_is_an_error() {
         "no room row, no version to redact by"
     );
 }
+
+#[tokio::test]
+async fn visible_ids_name_only_what_a_server_sees_intact() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool();
+    let mut line = Timeline::new(pool, ROOM, "11").await;
+    let _alice = line.member("alice_join", ALICE, ALICE, "join").await;
+    let orphan = line
+        .insert(&Spec::plain(
+            "orphan",
+            "m.room.message",
+            ALICE,
+            &json!({"body": "x"}),
+        ))
+        .await;
+    let mut conn = pool.acquire().await.expect("a connection");
+
+    let home = server_visible_ids(&mut conn, "home.test", std::slice::from_ref(&orphan))
+        .await
+        .expect("the ids read");
+    let third = server_visible_ids(&mut conn, "third.test", std::slice::from_ref(&orphan))
+        .await
+        .expect("the ids read");
+    let none = server_visible_ids(&mut conn, "home.test", &[])
+        .await
+        .expect("the ids read");
+
+    assert!(home.contains(&orphan.event_id), "a present server sees it");
+    assert!(third.is_empty(), "another server does not");
+    assert!(none.is_empty(), "no events, no ids");
+}

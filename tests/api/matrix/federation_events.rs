@@ -23,6 +23,8 @@ mod acl;
 mod backfill;
 /// Retrieval with `get_missing_events`.
 mod missing;
+/// The event nearest a timestamp.
+mod timestamp;
 
 /// The fake server that owns the rooms, and its user.
 const REMOTE: &str = "remote.test";

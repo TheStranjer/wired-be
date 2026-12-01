@@ -306,6 +306,52 @@ fn redacted(mut event: MatrixEvent, versions: &HashMap<String, String>) -> AppRe
     Ok(event)
 }
 
+/// Whether `server_name` may see each of `events`, in order.
+async fn server_verdicts(
+    conn: &mut PgConnection,
+    server_name: &str,
+    events: &[MatrixEvent],
+) -> AppResult<Vec<bool>> {
+    let views = load_views(&mut *conn, events, |member| {
+        server_of(member) == Some(server_name)
+    })
+    .await?;
+    let present = rooms_with_server(&mut *conn, server_name, events).await?;
+    Ok(events
+        .iter()
+        .zip(&views)
+        .map(|(event, view)| {
+            server_may_see(
+                view.visibility,
+                &view.memberships,
+                present.contains(&event.room_id),
+            )
+        })
+        .collect())
+}
+
+/// The IDs of the events of `events` that `server_name` may see unredacted.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`].
+pub async fn server_visible_ids(
+    conn: &mut PgConnection,
+    server_name: &str,
+    events: &[MatrixEvent],
+) -> AppResult<HashSet<String>> {
+    if events.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let verdicts = server_verdicts(conn, server_name, events).await?;
+    Ok(events
+        .iter()
+        .zip(verdicts)
+        .filter(|(_, seen)| *seen)
+        .map(|(event, _)| event.event_id.clone())
+        .collect())
+}
+
 /// Every event of `events`, in order, redacted where `server_name` may not see it.
 ///
 /// A server sees an event when any of its users could (see the module docs).
@@ -324,22 +370,7 @@ pub async fn filter_for_server(
     if events.is_empty() {
         return Ok(events);
     }
-    let views = load_views(&mut *conn, &events, |member| {
-        server_of(member) == Some(server_name)
-    })
-    .await?;
-    let present = rooms_with_server(&mut *conn, server_name, &events).await?;
-    let verdicts: Vec<bool> = events
-        .iter()
-        .zip(&views)
-        .map(|(event, view)| {
-            server_may_see(
-                view.visibility,
-                &view.memberships,
-                present.contains(&event.room_id),
-            )
-        })
-        .collect();
+    let verdicts = server_verdicts(&mut *conn, server_name, &events).await?;
     let hidden_rooms: Vec<String> = events
         .iter()
         .zip(&verdicts)

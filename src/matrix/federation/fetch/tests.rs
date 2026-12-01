@@ -4,6 +4,7 @@
 
 mod collections;
 mod support;
+mod timestamp;
 
 use std::sync::Arc;
 

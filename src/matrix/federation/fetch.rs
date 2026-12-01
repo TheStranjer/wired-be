@@ -3,8 +3,8 @@
 //! When an event refers to `prev_events` or `auth_events` we do not have, or
 //! we need the state at an event, a server in the room is asked. A
 //! [`Fetcher`] has one method per endpoint of the Server-Server API
-//! (`/event`, `/state_ids`, `/state`, `/get_missing_events`, `/event_auth`
-//! and `/backfill`). Each takes the candidate destinations and tries them in
+//! (`/event`, `/state_ids`, `/state`, `/get_missing_events`, `/event_auth`,
+//! `/backfill` and `/timestamp_to_event`). Each takes the candidate destinations and tries them in
 //! order: a destination that is backing off
 //! ([`FederationClient::is_backing_off`]) is skipped, and the first one that
 //! answers with usable data wins. [`FetchError::Exhausted`] says why each
@@ -28,6 +28,7 @@
 //! `synapse/federation/federation_client.py`.
 
 mod error;
+mod timestamp;
 mod verify;
 
 #[cfg(test)]
@@ -46,7 +47,10 @@ use super::{
 };
 use crate::matrix::{events::builder::Pdu, room_version::SupportedRoomVersion};
 
-pub use self::error::{Attempt, AttemptError, FetchError, PduError};
+pub use self::{
+    error::{Attempt, AttemptError, FetchError, PduError},
+    timestamp::{TimestampHit, TimestampRequest},
+};
 
 /// The path of the federation API's `v1` endpoints.
 const V1: &str = "/_matrix/federation/v1";
