@@ -44,7 +44,7 @@
 
 mod join;
 mod leave;
-mod remote_invite;
+pub(in crate::matrix::client) mod remote_invite;
 #[cfg(test)]
 mod tests;
 
@@ -118,15 +118,15 @@ pub fn router(state: &AppState) -> Router<AppState> {
 }
 /// Who does what to whom, and why.
 #[derive(Clone, Copy, Debug)]
-struct Change<'a> {
+pub(in crate::matrix::client) struct Change<'a> {
     /// The room.
-    room_id: &'a str,
+    pub(in crate::matrix::client) room_id: &'a str,
     /// The user who sends the event.
-    sender: &'a str,
+    pub(in crate::matrix::client) sender: &'a str,
     /// The user the event is about: its `state_key`.
-    target: &'a str,
+    pub(in crate::matrix::client) target: &'a str,
     /// The reason given, if any.
-    reason: Option<&'a str>,
+    pub(in crate::matrix::client) reason: Option<&'a str>,
 }
 
 /// What a change does to the target's membership.
@@ -338,11 +338,31 @@ async fn profile_fields(state: &AppState, target: &str) -> Result<Map<String, Va
 }
 
 /// Whether `target` lives on this server.
-fn is_local(state: &AppState, target: &OwnedUserId) -> bool {
+pub(in crate::matrix::client) fn is_local(state: &AppState, target: &OwnedUserId) -> bool {
     target
         .server_name()
         .as_str()
         .eq_ignore_ascii_case(&state.config.matrix.server_name)
+}
+
+/// Invites `target`, a user on another server, with `extra` fields in the event content.
+///
+/// The invite is built, countersigned by the target's server and stored only
+/// in the countersigned form, see [`remote_invite::countersign`].
+///
+/// # Errors
+///
+/// As [`invite`] for a remote target. Nothing is stored on an error.
+pub(in crate::matrix::client) async fn invite_remote(
+    state: &AppState,
+    clock: &dyn EventClock,
+    change: &Change<'_>,
+    target: &OwnedUserId,
+    extra: Map<String, Value>,
+) -> Result<(), MatrixError> {
+    let built = prepare(state, clock, Action::Invite, change, extra).await?;
+    let signed = remote_invite::countersign(state, &built, target.server_name().as_str()).await?;
+    store(state, &signed).await
 }
 
 /// Invites `target`.
@@ -369,10 +389,7 @@ async fn invite(
         let fields = profile_fields(state, change.target).await?;
         let _event = send(state, clock, Action::Invite, change, fields).await?;
     } else {
-        let built = prepare(state, clock, Action::Invite, change, Map::new()).await?;
-        let signed =
-            remote_invite::countersign(state, &built, target.server_name().as_str()).await?;
-        store(state, &signed).await?;
+        invite_remote(state, clock, change, target, Map::new()).await?;
     }
     Ok(())
 }

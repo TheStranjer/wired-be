@@ -81,6 +81,8 @@ pub(super) struct Step {
     pub(super) content: Value,
     /// Whether the room's new alias is made just before this event is sent.
     pub(super) claims_alias: bool,
+    /// Whether the event invites the user named by its state key.
+    pub(super) is_invite: bool,
 }
 
 impl Step {
@@ -91,6 +93,15 @@ impl Step {
             state_key: state_key.to_owned(),
             content,
             claims_alias: false,
+            is_invite: false,
+        }
+    }
+
+    /// The invite of `invitee` with `content`.
+    fn invite(invitee: &str, content: Value) -> Self {
+        Self {
+            is_invite: true,
+            ..Self::new(MEMBER, invitee, content)
         }
     }
 
@@ -364,7 +375,7 @@ fn invite_steps(invitees: &[String], is_direct: bool) -> Vec<Step> {
             if is_direct && let Some(object) = content.as_object_mut() {
                 let _previous = object.insert("is_direct".to_owned(), json!(true));
             }
-            Step::new(MEMBER, invitee, content)
+            Step::invite(invitee, content)
         })
         .collect()
 }
@@ -612,6 +623,11 @@ mod tests {
             "the flag is on the invite"
         );
         assert_eq!(invite.state_key, BOB, "the invitee is the target");
+        assert!(invite.is_invite, "the step is marked as an invite");
+        assert!(
+            direct.steps.iter().filter(|step| step.is_invite).count() == 1,
+            "only the invite is marked"
+        );
         assert_eq!(
             plain.steps.last().expect("an invite").content,
             json!({"membership": "invite"}),

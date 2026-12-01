@@ -46,7 +46,7 @@ use crate::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(in crate::matrix::client) mod tests;
 
 /// The path of the federation API's `v2` endpoints.
 const V2: &str = "/_matrix/federation/v2";
