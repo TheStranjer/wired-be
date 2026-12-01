@@ -37,7 +37,7 @@ use crate::{
         state::StateMap,
     },
     models::{
-        matrix_partial_state,
+        matrix_invite_room_state, matrix_partial_state,
         matrix_room::{self, NewMatrixRoom},
     },
     state::AppState,
@@ -183,5 +183,17 @@ pub(super) async fn store(state: &AppState, accepted: &Accepted) -> Result<(), F
         }
     }
     let before = state_map(&accepted.state, &rejected)?;
-    persist_join(state, accepted, before).await
+    persist_join(state, accepted, before).await?;
+    forget_invite(state, accepted).await
+}
+
+/// Drops the stored invite of the joined user: the join answers it.
+async fn forget_invite(state: &AppState, accepted: &Accepted) -> Result<(), Failure> {
+    let Some(user_id) = field(&accepted.join, "state_key") else {
+        return Ok(());
+    };
+    matrix_invite_room_state::delete(&state.db, &accepted.room_id, user_id)
+        .await
+        .map(drop)
+        .map_err(internal)
 }

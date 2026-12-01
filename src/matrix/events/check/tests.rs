@@ -338,10 +338,8 @@ async fn an_outlier_skips_the_current_state_check() {
     assert_eq!(verdict, Verdict::Accepted, "no check 3 for an outlier");
 }
 
-#[tokio::test]
-async fn a_room_without_current_state_cannot_soft_fail_an_event() {
-    let db = crate::test_db::test_db().await.expect("test database slot");
-    let state = room(db.pool()).await;
+/// Empties the room's current state, as it is on a server that has none yet.
+async fn empty_current(pool: &PgPool) {
     let emptied: Vec<StateChange<'_>> = BASE
         .iter()
         .map(|(kind, state_key, _)| StateChange {
@@ -350,11 +348,45 @@ async fn a_room_without_current_state_cannot_soft_fail_an_event() {
             event_id: None,
         })
         .collect();
-    let mut conn = db.pool().acquire().await.expect("a connection");
+    let mut conn = pool.acquire().await.expect("a connection");
     matrix_room_state::apply_current_state_delta(&mut conn, ROOM, &emptied)
         .await
         .expect("the current state is emptied");
-    drop(conn);
+}
+
+#[tokio::test]
+async fn a_current_state_holding_only_an_invite_cannot_soft_fail_an_event() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = room(db.pool()).await;
+    empty_current(db.pool()).await;
+    put(
+        db.pool(),
+        Spec {
+            name: "bob_invite",
+            kind: "m.room.member",
+            state_key: Some(BOB),
+            sender: ALICE,
+            content: json!({ "membership": "invite" }),
+            auth: &["create", "power_levels", "alice_join"],
+        },
+    )
+    .await;
+    set_current(db.pool(), &[("m.room.member", BOB, "bob_invite")]).await;
+    let verdict = run(db.pool(), &message(BOB, &BOB_AUTH), false, &state)
+        .await
+        .expect("the checks run");
+    assert_eq!(
+        verdict,
+        Verdict::Accepted,
+        "an invite stub is no state to be stale against"
+    );
+}
+
+#[tokio::test]
+async fn a_room_without_current_state_cannot_soft_fail_an_event() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = room(db.pool()).await;
+    empty_current(db.pool()).await;
     let verdict = run(db.pool(), &message(BOB, &BOB_AUTH), false, &state)
         .await
         .expect("the checks run");
