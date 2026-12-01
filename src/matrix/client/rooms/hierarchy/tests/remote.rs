@@ -169,3 +169,25 @@ async fn a_restricted_remote_room_is_shown_to_members_of_an_allowed_room() {
         "bob is in none of the allowed rooms"
     );
 }
+
+#[tokio::test]
+async fn a_remote_room_that_is_not_a_space_is_not_followed() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = federating_state(db.pool(), Arc::new(ManualClock::new()));
+    let alice = signed(db.pool(), &state, "hr_plain").await;
+    let mock = start().await;
+    let (far, deep) = ("!far:remote.test", "!deep:remote.test");
+    let mut plain = remote_room(far, "public", &[], &[deep]);
+    if let Some(fields) = plain.as_object_mut() {
+        drop(fields.remove("room_type"));
+    }
+    mock.answer(far, 200, answer_for(&plain, &[]));
+    let space = public_space(&state, &alice, "Top").await;
+    link_remote(&state, &alice, &space, (far, &mock)).await;
+
+    let answer = walk(&state, &alice, &space).await;
+
+    assert_eq!(ids(&answer), [space, far.to_owned()], "{answer}");
+    assert_eq!(answer["rooms"][1]["children_state"], json!([]), "no links");
+    assert_eq!(mock.asked(), [far], "the child was never asked for");
+}

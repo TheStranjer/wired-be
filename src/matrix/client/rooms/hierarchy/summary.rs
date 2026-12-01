@@ -11,6 +11,10 @@
 //! public or restricted room; the requesting server filters further for its
 //! users.
 //!
+//! Only a space has children: the `m.space.child` events of a room whose
+//! `m.room.create` `type` is not `m.space` are ignored, so such a room is shown
+//! with an empty `children_state` and the walk does not follow its links.
+//!
 //! A room this server is not in is asked of the servers its link names, by
 //! [`fetch_remote_hierarchy`].
 
@@ -27,6 +31,8 @@ use crate::{
 
 /// The type of the event that holds a room's creation content.
 const CREATE: &str = "m.room.create";
+/// The `type` of a space in the content of its create event.
+const SPACE: &str = "m.space";
 /// The `history_visibility` value that opens a room to everyone.
 const WORLD_READABLE: &str = "world_readable";
 /// The `guest_access` value that lets guests join.
@@ -224,6 +230,9 @@ async fn remote_summary(
     if !visible {
         return Ok(None);
     }
+    if json.get("room_type").and_then(Value::as_str) != Some(SPACE) {
+        return Ok(Some(without_children(json)));
+    }
     let stripped = json
         .get("children_state")
         .and_then(Value::as_array)
@@ -232,6 +241,17 @@ async fn remote_summary(
         json,
         children: stripped,
     }))
+}
+
+/// The summary of a room that is not a space: `json` with no `children_state` and no links.
+fn without_children(mut json: Value) -> Summary {
+    if let Some(fields) = json.as_object_mut() {
+        fields.extend([("children_state".to_owned(), json!([]))]);
+    }
+    Summary {
+        json,
+        children: Vec::new(),
+    }
 }
 
 /// What this server knows of the room `room_id` for `requester`.
@@ -254,8 +274,13 @@ pub async fn local_summary(
     if !can_see(state, requester, room_id, &access).await? {
         return Ok(Local::Hidden);
     }
-    let links = children::of_room(state, room_id, suggested_only).await?;
-    let json = entry_json(state, room_id, &access, &links).await?;
+    let create = content_of(state, room_id, CREATE).await?;
+    let links = if text(&create, "type").as_deref() == Some(SPACE) {
+        children::of_room(state, room_id, suggested_only).await?
+    } else {
+        Vec::new()
+    };
+    let json = entry_json(state, room_id, &access, (&create, &links)).await?;
     Ok(Local::Visible(Summary {
         json,
         children: links,
@@ -288,9 +313,8 @@ async fn entry_json(
     state: &AppState,
     room_id: &str,
     access: &Access,
-    links: &[Link],
+    (create, links): (&Value, &[Link]),
 ) -> AppResult<Value> {
-    let create = content_of(state, room_id, CREATE).await?;
     let name = content_of(state, room_id, "m.room.name").await?;
     let topic = content_of(state, room_id, "m.room.topic").await?;
     let alias = content_of(state, room_id, "m.room.canonical_alias").await?;
@@ -310,7 +334,7 @@ async fn entry_json(
         "join_rule": access.join_rule,
         "world_readable": access.world_readable,
         "guest_can_join": text(&guests, "guest_access").as_deref() == Some(CAN_JOIN),
-        "room_type": text(&create, "type"),
+        "room_type": text(create, "type"),
         "encryption": text(&encryption, "algorithm"),
         "allowed_room_ids": (!access.allowed_room_ids.is_empty()).then_some(&access.allowed_room_ids),
         "children_state": stripped,
@@ -399,6 +423,15 @@ mod tests {
         ));
         assert!(!remote_open_to_all(&json!({"join_rule": "invite"})));
         assert!(!remote_open_to_all(&json!({})));
+    }
+
+    #[test]
+    fn a_room_that_is_not_a_space_has_no_links() {
+        let link = json!({"type": "m.space.child", "state_key": "!c:x.test"});
+        let plain = without_children(json!({"room_id": "!r:x.test", "children_state": [link]}));
+        assert_eq!(plain.json["children_state"], json!([]), "no state");
+        assert!(plain.children.is_empty(), "no links");
+        assert_eq!(plain.json["room_id"], json!("!r:x.test"), "the rest stays");
     }
 
     #[test]
