@@ -29,7 +29,10 @@ use serde_json::{Value, json};
 use tracing::debug;
 use uuid::Uuid;
 
-use super::media::{NewUpload, store_upload};
+use super::{
+    account_events::queue_profile_fanout,
+    media::{NewUpload, store_upload},
+};
 use crate::{
     api::accounts::avatar_update::replace_avatar,
     error::{AppError, AppResult},
@@ -71,6 +74,11 @@ async fn live_account(
     Ok(account.filter(|found| found.deactivated_at.is_none()))
 }
 
+/// The `mxc://` avatar Matrix serves for `user` now, if any.
+async fn current_mxc(state: &AppState, user: &User) -> AppResult<Option<String>> {
+    matrix_profile::avatar_mxc(&state.db, user.id).await
+}
+
 /// Queues an avatar sync for `user` when their `WiredBE` avatar is not the one Matrix is in step with.
 ///
 /// Does nothing for an account without a live Matrix identity. The sync runs
@@ -110,8 +118,22 @@ pub fn handle_sync(state: AppState, _attempt: AttemptInfo, args: Value) -> Handl
         const JOB: &str = "matrix avatar sync";
         let args: SyncArgs = parse_args(&args, JOB)?;
         let user = load_user(&state, args.user_id, JOB, true).await?;
+        let before = current_mxc(&state, &user)
+            .await
+            .map_err(|err| retry(JOB, &err))?;
         match sync_to_matrix(&state, &user).await {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                // A new avatar is a new profile: tell the rooms the user is in.
+                let after = current_mxc(&state, &user)
+                    .await
+                    .map_err(|err| retry(JOB, &err))?;
+                if after != before {
+                    queue_profile_fanout(&state, &user)
+                        .await
+                        .map_err(|err| retry(JOB, &err))?;
+                }
+                Ok(())
+            }
             Err(AppError::NotFound) => Err(JobError::Discard(format!(
                 "{JOB}: the avatar file of {} is gone",
                 user.id
@@ -219,7 +241,8 @@ pub async fn adopt_avatar(state: &AppState, user: &User, mxc: &str) -> AppResult
             Err(err) => return Err(err),
         }
     }
-    matrix_profile::set_avatar_mxc(&state.db, user.id, mxc).await
+    matrix_profile::set_avatar_mxc(&state.db, user.id, mxc).await?;
+    queue_profile_fanout(state, user).await
 }
 
 #[cfg(test)]

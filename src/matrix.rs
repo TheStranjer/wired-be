@@ -10,6 +10,7 @@
 //! (404) and a wrong method (405). The `/_synapse` family holds the
 //! shared-secret registration only while a secret is configured.
 
+pub mod account_events;
 pub mod auth;
 pub mod avatar_sync;
 pub mod client;

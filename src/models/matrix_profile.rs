@@ -123,10 +123,47 @@ where
     Ok(())
 }
 
+/// Deletes the profile row of `user_id`, avatar and sync marker both.
+///
+/// Returns whether a row went. Used when an account is erased.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn clear<'e, E>(executor: E, user_id: Uuid) -> AppResult<bool>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let removed = sqlx::query("DELETE FROM matrix_profiles WHERE user_id = $1")
+        .bind(user_id)
+        .execute(executor)
+        .await?
+        .rows_affected();
+    Ok(removed == 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_fixtures::local_user;
+
+    /// Clearing removes the row, and clearing again reports nothing removed.
+    #[tokio::test]
+    async fn clear_removes_the_row() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let user = local_user(db.pool(), "matrix_profile_clear").await;
+        set_avatar_mxc(db.pool(), user.id, "mxc://test.example/one")
+            .await
+            .expect("set");
+
+        let first = clear(db.pool(), user.id).await.expect("clear");
+        let second = clear(db.pool(), user.id).await.expect("clear again");
+
+        assert!(first, "a row went");
+        assert!(!second, "nothing left to remove");
+        assert_eq!(get(db.pool(), user.id).await.expect("read"), None, "gone");
+    }
 
     /// No row reads as no avatar; a set avatar reads back and is replaced by the next.
     #[tokio::test]
