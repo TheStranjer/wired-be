@@ -1,9 +1,11 @@
 //! Storing a verified join: the room, its events as outliers, then the join.
 //!
 //! The room is recorded with its version first, so its events have a room to
-//! belong to. The auth chain is persisted before the state, and each of them
-//! in the order of its events' auth events (see [`auth_order`]), as outliers:
-//! an outlier is checked against its own auth events only and moves nothing.
+//! belong to. The auth chain and the state are persisted as one set, in the
+//! order of its events' auth events (see [`auth_order`]), as outliers: a
+//! resident server leaves out of the chain what is in the state, so the two
+//! only make sense together. An outlier is checked against its own auth
+//! events only and moves nothing.
 //! The room's state at the join is the state the server returned, minus
 //! events that were rejected. The join is then persisted as an ordinary
 //! event with that state as its context, which makes it the room's only
@@ -167,17 +169,16 @@ pub(super) async fn store(state: &AppState, accepted: &Accepted) -> Result<(), F
         .iter()
         .map(|pdu| pdu.event_id.as_str())
         .collect();
-    let chain = auth_order(accepted.chain.clone());
-    let state_only = auth_order(
+    let mut events = accepted.chain.clone();
+    events.extend(
         accepted
             .state
             .iter()
             .filter(|pdu| !in_chain.contains(pdu.event_id.as_str()))
-            .cloned()
-            .collect(),
+            .cloned(),
     );
     let mut rejected = HashSet::new();
-    for pdu in chain.iter().chain(&state_only) {
+    for pdu in &auth_order(events) {
         if !persist_outlier(state, accepted.version, pdu).await? {
             let _new: bool = rejected.insert(pdu.event_id.clone());
         }
