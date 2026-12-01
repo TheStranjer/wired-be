@@ -399,6 +399,7 @@ async fn a_redacted_state_event_stays_in_the_state_with_redacted_content() {
             requesting_device: None,
             transaction: None,
             previous_state: None,
+            membership: None,
             redaction: Some(EventRef {
                 event_id: &redact.event_id,
                 pdu: &redaction_pdu,

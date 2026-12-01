@@ -5,7 +5,9 @@
 //! room version each event's redaction algorithm needs and the redaction event
 //! of every redacted event, in two batched reads, so an endpoint returning
 //! many events does not query per event. It also bundles the aggregations of
-//! the events ([`bundled_for`]), once for the whole batch.
+//! the events ([`bundled_for`]), once for the whole batch. The state events'
+//! replaced events and the viewer's membership at each event come from the
+//! state groups ([`StateContext`]), also in a batch.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -16,6 +18,7 @@ use sqlx::PgConnection;
 use super::{
     aggregations::{Viewer, bundled_for},
     client_format::{EventRef, SerializeContext, StoredTransaction, to_client_event},
+    state_context::StateContext,
 };
 use crate::{
     error::{AppError, AppResult},
@@ -47,7 +50,7 @@ pub async fn render_events(
         transactions: HashMap::new(),
         bundles: bundles_of(conn, viewer, events, now_ms).await?,
     };
-    render_with(conn, viewer.device_id, &extras, events, now_ms).await
+    render_with(conn, viewer, &extras, events, now_ms).await
 }
 
 /// The device and user whose own events carry their `unsigned.transaction_id`.
@@ -82,7 +85,7 @@ pub async fn render_events_for(
         transactions,
         bundles: bundles_of(conn, viewer, events, now_ms).await?,
     };
-    render_with(conn, Some(requester.device_id), &extras, events, now_ms).await
+    render_with(conn, viewer, &extras, events, now_ms).await
 }
 
 /// What rendering adds to events beyond their stored form.
@@ -116,7 +119,7 @@ async fn bundles_of(
 /// As [`render_events`].
 pub(super) async fn render_with(
     conn: &mut PgConnection,
-    device_id: Option<&str>,
+    viewer: Viewer<'_>,
     extras: &Extras,
     events: &[MatrixEvent],
     now_ms: i64,
@@ -143,14 +146,16 @@ pub(super) async fn render_with(
             .map(|event| (event.event_id.clone(), event))
             .collect()
     };
+    let state = StateContext::load(&mut *conn, Some(viewer.user_id), events).await?;
     let lookups = Lookups {
         versions: &versions,
         redactions: &redactions,
+        state: &state,
         extras,
     };
     events
         .iter()
-        .map(|event| render_one(event, &lookups, device_id, now_ms))
+        .map(|event| render_one(event, &lookups, viewer.device_id, now_ms))
         .collect()
 }
 
@@ -160,6 +165,8 @@ struct Lookups<'a> {
     versions: &'a HashMap<String, String>,
     /// The redaction events of the redacted events, by event ID.
     redactions: &'a HashMap<String, MatrixEvent>,
+    /// The replaced events and memberships of the events.
+    state: &'a StateContext,
     /// The transaction ids and bundles to add.
     extras: &'a Extras,
 }
@@ -201,6 +208,11 @@ fn render_one(
             event_id: id,
             pdu: stored,
         });
+    let previous_pdu = lookups
+        .state
+        .previous(&event.event_id)
+        .map(|previous| pdu_of(previous).map(|bytes| (previous.event_id.as_str(), bytes)))
+        .transpose()?;
     let ctx = SerializeContext {
         event_id: &event.event_id,
         room_id: &event.room_id,
@@ -213,7 +225,11 @@ fn render_one(
                 device_id: device,
                 txn_id,
             }),
-        previous_state: None,
+        previous_state: previous_pdu.as_ref().map(|(prev_id, prev_pdu)| EventRef {
+            event_id: prev_id,
+            pdu: prev_pdu,
+        }),
+        membership: lookups.state.membership(&event.event_id),
         redaction,
         bundled_aggregations: lookups.extras.bundles.get(&event.event_id),
     };

@@ -70,8 +70,50 @@ ON CONFLICT (event_id) DO NOTHING";
 const GROUPS_AFTER_SQL: &str =
     "SELECT event_id, state_after FROM matrix_event_state WHERE event_id = ANY($1)";
 
+/// [`entries_at`]: for each looked-up event, the entry of its key in the state
+/// group after (`$4` true) or before the event, found by walking the group's chain.
+const ENTRIES_AT_SQL: &str = "WITH RECURSIVE wanted AS (
+    SELECT w.event_id, w.kind, w.state_key,
+           CASE WHEN $4 THEN es.state_after ELSE es.state_before END AS grp
+      FROM unnest($1::text[], $2::text[], $3::text[]) AS w(event_id, kind, state_key)
+      JOIN matrix_event_state AS es ON es.event_id = w.event_id
+), chain(event_id, kind, state_key, id, prev_group, distance) AS (
+    SELECT wanted.event_id, wanted.kind, wanted.state_key, groups.id, groups.prev_group, 0
+      FROM wanted
+      JOIN matrix_state_groups AS groups ON groups.id = wanted.grp
+    UNION ALL
+    SELECT chain.event_id, chain.kind, chain.state_key, groups.id, groups.prev_group,
+           chain.distance + 1
+      FROM chain
+      JOIN matrix_state_groups AS groups ON groups.id = chain.prev_group
+)
+SELECT wanted.event_id, found.event_id
+  FROM wanted
+  LEFT JOIN LATERAL (
+        SELECT entries.event_id
+          FROM chain
+          JOIN matrix_state_group_entries AS entries
+            ON entries.state_group = chain.id
+           AND entries.\"type\" = chain.kind
+           AND entries.state_key = chain.state_key
+         WHERE chain.event_id = wanted.event_id
+         ORDER BY chain.distance
+         LIMIT 1
+  ) AS found ON TRUE";
+
 /// One row of the state query: `(type, state key, event id)`.
 type EntryRow = (String, String, String);
+
+/// The state entry [`entries_at`] looks up for an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntryLookup<'a> {
+    /// The event whose surrounding state is read.
+    pub event_id: &'a str,
+    /// The event type of the entry.
+    pub kind: &'a str,
+    /// The state key of the entry.
+    pub state_key: &'a str,
+}
 
 /// Which side of an event [`state_for_event`] reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,6 +283,37 @@ pub async fn groups_after<'e, E: PgExecutor<'e>>(
 ) -> AppResult<BTreeMap<String, i64>> {
     let rows = sqlx::query_as::<_, (String, i64)>(GROUPS_AFTER_SQL)
         .bind(event_ids)
+        .fetch_all(executor)
+        .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// The event each lookup's state key holds in the state around its event.
+///
+/// One query for the whole batch. An event whose state is not recorded is
+/// absent from the answer; an event whose state has no such entry maps to
+/// `None`. At most one lookup per event ID is meaningful.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`].
+pub async fn entries_at<'e, E: PgExecutor<'e>>(
+    executor: E,
+    lookups: &[EntryLookup<'_>],
+    at: StateAt,
+) -> AppResult<BTreeMap<String, Option<String>>> {
+    if lookups.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let after = matches!(at, StateAt::After);
+    let event_ids: Vec<&str> = lookups.iter().map(|lookup| lookup.event_id).collect();
+    let kinds: Vec<&str> = lookups.iter().map(|lookup| lookup.kind).collect();
+    let state_keys: Vec<&str> = lookups.iter().map(|lookup| lookup.state_key).collect();
+    let rows = sqlx::query_as::<_, (String, Option<String>)>(ENTRIES_AT_SQL)
+        .bind(event_ids)
+        .bind(kinds)
+        .bind(state_keys)
+        .bind(after)
         .fetch_all(executor)
         .await?;
     Ok(rows.into_iter().collect())
@@ -591,6 +664,83 @@ mod tests {
                 .expect("reads"),
             None,
             "an event with no recorded state"
+        );
+    }
+
+    #[tokio::test]
+    async fn entries_at_finds_the_entries_of_many_events_in_one_read() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let first = store(
+            &pool,
+            None,
+            &map(&[("m.room.create", "", 1), ("m.room.name", "", 2)]),
+        )
+        .await;
+        let second = store(&pool, Some(first), &map(&[("m.room.name", "", 3)])).await;
+        let third = store(&pool, Some(second), &map(&[("m.room.topic", "", 4)])).await;
+        set_event_state(&pool, "$renamed", first, second)
+            .await
+            .expect("state records");
+        set_event_state(&pool, "$topic", second, third)
+            .await
+            .expect("state records");
+        let lookups = [
+            EntryLookup {
+                event_id: "$renamed",
+                kind: "m.room.name",
+                state_key: "",
+            },
+            EntryLookup {
+                event_id: "$topic",
+                kind: "m.room.topic",
+                state_key: "",
+            },
+            EntryLookup {
+                event_id: "$unrecorded",
+                kind: "m.room.name",
+                state_key: "",
+            },
+        ];
+
+        let before = entries_at(&pool, &lookups, StateAt::Before)
+            .await
+            .expect("reads");
+        assert_eq!(
+            before.get("$renamed"),
+            Some(&Some("$event2:example.test".to_owned())),
+            "the entry of the snapshot before the rename"
+        );
+        assert_eq!(
+            before.get("$topic"),
+            Some(&None),
+            "no topic before the topic event"
+        );
+        assert_eq!(
+            before.get("$unrecorded"),
+            None,
+            "an event without recorded state is absent"
+        );
+
+        let after = entries_at(&pool, &lookups, StateAt::After)
+            .await
+            .expect("reads");
+        assert_eq!(
+            after.get("$renamed"),
+            Some(&Some("$event3:example.test".to_owned())),
+            "the delta's entry after the rename"
+        );
+        assert_eq!(
+            after.get("$topic"),
+            Some(&Some("$event4:example.test".to_owned())),
+            "the entry the topic event wrote"
+        );
+        assert!(
+            entries_at(&pool, &[], StateAt::After)
+                .await
+                .expect("reads")
+                .is_empty(),
+            "no lookups, no answers"
         );
     }
 }

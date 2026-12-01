@@ -53,9 +53,13 @@ pub struct SerializeContext<'a> {
     /// The transaction the event was sent in, as stored; `None` for events
     /// not sent through this server's client API.
     pub transaction: Option<StoredTransaction<'a>>,
-    /// For a state event, the state event it replaces: its content becomes
-    /// `unsigned.prev_content` and its ID `unsigned.replaces_state`.
+    /// For a state event, the state event it replaces.
+    ///
+    /// Its content becomes `unsigned.prev_content` (redacted when the event
+    /// is), its sender `unsigned.prev_sender` and its ID `unsigned.replaces_state`.
     pub previous_state: Option<EventRef<'a>>,
+    /// The requesting user's membership in the room at the event, for `unsigned.membership`.
+    pub membership: Option<&'a str>,
     /// The redaction applied to the event; the caller supplies it whenever the
     /// event's `redacted_by` is set.
     pub redaction: Option<EventRef<'a>>,
@@ -101,11 +105,18 @@ fn unsigned_of(pdu: &CanonicalJsonObject, ctx: SerializeContext<'_>, is_state: b
     if let Some(txn) = by_requester {
         put(&mut unsigned, "transaction_id", json!(txn.txn_id));
     }
+    if let Some(membership) = ctx.membership {
+        put(&mut unsigned, "membership", json!(membership));
+    }
+    if let Some(previous) = ctx.previous_state.filter(|_| is_state) {
+        put_previous(&mut unsigned, previous, ctx);
+    }
     if let Some(redaction) = ctx.redaction {
         let nested = SerializeContext {
             event_id: redaction.event_id,
             transaction: None,
             previous_state: None,
+            membership: None,
             redaction: None,
             bundled_aggregations: None,
             ..ctx
@@ -115,17 +126,27 @@ fn unsigned_of(pdu: &CanonicalJsonObject, ctx: SerializeContext<'_>, is_state: b
             "redacted_because",
             to_client_event(redaction.pdu, nested),
         );
-    } else {
-        if let Some(previous) = ctx.previous_state.filter(|_| is_state) {
-            let content = field(previous.pdu, "content").unwrap_or_else(|| json!({}));
-            put(&mut unsigned, "prev_content", content);
-            put(&mut unsigned, "replaces_state", json!(previous.event_id));
-        }
-        if let Some(bundle) = ctx.bundled_aggregations {
-            put(&mut unsigned, "m.relations", bundle.clone());
-        }
+    } else if let Some(bundle) = ctx.bundled_aggregations {
+        put(&mut unsigned, "m.relations", bundle.clone());
     }
     Value::Object(unsigned)
+}
+
+/// Sets `prev_content`, `prev_sender` and `replaces_state` from the replaced event.
+///
+/// The replaced content is redacted when the event itself is, so a redaction
+/// never reveals what the event replaced.
+fn put_previous(
+    unsigned: &mut Map<String, Value>,
+    previous: EventRef<'_>,
+    ctx: SerializeContext<'_>,
+) {
+    let content = content_of(previous.pdu, ctx.room_version, ctx.redaction.is_some());
+    put(unsigned, "prev_content", content);
+    if let Some(sender) = field(previous.pdu, "sender") {
+        put(unsigned, "prev_sender", sender);
+    }
+    put(unsigned, "replaces_state", json!(previous.event_id));
 }
 
 /// Sets `key` of `map` to `value`.

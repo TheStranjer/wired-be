@@ -237,7 +237,7 @@ pub async fn bundled_for(
         .map(|event| (event.event_id.as_str(), event))
         .collect();
     let events: Vec<MatrixEvent> = to_render.into_values().cloned().collect();
-    let views = render_with(conn, viewer.device_id, &Extras::default(), &events, now_ms).await?;
+    let views = render_with(conn, viewer, &Extras::default(), &events, now_ms).await?;
     let rendered: HashMap<String, Value> = events
         .into_iter()
         .map(|event| event.event_id)
