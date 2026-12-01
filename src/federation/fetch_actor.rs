@@ -51,7 +51,7 @@ pub use lookup::{
 pub use signer::Signer;
 
 pub(crate) use self::{
-    fetch::{ContainmentRules, CrossHost, fetch_contained_document},
+    fetch::{ContainmentRules, CrossHost, fetch_contained_document, fetch_document},
     lookup::is_local_ap_id,
     signer::fetch_signer,
 };

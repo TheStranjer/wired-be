@@ -20,6 +20,7 @@ mod batch;
 mod emojis;
 mod lookup;
 mod pending;
+mod remote_counts;
 mod restricted;
 mod show;
 mod show_by_handle;

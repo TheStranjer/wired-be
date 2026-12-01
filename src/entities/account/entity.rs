@@ -66,15 +66,17 @@ pub struct Account {
     pub header: String,
     /// The non-animated banner: the same URL (no animation split yet).
     pub header_static: String,
-    /// Number of followers (stored counter), or `0` for a viewer other
-    /// than the owner when the count is hidden
-    /// (`visible_followers_count` decides).
+    /// Number of followers (stored counter, or for a remote account the
+    /// count its own server reported), or `0` for a viewer other than the
+    /// owner when the count is hidden (`visible_followers_count` decides).
     pub followers_count: i32,
-    /// Number of follows (stored counter), or `0` for a viewer other than
-    /// the owner when the count is hidden
-    /// (`visible_following_count` decides).
+    /// Number of follows (stored counter, or for a remote account the
+    /// count its own server reported), or `0` for a viewer other than the
+    /// owner when the count is hidden (`visible_following_count` decides).
     pub following_count: i32,
-    /// Number of posted statuses (stored counter).
+    /// Number of posted statuses (stored counter, or for a remote account
+    /// the count its own server reported; `visible_statuses_count`
+    /// decides).
     pub statuses_count: i32,
     /// Date of the newest status as `YYYY-MM-DD`, or `null`.
     pub last_status_at: Option<String>,

@@ -66,6 +66,42 @@ mod tests {
     use super::*;
     use crate::models::user::{Flag, NewUser, insert, test_support::*};
 
+    /// A count the remote server claims never reaches the anti-spam
+    /// preload: it reads what this instance has seen.
+    #[tokio::test]
+    async fn counts_ignore_what_a_remote_server_reports() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let remote = insert(
+            &pool,
+            &NewUser {
+                nickname: "mallory@peer.example".to_owned(),
+                ap_id: "https://peer.example/users/mallory".to_owned(),
+                local: Flag::new(false),
+                domain: Some("peer.example".to_owned()),
+                ..NewUser::default()
+            },
+        )
+        .await
+        .unwrap();
+        let claimed = sqlx::query(
+            "UPDATE users SET remote_followers_count = 1000000, remote_statuses_count = 500000
+              WHERE id = $1",
+        )
+        .bind(remote.id)
+        .execute(&pool)
+        .await
+        .unwrap()
+        .rows_affected();
+        assert_eq!(claimed, 1, "the claim is stored on the one row");
+
+        assert_eq!(
+            counts_by_ap_id(&pool, &remote.ap_id).await.unwrap(),
+            Some((0, 0)),
+            "the author still weighs as new"
+        );
+    }
+
     /// [`counts_by_ap_id`], [`tags_by_ap_id`] and [`local_tags_by_ap_id`]
     /// read the MRF preload facts straight off the row: the counters as
     /// stored, the tags as stored, and the local-only view that a remote

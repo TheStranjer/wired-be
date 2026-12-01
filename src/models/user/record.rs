@@ -194,6 +194,20 @@ pub struct User {
     /// The stored interface locale code, `en` unless the account said
     /// otherwise; read it back with [`preferred_locale`](Self::preferred_locale).
     pub locale: String,
+    /// Follower count the account's own server reports (the `totalItems` of
+    /// its `followers` collection); `None` when unknown or hidden. Apart
+    /// from [`followers_count`](Self::followers_count), which only counts
+    /// what this instance has seen.
+    pub remote_followers_count: Option<i32>,
+    /// Following count the account's own server reports (the `totalItems`
+    /// of its `following` collection); `None` when unknown or hidden.
+    pub remote_following_count: Option<i32>,
+    /// Post count the account's own server reports (the `totalItems` of
+    /// its `outbox` collection); `None` when unknown or hidden.
+    pub remote_statuses_count: Option<i32>,
+    /// When the three `remote_*_count` values were last read; `None` when
+    /// they never were.
+    pub remote_counts_fetched_at: Option<DateTime<Utc>>,
 }
 
 /// [`password_hash`](Self::password_hash) and [`mfa_settings`](Self::mfa_settings)
@@ -266,6 +280,10 @@ impl fmt::Debug for User {
             .field("disabled_at", &self.disabled_at)
             .field("remote_suspended", &self.remote_suspended)
             .field("locale", &self.locale)
+            .field("remote_followers_count", &self.remote_followers_count)
+            .field("remote_following_count", &self.remote_following_count)
+            .field("remote_statuses_count", &self.remote_statuses_count)
+            .field("remote_counts_fetched_at", &self.remote_counts_fetched_at)
             .finish()
     }
 }

@@ -78,6 +78,7 @@ pub mod policy;
 pub mod publisher;
 pub mod quotes;
 pub mod remote_actor;
+pub mod remote_counts;
 pub mod signature;
 pub mod suspended_actor;
 pub mod vocab;

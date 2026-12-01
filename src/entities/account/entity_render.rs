@@ -23,7 +23,7 @@ use super::{
     GROUP_ACTOR_TYPE, JsonBool, MuteExpiresAt,
     helpers::{
         fields_from_json, full_nickname, is_owner_of, nickname_part, profile_image,
-        visible_followers_count, visible_following_count,
+        visible_followers_count, visible_following_count, visible_statuses_count,
     },
     pleroma::pleroma_metadata,
 };
@@ -108,7 +108,7 @@ impl Account {
             header_static: header,
             followers_count: visible_followers_count(user, is_self),
             following_count: visible_following_count(user, is_self),
-            statuses_count: user.statuses_count,
+            statuses_count: visible_statuses_count(user),
             last_status_at: user
                 .last_status_at
                 .map(|at| at.format(DATE_FORMAT).to_string()),

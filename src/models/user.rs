@@ -40,6 +40,7 @@ mod mrf_preload;
 mod new_user;
 mod profile;
 mod record;
+mod remote_counts;
 mod setters;
 
 pub mod admin;
@@ -66,6 +67,7 @@ pub use mrf_preload::{counts_by_ap_id, local_tags_by_ap_id, tags_by_ap_id};
 pub use new_user::NewUser;
 pub use profile::{PleromaPrefs, ProfileFields, update_profile};
 pub use record::User;
+pub use remote_counts::{RemoteCounts, set_remote_counts};
 pub use setters::{
     mark_moved, set_also_known_as, set_email_notifications, set_locale, set_moved_to, set_nickname,
     set_settings_store, update_counts,
