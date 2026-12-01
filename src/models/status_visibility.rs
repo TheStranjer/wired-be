@@ -211,7 +211,42 @@ async fn one_status_admits(
 /// See the [module docs](self) for what `alias` may be.
 pub fn push_visibility_clause(qb: &mut QueryBuilder<Postgres>, viewer: Option<&User>, alias: &str) {
     let _and: &mut _ = qb.push(" AND ");
-    push_visible_expression(qb, viewer, alias, true);
+    push_visible_expression(qb, viewer.map(ViewerRef::from), alias, true);
+}
+
+/// What the SQL shape of the rules reads of a viewer's account: its id and
+/// whether this instance owns it (rule 4).
+///
+/// Lets a statement that holds only a recipient's id (the notification
+/// reads) ask rule by rule what [`push_visibility_clause`] asks of a
+/// loaded [`User`].
+#[derive(Clone, Copy, Debug)]
+pub struct ViewerRef {
+    /// The viewing account's id.
+    pub id: Uuid,
+    /// Whether the account is this instance's own (rule 4's `local` arm).
+    pub local: bool,
+}
+
+impl From<&User> for ViewerRef {
+    /// The id and locality of `user`.
+    fn from(user: &User) -> Self {
+        Self {
+            id: user.id,
+            local: user.local.get(),
+        }
+    }
+}
+
+/// Appends the [`can_view`] expression for the account `viewer` to `qb`.
+///
+/// It is the group [`push_visibility_clause`] appends over the statuses
+/// aliased `alias`, without its leading ` AND `, for a caller that places
+/// it inside its own condition.
+///
+/// See the [module docs](self) for what `alias` may be.
+pub fn push_visible_to(qb: &mut QueryBuilder<Postgres>, viewer: ViewerRef, alias: &str) {
+    push_visible_expression(qb, Some(viewer), alias, true);
 }
 
 /// Keeps exactly the statuses [`can_view`] admits for `viewer`.
@@ -341,7 +376,7 @@ async fn author_or_mentioned(
 /// under alias `rb`, checked with the same expression one level down.
 fn push_visible_expression(
     qb: &mut QueryBuilder<Postgres>,
-    viewer: Option<&User>,
+    viewer: Option<ViewerRef>,
     alias: &str,
     check_original: bool,
 ) {
@@ -394,7 +429,7 @@ fn push_visible_expression(
 /// admits the author, an accepted follower, or a mentioned account (Mastodon
 /// `status_policy.rb:10`, Pleroma `visibility.ex:99-107`); `direct` admits
 /// the author or a mentioned account.
-fn push_visibility_arms(qb: &mut QueryBuilder<Postgres>, viewer: Option<&User>, alias: &str) {
+fn push_visibility_arms(qb: &mut QueryBuilder<Postgres>, viewer: Option<ViewerRef>, alias: &str) {
     let Some(viewer) = viewer else {
         let _anonymous: &mut _ = qb
             .push("( ")
@@ -406,7 +441,7 @@ fn push_visibility_arms(qb: &mut QueryBuilder<Postgres>, viewer: Option<&User>, 
         .push("( ")
         .push(alias)
         .push(".visibility IN ('public','unlisted')");
-    if viewer.local.get() {
+    if viewer.local {
         let _local: &mut _ = qb.push(" OR ").push(alias).push(".visibility = 'local'");
     }
     let _private: &mut _ = qb

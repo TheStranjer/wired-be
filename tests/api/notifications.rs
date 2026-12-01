@@ -25,6 +25,8 @@ mod batch_cap;
 mod dismiss;
 /// The credential and scope gates of every route.
 mod gates;
+/// Notifications naming a status the recipient cannot see are never listed.
+mod hidden_status;
 /// The flat listing: order, shape, cursors, limits, filters and exclusions.
 mod listing;
 /// The Pleroma `read` route and the cascade of a deleted status.

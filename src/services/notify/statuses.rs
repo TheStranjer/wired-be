@@ -26,7 +26,10 @@ use super::{forget, tell, tell_local};
 /// text *and* the author of the status it replies to — receives a
 /// `mention` naming the new status, each once however many ways they were
 /// reached (Pleroma's `maybe_notify_to_recipients` merged into the
-/// mentioned list). A reblog row notifies no mentions: its author's telling
+/// mentioned list), and only when the status is visible to them under
+/// [`status_visibility::can_view`] — an author who blocked a mentioned
+/// account tells them nothing, and neither does a deactivated author. A
+/// reblog row notifies no mentions: its author's telling
 /// is the `reblog` from [`on_reblog`]. `expires` and the delivery schedule
 /// are nobody's business here — an expiring or scheduled post notifies
 /// exactly like a permanent one, at the moment it is created.
@@ -47,7 +50,9 @@ pub async fn on_mention(state: &AppState, row: &StatusRow) {
 /// already name them — but only when the reply is visible to that author
 /// ([`status_visibility::can_view`]): a `private` or `direct` reply that
 /// leaves them out of its audience must not push its text to them. A stored
-/// mention link is the addressing, so those recipients are told as written.
+/// mention link is the addressing, so those recipients pass the same check
+/// as written; one who cannot see the status (its author blocked them) is
+/// not told, since the listings would hide that notification anyway.
 async fn mention_telling(state: &AppState, row: &StatusRow) -> AppResult<()> {
     if row.reblog_of_id.is_some() {
         return Ok(());
@@ -64,6 +69,11 @@ async fn mention_telling(state: &AppState, row: &StatusRow) -> AppResult<()> {
         recipients.push(parent_author);
     }
     for recipient in &recipients {
+        if !recipient.local.get()
+            || !status_visibility::can_view(&state.db, row, Some(recipient)).await?
+        {
+            continue;
+        }
         tell(state, recipient, row.user_id, TYPE_MENTION, Some(row.id)).await?;
     }
     Ok(())
@@ -357,6 +367,44 @@ mod tests {
             facts(pool, alice.id).await,
             vec![(TYPE_MENTION.to_owned(), bob.id, Some(row.id))],
             "a public reply is visible to the parent author, who is told once"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_public_mention_from_an_author_who_blocked_the_recipient_tells_nothing() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        let state = app_state(pool);
+        let alice = local(pool, "bv-alice").await;
+        let carol = local(pool, "bv-carol").await;
+        let mallory = remote(pool, "bv-mallory", "remote.example").await;
+        let _block = crate::models::block::block(pool, BASE, &mallory, &alice)
+            .await
+            .expect("the remote author blocks her");
+
+        let row = status::insert(
+            pool,
+            BASE,
+            &NewStatus {
+                uri: Some(format!("https://remote.example/objects/{}", Uuid::now_v7())),
+                visibility: Visibility::Public,
+                local: false,
+                mentioned_user_ids: vec![alice.id, carol.id],
+                ..NewStatus::local(&mallory, "hello @bv-alice @bv-carol")
+            },
+        )
+        .await
+        .expect("the remote mention inserts");
+        on_mention(&state, &row).await;
+
+        assert!(
+            rows(pool, alice.id).await.is_empty(),
+            "she cannot see the post, so she is not told of it"
+        );
+        assert_eq!(
+            facts(pool, carol.id).await,
+            vec![(TYPE_MENTION.to_owned(), mallory.id, Some(row.id))],
+            "the other mentioned account still is"
         );
     }
 
