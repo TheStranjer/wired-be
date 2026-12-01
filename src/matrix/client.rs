@@ -71,7 +71,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .merge(push_rules::router())
         .merge(pushers::router())
         .merge(relations::router())
-        .merge(media::router())
+        .merge(media::router(state))
         .merge(reports::router())
         .merge(admin::router())
         .merge(versions::router())

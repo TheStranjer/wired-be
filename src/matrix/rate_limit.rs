@@ -9,7 +9,8 @@
 //!
 //! The bucket names are the constants re-exported below
 //! ([`MATRIX_MESSAGE`], [`MATRIX_JOIN`], [`MATRIX_REGISTRATION`],
-//! [`MATRIX_LOGIN`], [`MATRIX_MEDIA_UPLOAD`] and [`MATRIX_REPORT`]); a route attaches the layer
+//! [`MATRIX_LOGIN`], [`MATRIX_MEDIA_UPLOAD`], [`MATRIX_REPORT`] and
+//! [`MATRIX_PREVIEW_URL`]); a route attaches the layer
 //! by constant name, `.layer(matrix_rate_limit(&state, MATRIX_MESSAGE))`.
 //! Registration and login are counted per client address, every other
 //! bucket per user (the user behind a valid bearer token, else the client
@@ -25,8 +26,8 @@ use axum::{
 
 use super::error::MatrixError;
 pub use crate::rate_limit::{
-    MATRIX_JOIN, MATRIX_LOGIN, MATRIX_MEDIA_UPLOAD, MATRIX_MESSAGE, MATRIX_REGISTRATION,
-    MATRIX_REPORT,
+    MATRIX_JOIN, MATRIX_LOGIN, MATRIX_MEDIA_UPLOAD, MATRIX_MESSAGE, MATRIX_PREVIEW_URL,
+    MATRIX_REGISTRATION, MATRIX_REPORT,
 };
 use crate::{
     rate_limit::{Keying, Verdict, Who, count},

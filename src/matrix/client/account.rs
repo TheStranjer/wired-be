@@ -20,6 +20,7 @@ mod tests;
 
 use axum::{
     Json, Router,
+    extract::State,
     routing::{get, post},
 };
 use serde_json::{Value, json};
@@ -64,7 +65,8 @@ async fn whoami(caller: MatrixUser) -> Json<Value> {
 ///
 /// The password can be changed only by an account that has one; an account
 /// that signed up through external login has none.
-fn capabilities_document(caller: &MatrixUser) -> Value {
+/// URL previews follow `MATRIX_URL_PREVIEWS`.
+fn capabilities_document(state: &AppState, caller: &MatrixUser) -> Value {
     json!({
         "m.change_password": {"enabled": caller.user.password_hash.is_some()},
         "m.room_versions": capabilities_room_versions(),
@@ -72,12 +74,13 @@ fn capabilities_document(caller: &MatrixUser) -> Value {
         "m.set_avatar_url": {"enabled": true},
         "m.3pid_changes": {"enabled": false},
         "m.get_login_token": {"enabled": false},
+        "m.preview_url": {"enabled": state.config.matrix.url_previews.get()},
     })
 }
 
 /// `GET /v3/capabilities`: what this server lets the caller do.
-async fn capabilities(caller: MatrixUser) -> Json<Value> {
-    Json(json!({"capabilities": capabilities_document(&caller)}))
+async fn capabilities(State(state): State<AppState>, caller: MatrixUser) -> Json<Value> {
+    Json(json!({"capabilities": capabilities_document(&state, &caller)}))
 }
 
 /// `GET /v3/account/3pid`: the caller's third-party identifiers, always none.

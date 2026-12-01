@@ -15,7 +15,7 @@ use super::{
     defaults::{
         DEFAULT_MATRIX_FEDERATION, DEFAULT_MATRIX_FEDERATION_CONCURRENCY,
         DEFAULT_MATRIX_MAX_JOIN_MEMBERS, DEFAULT_MATRIX_PRESENCE,
-        DEFAULT_MATRIX_STATE_RES_CONCURRENCY,
+        DEFAULT_MATRIX_STATE_RES_CONCURRENCY, DEFAULT_MATRIX_URL_PREVIEWS,
     },
     error::ConfigError,
     exposure::ExposureSettings,
@@ -26,7 +26,7 @@ use super::{
         MATRIX_FEDERATION_CONCURRENCY_VAR, MATRIX_FEDERATION_VAR, MATRIX_MAX_JOIN_MEMBERS_VAR,
         MATRIX_PRESENCE_VAR, MATRIX_REGISTRATION_SHARED_SECRET_VAR, MATRIX_REGISTRATION_VAR,
         MATRIX_SERVER_NAME_VAR, MATRIX_SIGNING_KEY_VAR, MATRIX_STATE_RES_CONCURRENCY_VAR,
-        MATRIX_TRUSTED_KEY_SERVERS_VAR,
+        MATRIX_TRUSTED_KEY_SERVERS_VAR, MATRIX_URL_PREVIEWS_VAR,
     },
 };
 
@@ -90,6 +90,9 @@ pub struct MatrixConfig {
     pub registration_shared_secret: Option<String>,
     /// Whether presence is on, from `MATRIX_PRESENCE`.
     pub presence: Toggle,
+    /// Whether the URL preview endpoint fetches pages, from
+    /// `MATRIX_URL_PREVIEWS`: while off `preview_url` is refused with 404.
+    pub url_previews: Toggle,
     /// Whether the homeserver federates, from `MATRIX_FEDERATION`: while off
     /// nothing goes out and inbound federation is answered with 403.
     pub federation: Toggle,
@@ -118,6 +121,7 @@ impl MatrixConfig {
             registration,
             registration_shared_secret: None,
             presence: Toggle::new(DEFAULT_MATRIX_PRESENCE),
+            url_previews: Toggle::new(DEFAULT_MATRIX_URL_PREVIEWS),
             federation: Toggle::new(DEFAULT_MATRIX_FEDERATION),
             max_join_members: DEFAULT_MATRIX_MAX_JOIN_MEMBERS,
             trusted_key_servers: Vec::new(),
@@ -141,6 +145,7 @@ impl fmt::Debug for MatrixConfig {
                     .map(|_| "<redacted>"),
             )
             .field("presence", &self.presence)
+            .field("url_previews", &self.url_previews)
             .field("federation", &self.federation)
             .field("max_join_members", &self.max_join_members)
             .field("trusted_key_servers", &self.trusted_key_servers)
@@ -210,6 +215,7 @@ where
         registration: registration(lookup, default_registration)?,
         registration_shared_secret: trimmed(lookup, MATRIX_REGISTRATION_SHARED_SECRET_VAR),
         presence: boolean(lookup, MATRIX_PRESENCE_VAR, DEFAULT_MATRIX_PRESENCE)?.into(),
+        url_previews: boolean(lookup, MATRIX_URL_PREVIEWS_VAR, DEFAULT_MATRIX_URL_PREVIEWS)?.into(),
         federation: boolean(lookup, MATRIX_FEDERATION_VAR, DEFAULT_MATRIX_FEDERATION)?.into(),
         max_join_members: positive(
             lookup,
@@ -366,6 +372,7 @@ mod tests {
         assert_eq!(config.signing_key, None);
         assert_eq!(config.registration_shared_secret, None);
         assert!(config.presence.get());
+        assert!(config.url_previews.get(), "previews are on by default");
         assert!(config.federation.get());
         assert_eq!(config.max_join_members, 20_000);
         assert_eq!(config.trusted_key_servers, Vec::<String>::new());
@@ -485,8 +492,9 @@ mod tests {
     #[test]
     fn presence_and_federation_are_booleans() {
         type Pick = fn(&MatrixConfig) -> Toggle;
-        let toggles: [(&'static str, Pick); 2] = [
+        let toggles: [(&'static str, Pick); 3] = [
             (MATRIX_PRESENCE_VAR, |c| c.presence),
+            (MATRIX_URL_PREVIEWS_VAR, |c| c.url_previews),
             (MATRIX_FEDERATION_VAR, |c| c.federation),
         ];
         for (var, pick) in toggles {
@@ -573,6 +581,7 @@ mod tests {
             (MATRIX_SIGNING_KEY_VAR, "garbage"),
             (MATRIX_REGISTRATION_VAR, "invite"),
             (MATRIX_PRESENCE_VAR, "maybe"),
+            (MATRIX_URL_PREVIEWS_VAR, "maybe"),
             (MATRIX_FEDERATION_VAR, "maybe"),
             (MATRIX_MAX_JOIN_MEMBERS_VAR, "many"),
             (MATRIX_TRUSTED_KEY_SERVERS_VAR, "bad host"),

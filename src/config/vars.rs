@@ -351,6 +351,9 @@ pub const MATRIX_REGISTRATION_VAR: &str = "MATRIX_REGISTRATION";
 pub const MATRIX_REGISTRATION_SHARED_SECRET_VAR: &str = "MATRIX_REGISTRATION_SHARED_SECRET";
 /// Environment variable holding whether Matrix presence is on.
 pub const MATRIX_PRESENCE_VAR: &str = "MATRIX_PRESENCE";
+/// Environment variable holding whether the Matrix URL preview endpoint
+/// (`preview_url`) fetches pages: `false` refuses every request.
+pub const MATRIX_URL_PREVIEWS_VAR: &str = "MATRIX_URL_PREVIEWS";
 /// Environment variable holding whether Matrix federates: `false` sends
 /// nothing out and answers inbound federation with 403.
 pub const MATRIX_FEDERATION_VAR: &str = "MATRIX_FEDERATION";

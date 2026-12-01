@@ -102,7 +102,7 @@ endpoints) and `m.login.registration_token`. The clock is the context's `now`.
 `src/matrix/client/account.rs` serves `GET /v3/account/whoami`,
 `GET /v3/capabilities` and `GET /v3/account/3pid` (always `[]`; every write to
 3pids is 403 `M_FORBIDDEN`). `m.change_password` is off for an account with no
-password. `POST /v3/account/password` and `POST /v3/account/deactivate` ask for
+password. `m.preview_url` follows `MATRIX_URL_PREVIEWS`. `POST /v3/account/password` and `POST /v3/account/deactivate` ask for
 `m.login.password` and are refused (403) for an account with no password. A
 password change stores the hash and hands the plaintext to every protocol in one
 transaction, then fires `PasswordChanged`; `logout_devices` (default true)
@@ -506,6 +506,25 @@ tests/api/
   download or thumbnail of a live reservation with no bytes is 504
   `M_NOT_YET_UPLOADED` straight away; `timeout_ms` is accepted and not waited
   on.
+- **`media/preview.rs`.** URL previews: `GET /_matrix/client/v1/media/preview_url`
+  and the deprecated `GET /_matrix/media/v3/preview_url`, both authenticated and
+  counted per user in the `matrix_preview_url` rate-limit bucket (10 per 60 s).
+  The page is fetched and read by the rich media service that makes the
+  fediverse link cards (`services/rich_media`; the cards are unchanged), over
+  the SSRF-guarded `HttpClient` (so `HTTP_ALLOW_PRIVATE_HOSTS` applies, and a
+  refused or unreachable page, an error status, an oversized page or a timeout
+  is 502 `M_UNKNOWN`). The answer is the page's `og:*` tags with `og:title` and
+  `og:description` falling back to `<title>` and the description meta tag. The
+  `og:image` is downloaded through the same client (10 MiB at most, and
+  `UPLOAD_LIMIT_BYTES`), stored in the content repository for the caller and
+  answered as its `mxc://` URI with `og:image:type`, `og:image:width`,
+  `og:image:height` (when the bytes decode) and `matrix:image:size`; an image
+  that cannot be fetched is left out. A page that is not HTML, names no title
+  or is on `RICH_MEDIA_IGNORE_HOSTS` answers `{}`. Answers are cached in
+  `matrix_url_preview` for an hour per URL and hour-long bucket of `ts`
+  (now when absent), errors are not. `MATRIX_URL_PREVIEWS=false` makes the
+  endpoints 403 `M_FORBIDDEN` and the `m.preview_url` capability
+  `{"enabled": false}`. A direct image URL is not previewed (`{}`).
 - **`federation/transactions.rs`, `federation/edu.rs`.** `PUT
   /_matrix/federation/v1/send/{txnId}`. The body's `origin` must be the
   authenticated one (403), and more than 50 PDUs or 100 EDUs is 400. Each
