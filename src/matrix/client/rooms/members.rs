@@ -3,7 +3,9 @@
 //! `members` lists the room's `m.room.member` events, as of now for a joined
 //! caller and as of the caller's leaving for a former member. A sync or
 //! `/messages` token in `at` reads the state of the last event at or before
-//! that stream position instead, which the caller must be allowed to see.
+//! that stream position instead, which the caller must be allowed to see. A
+//! point before any membership (the start of the room) lists the room's first
+//! membership, so the answer is never an empty room.
 //! `joined_members` is the cheap form: the joined users with their profile.
 //!
 //! A caller who is not, and never was, joined gets 403 `M_FORBIDDEN`.
@@ -23,6 +25,7 @@ use chrono::Utc;
 use ruma::{CanonicalJsonObject, events::StateEventType};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use sqlx::PgConnection;
 
 use crate::{
     error::AppError,
@@ -52,6 +55,8 @@ mod tests;
 
 /// The message of the 403 for a caller who is not in the room.
 const NOT_IN_ROOM_MESSAGE: &str = "You aren't a member of the room";
+/// The event type of a membership.
+const MEMBER_TYPE: &str = "m.room.member";
 /// The message of the 403 for a token the caller may not read the room at.
 const NOT_VISIBLE_MESSAGE: &str = "User not allowed to view events in room at token";
 
@@ -143,15 +148,31 @@ async fn member_ids_at(
     if visible.is_empty() {
         return Err(MatrixError::forbidden(NOT_VISIBLE_MESSAGE));
     }
-    let room_state = matrix_state_group::state_for_event(&mut conn, &last.event_id, StateAt::After)
+    let members = member_ids_after(&mut conn, &last.event_id).await?;
+    if !members.is_empty() {
+        return Ok(members);
+    }
+    // The point precedes every membership (a token at the start of the room,
+    // such as the `prev_batch` of a timeline that begins with the create
+    // event): answer with the room's founding membership, not an empty room.
+    match matrix_event::first_of_kind(&mut *conn, room_id, MEMBER_TYPE).await? {
+        Some(first) => member_ids_after(&mut conn, &first.event_id).await,
+        None => Ok(members),
+    }
+}
+
+/// The IDs of the member events in the room state after the event `event_id`.
+async fn member_ids_after(
+    conn: &mut PgConnection,
+    event_id: &str,
+) -> Result<Vec<String>, MatrixError> {
+    let room_state = matrix_state_group::state_for_event(conn, event_id, StateAt::After)
         .await?
-        .ok_or_else(|| {
-            AppError::Internal(format!("event {} has no recorded state", last.event_id))
-        })?;
+        .ok_or_else(|| AppError::Internal(format!("event {event_id} has no recorded state")))?;
     Ok(room_state
         .into_iter()
         .filter(|((kind, _), _)| *kind == StateEventType::RoomMember)
-        .map(|(_, event_id)| event_id.to_string())
+        .map(|(_, member_id)| member_id.to_string())
         .collect())
 }
 

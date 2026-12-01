@@ -3,9 +3,10 @@
 //! With `lazy_load_members`, the room's member events are not sent whole;
 //! the answer carries only the `m.room.member` events of the senders of its
 //! `chunk`, read from the room state at the first event of the chunk. The
-//! server does not track what a device already has: unless the filter sets
-//! `include_redundant_members`, a member event that is itself in the chunk is
-//! left out, as it is already in the response.
+//! server does not track what a device already has, and (like Synapse) does
+//! not leave out a member event because the chunk holds it too: the
+//! requester's own member event is part of `state` whenever they sent an event
+//! of the page, so `include_redundant_members` changes nothing here.
 
 use std::collections::BTreeSet;
 
@@ -73,12 +74,10 @@ impl Lazy<'_> {
         };
         let room_state = self.state_after(first).await?;
         let senders: BTreeSet<&str> = chunk.iter().filter_map(|e| text(e, "sender")).collect();
-        let in_chunk: BTreeSet<&str> = chunk.iter().filter_map(|e| text(e, "event_id")).collect();
         Ok(senders
             .into_iter()
             .filter_map(|sender| room_state.get(&(StateEventType::RoomMember, sender.to_owned())))
             .map(ToString::to_string)
-            .filter(|id| self.filter.include_redundant_members || !in_chunk.contains(id.as_str()))
             .collect())
     }
 }

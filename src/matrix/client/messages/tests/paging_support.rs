@@ -80,6 +80,11 @@ impl Timeline {
 
     /// Stores one event with the room's current state as its state before.
     async fn insert(&mut self, draft: &Draft<'_>) -> MatrixEvent {
+        self.insert_at(draft, None).await
+    }
+
+    /// Stores one event, at topological ordering `depth` when given, else after the last one.
+    async fn insert_at(&mut self, draft: &Draft<'_>, depth: Option<i64>) -> MatrixEvent {
         let (name, kind, key, sender) = (draft.name, draft.kind, draft.key, draft.sender);
         let content = &draft.content;
         self.ts += 1;
@@ -101,8 +106,8 @@ impl Timeline {
             state_key: key,
             sender,
             origin_server_ts: self.ts,
-            depth: self.ts,
-            topological_ordering: self.ts,
+            depth: depth.unwrap_or(self.ts),
+            topological_ordering: depth.unwrap_or(self.ts),
             json: &pdu,
             outlier: false,
             rejected_reason: None,
@@ -174,6 +179,26 @@ impl Timeline {
             content: json!({"msgtype": "m.text", "body": name}),
         };
         let event = self.insert(&draft).await;
+        let mut conn = self.pool.acquire().await.expect("a connection");
+        matrix_state_group::set_event_state(&mut *conn, &event.event_id, self.group, self.group)
+            .await
+            .expect("the state links");
+        event
+    }
+
+    /// Stores a text message `name` from `sender` at topological ordering `depth`.
+    ///
+    /// The depth need not follow the stream order: a fork persisted out of
+    /// order, or a gap filled later, puts an event at any depth.
+    pub(super) async fn message_at(&mut self, name: &str, sender: &str, depth: i64) -> MatrixEvent {
+        let draft = Draft {
+            name,
+            kind: "m.room.message",
+            key: None,
+            sender,
+            content: json!({"msgtype": "m.text", "body": name}),
+        };
+        let event = self.insert_at(&draft, Some(depth)).await;
         let mut conn = self.pool.acquire().await.expect("a connection");
         matrix_state_group::set_event_state(&mut *conn, &event.event_id, self.group, self.group)
             .await

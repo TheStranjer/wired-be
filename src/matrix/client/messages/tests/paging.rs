@@ -103,7 +103,16 @@ async fn backward_paging_walks_to_the_start_of_history() {
         .ok(token, &format!("dir=b&limit=3&from={}", end_of(&second)))
         .await;
     assert_eq!(chunk_ids(&third), ids(&["create"]), "the start of the room");
-    assert!(third.get("end").is_none(), "no end once history runs out");
+    assert!(
+        third.get("end").is_some(),
+        "a page with events has an end, even at the start of the room"
+    );
+
+    let fourth = world
+        .ok(token, &format!("dir=b&limit=3&from={}", end_of(&third)))
+        .await;
+    assert!(chunk_ids(&fourth).is_empty(), "nothing is left");
+    assert!(fourth.get("end").is_none(), "no end once history runs out");
 }
 
 /// Forward paging walks from the start of the room to its newest event.
@@ -129,12 +138,21 @@ async fn forward_paging_walks_to_the_newest_event() {
         .ok(token, &format!("dir=f&limit=3&from={}", end_of(&second)))
         .await;
     assert_eq!(chunk_ids(&third), ids(&["m5"]), "the newest event");
-    assert!(third.get("end").is_none(), "no end at the newest event");
+    assert!(
+        third.get("end").is_some(),
+        "a page with events has an end, even at the newest event"
+    );
+
+    let fourth = world
+        .ok(token, &format!("dir=f&limit=3&from={}", end_of(&third)))
+        .await;
+    assert!(chunk_ids(&fourth).is_empty(), "nothing is newer");
+    assert!(fourth.get("end").is_none(), "no end at the newest event");
 }
 
-/// A page that holds exactly the rest of history has no `end`.
+/// A page that holds exactly the rest of history still has an `end`; the next page is empty.
 #[tokio::test]
-async fn a_page_that_ends_exactly_at_history_has_no_end() {
+async fn a_page_that_ends_exactly_at_history_has_an_end() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let world = World::new(db.pool()).await;
     let mut room = world.room(db.pool(), None).await;
@@ -143,7 +161,12 @@ async fn a_page_that_ends_exactly_at_history_has_no_end() {
 
     let exact = world.ok(token, "dir=b&limit=7").await;
     assert_eq!(chunk_ids(&exact).len(), 7, "all seven events");
-    assert!(exact.get("end").is_none(), "nothing is left, so no end");
+    assert!(exact.get("end").is_some(), "events came, so an end");
+    let beyond = world
+        .ok(token, &format!("dir=b&limit=7&from={}", end_of(&exact)))
+        .await;
+    assert!(chunk_ids(&beyond).is_empty(), "nothing is left");
+    assert!(beyond.get("end").is_none(), "an empty page has no end");
 
     let short = world.ok(token, "dir=b&limit=6").await;
     assert_eq!(chunk_ids(&short).len(), 6, "six events");
@@ -151,7 +174,12 @@ async fn a_page_that_ends_exactly_at_history_has_no_end() {
 
     let default = world.ok(token, "dir=f").await;
     assert_eq!(chunk_ids(&default).len(), 7, "the default limit is 10");
-    assert!(default.get("end").is_none(), "no end after everything");
+    assert!(default.get("end").is_some(), "events came, so an end");
+    let after = world
+        .ok(token, &format!("dir=f&from={}", end_of(&default)))
+        .await;
+    assert!(chunk_ids(&after).is_empty(), "nothing follows");
+    assert!(after.get("end").is_none(), "no end after everything");
 }
 
 /// A sync token pages from the last event at or before it, in both directions.
@@ -182,7 +210,7 @@ async fn sync_tokens_page_in_both_directions() {
         ids(&["m4", "m5"]),
         "forward is after it"
     );
-    assert!(forward.get("end").is_none(), "nothing newer remains");
+    assert!(forward.get("end").is_some(), "events came, so an end");
 }
 
 /// A `/messages` token never includes the event it was made from.
@@ -221,7 +249,12 @@ async fn to_stops_the_walk() {
         ids(&["m5", "m4", "m3"]),
         "back stops at m2"
     );
-    assert!(back.get("end").is_none(), "the walk reached its bound");
+    assert!(back.get("end").is_some(), "events came, so an end");
+    let beyond = world
+        .ok(token, &format!("dir=b&to={stop}&from={}", end_of(&back)))
+        .await;
+    assert!(chunk_ids(&beyond).is_empty(), "the walk reached its bound");
+    assert!(beyond.get("end").is_none(), "an empty page has no end");
 
     let from = encode(&sync_token(&messages[0]));
     let until = encode(&sync_token(&messages[2]));
@@ -350,8 +383,11 @@ async fn visibility_hides_events_from_before_a_join() {
         ids(&["b1", "m3", "bob_join", "create"]),
         "Bob sees what happened since he joined, and the create event from before the setting"
     );
+    let beyond = world
+        .ok(&world.bob.token, &format!("dir=b&from={}", end_of(&seen)))
+        .await;
     assert!(
-        seen.get("end").is_none(),
+        chunk_ids(&beyond).is_empty() && beyond.get("end").is_none(),
         "the hidden rest is not more history"
     );
 
@@ -446,9 +482,9 @@ async fn lazy_loading_sends_the_senders_members() {
     );
 }
 
-/// Member events already in the chunk are left out of `state` unless redundant ones are wanted.
+/// `state` holds the members of the page's senders, the requester's own too, even when the chunk has them.
 #[tokio::test]
-async fn lazy_loading_dedupes_within_the_response() {
+async fn lazy_loading_keeps_members_the_chunk_holds() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let world = World::new(db.pool()).await;
     let mut room = world.room(db.pool(), None).await;
@@ -458,14 +494,15 @@ async fn lazy_loading_dedupes_within_the_response() {
     let token = &world.alice.token;
 
     let lazy = encode(r#"{"lazy_load_members":true}"#);
-    let deduped = world.ok(token, &format!("dir=b&filter={lazy}")).await;
+    let plain = world.ok(token, &format!("dir=b&filter={lazy}")).await;
     assert!(
-        chunk_ids(&deduped).contains(&"alice_join".to_owned()),
+        chunk_ids(&plain).contains(&"alice_join".to_owned()),
         "the member events are in the chunk"
     );
-    assert!(
-        state_ids(&deduped).is_empty(),
-        "so state repeats none of them"
+    assert_eq!(
+        state_ids(&plain),
+        ids(&["alice_join", "bob_join"]),
+        "state still has the members of the senders, the requester's own included"
     );
 
     let redundant = encode(r#"{"lazy_load_members":true,"include_redundant_members":true}"#);
@@ -473,8 +510,39 @@ async fn lazy_loading_dedupes_within_the_response() {
     assert_eq!(
         state_ids(&repeated),
         ids(&["alice_join", "bob_join"]),
-        "redundant members are sent when asked for"
+        "asking for redundant members changes nothing"
     );
+}
+
+/// A sync-token page whose only sender is the requester carries the requester's member (Complement `TestRoomMessagesLazyLoadingLocalUser`).
+#[tokio::test]
+async fn lazy_loading_sends_the_requesters_own_member() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = World::new(db.pool()).await;
+    let mut room = world.room(db.pool(), None).await;
+    let joined = room.message("m0", &world.who("alice")).await;
+    let _later = alice_says(&world, &mut room, &["m1"]).await;
+    let from = encode(&sync_token(&joined));
+    let lazy = encode(r#"{"lazy_load_members":true}"#);
+
+    let body = world
+        .ok(
+            &world.alice.token,
+            &format!("dir=b&filter={lazy}&from={from}"),
+        )
+        .await;
+
+    assert_eq!(
+        chunk_ids(&body),
+        ids(&["m0", "alice_join", "create"]),
+        "the history up to the token"
+    );
+    assert_eq!(
+        state_ids(&body),
+        ids(&["alice_join"]),
+        "only Alice's member"
+    );
+    assert_eq!(body["state"][0]["content"]["membership"], "join", "a join");
 }
 
 /// A caller who never joined the room is refused, even if invited.

@@ -226,6 +226,8 @@ struct World {
     dave: String,
     /// Erin's token: never in the room.
     erin: String,
+    /// The stream position of the create event.
+    created: u64,
     /// The stream position of Alice's join.
     alice_joined: u64,
     /// The stream position of Bob's join.
@@ -251,6 +253,8 @@ fn token_at(rooms: u64) -> StreamToken {
 
 /// The stream positions of the events the tests point at.
 struct Positions {
+    /// The position of the create event.
+    created: u64,
     /// The position of Alice's join.
     alice_joined: u64,
     /// The position of Bob's join.
@@ -265,7 +269,7 @@ struct Positions {
 async fn write_room(pool: &PgPool, server: &str, visibility: Option<&str>) -> Positions {
     let who = |name: &str| format!("@{name}:{server}");
     let mut room = Timeline::new(pool, &who("alice")).await;
-    let _create = room
+    let create = room
         .state(&Spec {
             name: "create",
             kind: "m.room.create",
@@ -310,6 +314,7 @@ async fn write_room(pool: &PgPool, server: &str, visibility: Option<&str>) -> Po
         .await;
     let eve_invite = room.plain("eve_invite", EVE, &alice, "invite").await;
     Positions {
+        created: position(&create),
         alice_joined: position(&alice_join),
         bob_joined: position(&bob_join),
         carol_left: position(&carol_leave),
@@ -339,6 +344,7 @@ impl World {
             carol,
             dave,
             erin,
+            created: positions.created,
             alice_joined: positions.alice_joined,
             bob_joined: positions.bob_joined,
             carol_left: positions.carol_left,
@@ -542,6 +548,39 @@ async fn at_returns_an_older_list() {
             .len(),
         5,
         "a later token is the present"
+    );
+}
+
+/// `at` a token before any membership (a timeline that begins at the create event) lists the founder.
+#[tokio::test]
+async fn at_the_start_of_the_room_lists_the_founding_member() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = World::build(db.pool(), None).await;
+
+    let start = TopologicalToken {
+        topological: 1,
+        stream: world.created,
+    };
+    assert_eq!(
+        world
+            .members_of(&world.alice, &format!("?at={start}"))
+            .await,
+        world.expected(&[("alice", "join")]),
+        "the state after the create event has no members, so the first membership answers"
+    );
+    assert!(
+        world
+            .members_of(&world.alice, &format!("?at={start}&membership=leave"))
+            .await
+            .is_empty(),
+        "the filters still apply"
+    );
+
+    let sync = token_at(world.created);
+    assert_eq!(
+        world.members_of(&world.alice, &format!("?at={sync}")).await,
+        world.expected(&[("alice", "join")]),
+        "a sync token at the create event is the same point"
     );
 }
 

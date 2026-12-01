@@ -10,9 +10,10 @@
 //! `from` token (a sync token or an earlier `end`; the end or start of the
 //! room without one). The event filter and the room's history visibility
 //! decide which events are returned; see the `page` module for the walk. The
-//! answer is the `chunk`, the `start` and `end` tokens (no `end` once history
-//! runs out in that direction) and, when the filter loads members lazily, the
-//! member events of the chunk's senders as `state`. A caller who is not, and
+//! answer is the `chunk`, the `start` and `end` tokens (no `end` only when the
+//! chunk is empty and history has run out in that direction) and, when the
+//! filter loads members lazily, the member events of the chunk's senders as
+//! `state`. A caller who is not, and
 //! never was, joined gets 403 `M_FORBIDDEN`. A backwards page that runs out of
 //! local history asks the room's other servers for older events
 //! ([`maybe_backfill`]), waiting at most 10 seconds, and goes on with what

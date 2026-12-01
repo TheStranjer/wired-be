@@ -4,6 +4,7 @@ mod aggregations;
 mod backfill;
 mod context;
 mod event;
+mod history_shape;
 mod ignored;
 mod paging;
 mod paging_support;
