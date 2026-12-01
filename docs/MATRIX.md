@@ -362,9 +362,11 @@ tests/api/
 - **`federation/resolve.rs`.** Outbound only: turns a server name into a
   `Destination` (host, port, `Host` header, TLS name) by the spec's
   "Resolving server names" steps. DNS and the well-known fetch are traits so
-  tests inject answers; the fetch goes through `HttpClient`, so its SSRF guard
-  applies, and so does every address a name resolves to. Well-known outcomes
-  are cached in memory (24 h by default, 48 h at most, errors 1 h).
+  tests inject answers; the production DNS client uses the system resolver
+  (`/etc/resolv.conf`, `/etc/hosts`), falling back to Google Public DNS only
+  if that configuration cannot be read; the fetch goes through `HttpClient`,
+  so its SSRF guard applies, and so does every address a name resolves to.
+  Well-known outcomes are cached in memory (24 h by default, 48 h at most, errors 1 h).
 - **`federation/keyring.rs`.** Outbound only: `KeyRing::get(server, key_id,
   minimum_valid_until_ts)` returns a remote server's ed25519 public key from
   `matrix_server_keys`, else fetches the origin's `/_matrix/key/v2/server`
