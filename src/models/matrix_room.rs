@@ -11,6 +11,12 @@ use crate::error::AppResult;
 const INSERT_SQL: &str = "INSERT INTO matrix_rooms (room_id, room_version, creator, is_public)
      VALUES ($1, $2, $3, $4)";
 
+/// [`insert_if_absent`]: records a room unless it is recorded already.
+const INSERT_IF_ABSENT_SQL: &str =
+    "INSERT INTO matrix_rooms (room_id, room_version, creator, is_public)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (room_id) DO NOTHING";
+
 /// [`is_public`]: whether the room is published in the room directory.
 const IS_PUBLIC_SQL: &str = "SELECT is_public FROM matrix_rooms WHERE room_id = $1";
 
@@ -46,6 +52,29 @@ pub async fn insert<'e, E: PgExecutor<'e>>(executor: E, room: &NewMatrixRoom<'_>
         .await
         .map(drop)?;
     Ok(())
+}
+
+/// Records a room another server hosts, unless it is recorded already.
+///
+/// Returns whether a row was written. A join retried after a failure finds
+/// the room recorded and leaves it as it is.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn insert_if_absent<'e, E: PgExecutor<'e>>(
+    executor: E,
+    room: &NewMatrixRoom<'_>,
+) -> AppResult<bool> {
+    let written = sqlx::query(INSERT_IF_ABSENT_SQL)
+        .bind(room.room_id)
+        .bind(room.room_version)
+        .bind(room.creator)
+        .bind(room.is_public)
+        .execute(executor)
+        .await?
+        .rows_affected();
+    Ok(written > 0)
 }
 
 /// Whether the room is published in the directory, or `None` for an unknown room.
@@ -137,6 +166,34 @@ mod tests {
             None,
             "an unknown room"
         );
+    }
+
+    #[tokio::test]
+    async fn insert_if_absent_records_a_room_once_and_keeps_the_first() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let room = NewMatrixRoom {
+            room_id: "!remote:example.test",
+            room_version: "10",
+            creator: "@alice:example.test",
+            is_public: false,
+        };
+        let other = NewMatrixRoom {
+            room_version: "11",
+            ..room
+        };
+
+        let first = insert_if_absent(db.pool(), &room).await.expect("inserts");
+        let second = insert_if_absent(db.pool(), &other).await.expect("no error");
+
+        let version: String =
+            sqlx::query_scalar("SELECT room_version FROM matrix_rooms WHERE room_id = $1")
+                .bind(room.room_id)
+                .fetch_one(db.pool())
+                .await
+                .expect("the row reads");
+        assert!(first, "the first call writes");
+        assert!(!second, "the second finds the room");
+        assert_eq!(version, "10", "the first version stays");
     }
 
     #[tokio::test]

@@ -281,6 +281,55 @@ async fn a_banned_user_cannot_join_even_a_public_room() {
 }
 
 #[tokio::test]
+async fn joining_by_a_local_alias_joins_the_room_it_names() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let alice = signed(db.pool(), &state, "mj_alias_a").await;
+    let bob = signed(db.pool(), &state, "mj_alias_b").await;
+    let room = make_room(
+        &state,
+        &alice,
+        &json!({"preset": "public_chat", "room_alias_name": "mjaliasroom"}),
+    )
+    .await;
+    let alias = format!("%23mjaliasroom%3A{}", state.config.matrix.server_name);
+
+    let (status, answer) = call(
+        &state,
+        "POST",
+        &format!("/v3/join/{alias}"),
+        &bob.bearer,
+        &json!({}),
+    )
+    .await;
+    let (missing, missing_answer) = call(
+        &state,
+        "POST",
+        &format!("/v3/join/%23nobody%3A{}", state.config.matrix.server_name),
+        &bob.bearer,
+        &json!({}),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "alias join answers: {answer}");
+    assert_eq!(answer, json!({"room_id": room}), "the room the alias names");
+    assert_eq!(
+        membership(&state, &room, &bob.user_id).await.as_deref(),
+        Some("join"),
+        "bob is joined"
+    );
+    assert_eq!(
+        missing,
+        StatusCode::NOT_FOUND,
+        "unknown alias: {missing_answer}"
+    );
+    assert_eq!(
+        missing_answer["errcode"], "M_NOT_FOUND",
+        "unknown alias errcode"
+    );
+}
+
+#[tokio::test]
 async fn an_unknown_room_and_an_alias_are_not_found() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = quiet_state(db.pool());

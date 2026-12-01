@@ -64,7 +64,7 @@ use super::{
 use crate::{
     config::MatrixConfig,
     http_client::{HttpClient, HttpResponse, RequestSpec},
-    matrix::{media::remote::FetchOutcome, signing_key::ServerSigningKey},
+    matrix::{error::MatrixError, media::remote::FetchOutcome, signing_key::ServerSigningKey},
     models::matrix_destination::{self, Failure},
     rate_limit::{Clock, SystemClock},
 };
@@ -171,6 +171,9 @@ pub struct FederationClient {
     epoch: Epoch,
     /// The remote-media fetches running now, see [`crate::matrix::media::remote`].
     media_flights: Flights<FetchOutcome>,
+    /// The joins of local users to remote rooms running now, see
+    /// [`crate::matrix::federation::remote_join`].
+    join_flights: Flights<Result<String, MatrixError>>,
 }
 
 impl FederationClient {
@@ -198,6 +201,7 @@ impl FederationClient {
             epoch: Epoch::at(clock.as_ref()),
             clock,
             media_flights: Flights::default(),
+            join_flights: Flights::default(),
         }
     }
 
@@ -205,6 +209,12 @@ impl FederationClient {
     #[must_use]
     pub const fn media_flights(&self) -> &Flights<FetchOutcome> {
         &self.media_flights
+    }
+
+    /// The remote joins running now, so a retried join waits for the one in progress.
+    #[must_use]
+    pub const fn join_flights(&self) -> &Flights<Result<String, MatrixError>> {
+        &self.join_flights
     }
 
     /// A client that reaches nobody, for tests that only need one to exist.

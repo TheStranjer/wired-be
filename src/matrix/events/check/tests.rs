@@ -339,6 +339,33 @@ async fn an_outlier_skips_the_current_state_check() {
 }
 
 #[tokio::test]
+async fn a_room_without_current_state_cannot_soft_fail_an_event() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = room(db.pool()).await;
+    let emptied: Vec<StateChange<'_>> = BASE
+        .iter()
+        .map(|(kind, state_key, _)| StateChange {
+            kind,
+            state_key,
+            event_id: None,
+        })
+        .collect();
+    let mut conn = db.pool().acquire().await.expect("a connection");
+    matrix_room_state::apply_current_state_delta(&mut conn, ROOM, &emptied)
+        .await
+        .expect("the current state is emptied");
+    drop(conn);
+    let verdict = run(db.pool(), &message(BOB, &BOB_AUTH), false, &state)
+        .await
+        .expect("the checks run");
+    assert_eq!(
+        verdict,
+        Verdict::Accepted,
+        "there is no current state to be stale against"
+    );
+}
+
+#[tokio::test]
 async fn a_missing_auth_event_is_rejected() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = room(db.pool()).await;
