@@ -433,8 +433,13 @@ async fn forgetting_needs_a_left_room_and_hides_it() {
     let _joined = room_action(&state, "join", &room, &bob).await;
 
     let (status, answer) = room_action(&state, "forget", &room, &bob).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "joined: {answer}");
-    assert_eq!(answer["errcode"], "M_FORBIDDEN", "errcode");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "joined: {answer}");
+    assert_eq!(answer["errcode"], "M_UNKNOWN", "errcode");
+    assert_eq!(
+        answer["error"],
+        json!(format!("User {} is in room {room}", bob.user_id)),
+        "Synapse's message"
+    );
 
     let _left = room_action(&state, "leave", &room, &bob).await;
     let listed = matrix_room_state::rooms_for_user(&state.db, &bob.user_id, "leave")
@@ -475,7 +480,7 @@ async fn forgetting_an_unknown_room_or_an_invite_is_refused() {
     let room = make_room(&state, &alice, &json!({"invite": [bob.user_id]})).await;
 
     let (status, answer) = room_action(&state, "forget", &room, &bob).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "invited: {answer}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "invited: {answer}");
 
     let (missing, missing_answer) = room_action(&state, "forget", "!nowhere:home.test", &bob).await;
     assert_eq!(missing, StatusCode::NOT_FOUND, "unknown: {missing_answer}");

@@ -1,5 +1,9 @@
 //! `POST /v3/rooms/{roomId}/join` and `POST /v3/join/{roomIdOrAlias}`.
 //!
+//! The body may be empty, as in Synapse; its keys other than `reason` go into
+//! the join event's content too (never `membership`, and the profile's
+//! `displayname` and `avatar_url` only where the body sets none).
+//!
 //! A room this server is in gets a join event built and persisted for the
 //! caller, with the caller's current display name and avatar in its content;
 //! the auth rules (join rules, bans, invites) decide it and a refusal is 403
@@ -51,7 +55,7 @@ use crate::{
             joins::restricted::{Joining, Voucher, voucher},
             remote_join::{self, RemoteJoin},
         },
-        json::MatrixJson,
+        json::MatrixJsonOrEmpty,
     },
     models::{
         matrix_room_alias,
@@ -63,12 +67,25 @@ use crate::{
 /// The message of the 403 for a restricted room where no local user can authorise a join.
 const NO_AUTHORISER_MESSAGE: &str = "no local user can authorise this join";
 
-/// The body of the join endpoints.
+/// The body of the join endpoints, which may be empty.
+///
+/// Like Synapse, every key of the body goes into the join event's content,
+/// except the ones the server decides, see [`join_fields`].
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct JoinBody {
     /// Why the user joins, copied into the event.
     reason: Option<String>,
+    /// Every other key of the body.
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
+
+/// The content keys of a join that the client cannot set.
+const SERVER_DECIDED_KEYS: [&str; 3] = [
+    "membership",
+    "join_authorised_via_users_server",
+    "third_party_signed",
+];
 
 /// `POST /v3/rooms/{roomId}/join`: `{room_id}` once the caller is in the room.
 pub(super) async fn join_by_room_id(
@@ -76,7 +93,7 @@ pub(super) async fn join_by_room_id(
     caller: MatrixUser,
     Path(room_id): Path<String>,
     RawQuery(query): RawQuery,
-    MatrixJson(body): MatrixJson<JoinBody>,
+    MatrixJsonOrEmpty(body): MatrixJsonOrEmpty<JoinBody>,
 ) -> Result<Json<Value>, MatrixError> {
     join(&state, &caller, &room_id, query.as_deref(), body).await
 }
@@ -87,7 +104,7 @@ pub(super) async fn join_by_id_or_alias(
     caller: MatrixUser,
     Path(target): Path<String>,
     RawQuery(query): RawQuery,
-    MatrixJson(body): MatrixJson<JoinBody>,
+    MatrixJsonOrEmpty(body): MatrixJsonOrEmpty<JoinBody>,
 ) -> Result<Json<Value>, MatrixError> {
     join(&state, &caller, &target, query.as_deref(), body).await
 }
@@ -212,13 +229,26 @@ fn profile_unchanged(row: &MatrixMembership, profile: &LocalProfile) -> bool {
 }
 
 /// The fields of the caller's join event content.
-fn join_fields(profile: LocalProfile, reason: Option<String>) -> Map<String, Value> {
-    let mut content = Map::new();
-    content.extend([
-        ("membership".to_owned(), Value::from("join")),
-        ("displayname".to_owned(), Value::from(profile.displayname)),
-    ]);
-    if let Some(avatar) = profile.avatar_url {
+///
+/// Starts from the `extra` keys of the request body, without the ones the
+/// server decides. The `displayname` and `avatar_url` of the profile fill in
+/// only where the body set none, and `membership` is always `join`.
+fn join_fields(
+    profile: LocalProfile,
+    reason: Option<String>,
+    extra: Map<String, Value>,
+) -> Map<String, Value> {
+    let mut content = extra;
+    for key in SERVER_DECIDED_KEYS {
+        let _removed = content.remove(key);
+    }
+    let _membership = content.insert("membership".to_owned(), Value::from("join"));
+    if !content.contains_key("displayname") {
+        content.extend([("displayname".to_owned(), Value::from(profile.displayname))]);
+    }
+    if let Some(avatar) = profile.avatar_url
+        && !content.contains_key("avatar_url")
+    {
         content.extend([("avatar_url".to_owned(), Value::from(avatar))]);
     }
     if let Some(reason) = reason {
@@ -228,8 +258,8 @@ fn join_fields(profile: LocalProfile, reason: Option<String>) -> Map<String, Val
 }
 
 /// The content of the caller's join event.
-fn join_content(profile: LocalProfile, reason: Option<String>) -> Value {
-    Value::Object(join_fields(profile, reason))
+fn join_content(profile: LocalProfile, reason: Option<String>, extra: Map<String, Value>) -> Value {
+    Value::Object(join_fields(profile, reason, extra))
 }
 
 /// Joins the caller to `target`, a room ID or an alias.
@@ -256,19 +286,20 @@ async fn join(
             room_id,
             via,
             alias_server,
-            content: join_fields(profile, body.reason),
+            content: join_fields(profile, body.reason, Map::new()),
         };
         let joined = remote_join::join_remote(state, remote).await?;
         return Ok(Json(json!({ "room_id": joined })));
     }
-    if existing
-        .as_ref()
-        .is_some_and(|row| profile_unchanged(row, &profile))
+    if body.extra.is_empty()
+        && existing
+            .as_ref()
+            .is_some_and(|row| profile_unchanged(row, &profile))
     {
         return Ok(Json(json!({ "room_id": room_id })));
     }
     let authoriser = authoriser_for(state, &room_id, caller, existing.as_ref()).await?;
-    let content = with_authoriser(join_content(profile, body.reason), authoriser);
+    let content = with_authoriser(join_content(profile, body.reason, body.extra), authoriser);
     send_membership(state, &room_id, user_id, &content).await?;
     Ok(Json(json!({ "room_id": room_id })))
 }
@@ -358,6 +389,7 @@ mod tests {
                 avatar_url: Some("mxc://a.test/x".to_owned()),
             },
             Some("hello".to_owned()),
+            Map::new(),
         );
         assert_eq!(
             with_all,
@@ -375,11 +407,50 @@ mod tests {
                 avatar_url: None,
             },
             None,
+            Map::new(),
         );
         assert_eq!(
             bare,
             json!({"membership": "join", "displayname": "Bob"}),
             "no avatar, no reason"
         );
+    }
+
+    #[test]
+    fn body_keys_reach_the_content_but_not_the_ones_the_server_decides() {
+        let extra = json!({
+            "foo": "bar",
+            "membership": "ban",
+            "join_authorised_via_users_server": "@x:y.test",
+            "third_party_signed": {"a": 1},
+            "displayname": "Custom",
+        });
+        let content = join_content(
+            LocalProfile {
+                displayname: "Alice".to_owned(),
+                avatar_url: Some("mxc://a.test/x".to_owned()),
+            },
+            None,
+            extra.as_object().cloned().unwrap_or_default(),
+        );
+        assert_eq!(
+            content,
+            json!({
+                "foo": "bar",
+                "membership": "join",
+                "displayname": "Custom",
+                "avatar_url": "mxc://a.test/x",
+            }),
+            "foo kept, membership forced, the body's displayname wins, the avatar fills in"
+        );
+    }
+
+    #[test]
+    fn the_body_splits_into_reason_and_extra_keys() {
+        let body: JoinBody =
+            serde_json::from_value(json!({"reason": "hi", "foo": "bar"})).expect("a join body");
+        assert_eq!(body.reason.as_deref(), Some("hi"), "reason");
+        assert_eq!(body.extra.get("foo"), Some(&json!("bar")), "extra");
+        assert!(!body.extra.contains_key("reason"), "reason is not extra");
     }
 }
