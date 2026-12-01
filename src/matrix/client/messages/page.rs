@@ -22,7 +22,7 @@ use crate::{
     error::AppError,
     matrix::{
         auth::MatrixUser,
-        client::rooms::members::{client_event, room_version_of},
+        client::rooms::members::{client_events, room_version_of},
         error::MatrixError,
         events::{
             aggregations::{Viewer, attach_bundle, bundled_for},
@@ -173,12 +173,12 @@ impl Scan<'_> {
     /// For each of `rows`, its client form if the filter and visibility let it through.
     async fn shown(&self, rows: &[MatrixEvent]) -> Result<Vec<Option<Value>>, MatrixError> {
         let timeline = &self.request.filter.room.timeline;
-        let mut events = Vec::with_capacity(rows.len());
-        for row in rows {
-            let event =
-                client_event(self.state, self.caller, row, self.version, self.now_ms).await?;
-            events.push(timeline.matches(&event).then_some(event));
-        }
+        let rendered =
+            client_events(self.state, self.caller, rows, self.version, self.now_ms).await?;
+        let events: Vec<Option<Value>> = rendered
+            .into_iter()
+            .map(|event| timeline.matches(&event).then_some(event))
+            .collect();
         let candidates: Vec<MatrixEvent> = rows
             .iter()
             .zip(&events)

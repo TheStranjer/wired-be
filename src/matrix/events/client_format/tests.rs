@@ -70,6 +70,7 @@ const fn ctx(event_id: &str, version: SupportedRoomVersion) -> SerializeContext<
         requesting_device: None,
         transaction: None,
         previous_state: None,
+        membership: None,
         redaction: None,
         bundled_aggregations: None,
     }
@@ -225,7 +226,7 @@ fn redacted_message_loses_its_content_and_names_the_redaction() {
 }
 
 #[test]
-fn redacted_state_event_has_no_prev_content() {
+fn redacted_state_event_has_redacted_prev_content_and_keeps_replaces_state() {
     let old = topic("old");
     let redacting = redaction();
     let mut redacted = ctx("$new", SupportedRoomVersion::V11);
@@ -238,14 +239,77 @@ fn redacted_state_event_has_no_prev_content() {
         pdu: &redacting,
     });
     let event = to_client_event(&topic("new"), redacted);
-    assert!(
-        event["unsigned"].get("prev_content").is_none(),
-        "prev_content would leak"
+    assert_eq!(
+        event["unsigned"]["prev_content"],
+        json!({}),
+        "the replaced content is redacted too, so nothing leaks"
+    );
+    assert_eq!(
+        event["unsigned"]["replaces_state"],
+        json!("$old"),
+        "replaces_state survives the redaction"
     );
     assert_eq!(
         event["state_key"],
         json!(""),
         "the state key survives redaction"
+    );
+}
+
+#[test]
+fn previous_sender_is_the_replaced_events_sender() {
+    let old = object(&json!({
+        "type": "m.room.topic",
+        "state_key": "",
+        "room_id": ROOM,
+        "sender": "@bob:example.org",
+        "origin_server_ts": 1_000_050,
+        "content": { "topic": "old" },
+    }));
+    let mut with_previous = ctx("$new", SupportedRoomVersion::V11);
+    with_previous.previous_state = Some(EventRef {
+        event_id: "$old",
+        pdu: &old,
+    });
+    let event = to_client_event(&topic("new"), with_previous);
+    assert_eq!(
+        event["unsigned"]["prev_sender"],
+        json!("@bob:example.org"),
+        "prev_sender is the replaced event's sender"
+    );
+}
+
+#[test]
+fn membership_is_shown_when_known_and_on_redacted_events_too() {
+    let mut known = ctx("$msg", SupportedRoomVersion::V11);
+    known.membership = Some("join");
+    let shown = to_client_event(&message(), known);
+    assert_eq!(shown["unsigned"]["membership"], json!("join"), "membership");
+
+    let unknown = to_client_event(&message(), ctx("$msg", SupportedRoomVersion::V11));
+    assert!(
+        unknown["unsigned"].get("membership").is_none(),
+        "no membership without one"
+    );
+
+    let redacting = redaction();
+    let mut redacted = ctx("$msg", SupportedRoomVersion::V11);
+    redacted.membership = Some("leave");
+    redacted.redaction = Some(EventRef {
+        event_id: "$redact",
+        pdu: &redacting,
+    });
+    let hidden = to_client_event(&message(), redacted);
+    assert_eq!(
+        hidden["unsigned"]["membership"],
+        json!("leave"),
+        "a redacted event keeps its membership"
+    );
+    assert!(
+        hidden["unsigned"]["redacted_because"]["unsigned"]
+            .get("membership")
+            .is_none(),
+        "the nested redaction carries none"
     );
 }
 

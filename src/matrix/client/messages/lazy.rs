@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::{
     error::AppError,
     matrix::{
-        auth::MatrixUser, client::rooms::members::client_event, error::MatrixError,
+        auth::MatrixUser, client::rooms::members::client_events, error::MatrixError,
         filter::EventFilter, room_version::SupportedRoomVersion, state::StateMap,
     },
     models::{
@@ -54,10 +54,7 @@ impl Lazy<'_> {
         let ids = self.member_ids(chunk).await?;
         let stored = matrix_event::get_many(&self.state.db, &ids).await?;
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let mut members = Vec::with_capacity(stored.len());
-        for event in &stored {
-            members.push(client_event(self.state, self.caller, event, self.version, now_ms).await?);
-        }
+        let members = client_events(self.state, self.caller, &stored, self.version, now_ms).await?;
         Ok(Some(members))
     }
 

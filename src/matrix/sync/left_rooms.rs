@@ -93,6 +93,10 @@ fn outlier_room(ctx: &SyncContext<'_>, leave: &MatrixEvent) -> Result<Value, Mat
             requesting_device: Some(ctx.device_id),
             transaction: None,
             previous_state: None,
+            membership: leave
+                .json
+                .pointer("/content/membership")
+                .and_then(Value::as_str),
             redaction: None,
             bundled_aggregations: None,
         },

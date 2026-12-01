@@ -12,6 +12,8 @@
 //! up to [`MEMBERS_WAIT`], then answer with the members known, with a
 //! warning in the log.
 
+use std::collections::{BTreeSet, HashMap};
+
 use axum::{
     Json, Router,
     extract::{Path, Query, State, rejection::QueryRejection},
@@ -29,6 +31,7 @@ use crate::{
         error::MatrixError,
         events::{
             client_format::{EventRef, SerializeContext, to_client_event},
+            state_context::StateContext,
             visibility,
         },
         federation::partial_state::{MEMBERS_WAIT, wait_for_resync},
@@ -206,20 +209,60 @@ pub(in crate::matrix::client) async fn room_version_of(
     Ok(version)
 }
 
-/// The client form of the stored member `event`, with its redaction if it has one.
-pub(in crate::matrix::client) async fn client_event(
+/// The client form of the stored member `events`, each with its redaction if it has one.
+///
+/// Reads the redactions, the replaced member events and the caller's
+/// membership at each event in one batch, not per event.
+pub(in crate::matrix::client) async fn client_events(
     state: &AppState,
     caller: &MatrixUser,
-    event: &MatrixEvent,
+    events: &[MatrixEvent],
     room_version: SupportedRoomVersion,
     now_ms: i64,
+) -> Result<Vec<Value>, MatrixError> {
+    let redaction_ids: Vec<String> = events
+        .iter()
+        .filter_map(|event| event.redacted_by.clone())
+        .collect::<BTreeSet<String>>()
+        .into_iter()
+        .collect();
+    let redactions: HashMap<String, MatrixEvent> = if redaction_ids.is_empty() {
+        HashMap::new()
+    } else {
+        matrix_event::get_many(&state.db, &redaction_ids)
+            .await?
+            .into_iter()
+            .map(|stored| (stored.event_id.clone(), stored))
+            .collect()
+    };
+    let mut conn = state.db.acquire().await.map_err(AppError::from)?;
+    let around = StateContext::load(&mut conn, Some(caller.user_id.as_str()), events).await?;
+    let mut rendered = Vec::with_capacity(events.len());
+    for event in events {
+        rendered.push(client_event(
+            &around,
+            &redactions,
+            event,
+            (room_version, now_ms),
+            caller,
+        )?);
+    }
+    Ok(rendered)
+}
+
+/// The client form of the stored member `event`, given the batched lookups.
+fn client_event(
+    around: &StateContext,
+    redactions: &HashMap<String, MatrixEvent>,
+    event: &MatrixEvent,
+    (room_version, now_ms): (SupportedRoomVersion, i64),
+    caller: &MatrixUser,
 ) -> Result<Value, MatrixError> {
     let pdu = pdu_of(event)?;
-    let redaction = match event.redacted_by.as_deref() {
-        Some(id) => matrix_event::get(&state.db, id).await?,
-        None => None,
-    };
-    let redaction_pdu = redaction.as_ref().map(pdu_of).transpose()?;
+    let redaction = event.redacted_by.as_ref().and_then(|id| redactions.get(id));
+    let redaction_pdu = redaction.map(pdu_of).transpose()?;
+    let previous = around.previous(&event.event_id);
+    let previous_pdu = previous.map(pdu_of).transpose()?;
     let ctx = SerializeContext {
         event_id: &event.event_id,
         room_id: &event.room_id,
@@ -227,9 +270,14 @@ pub(in crate::matrix::client) async fn client_event(
         now_ms,
         requesting_device: Some(caller.device_id.as_str()),
         transaction: None,
-        previous_state: None,
+        previous_state: previous
+            .zip(previous_pdu.as_ref())
+            .map(|(stored, raw)| EventRef {
+                event_id: &stored.event_id,
+                pdu: raw,
+            }),
+        membership: around.membership(&event.event_id),
         redaction: redaction
-            .as_ref()
             .zip(redaction_pdu.as_ref())
             .map(|(stored, raw)| EventRef {
                 event_id: &stored.event_id,
@@ -254,10 +302,11 @@ async fn members(
     let stored = matrix_event::get_many(&state.db, &ids).await?;
     let version = room_version_of(&state, &room_id).await?;
     let now_ms = Utc::now().timestamp_millis();
-    let mut chunk = Vec::with_capacity(stored.len());
-    for event in stored.iter().filter(|event| passes_filters(event, &query)) {
-        chunk.push(client_event(&state, &caller, event, version, now_ms).await?);
-    }
+    let wanted: Vec<MatrixEvent> = stored
+        .into_iter()
+        .filter(|event| passes_filters(event, &query))
+        .collect();
+    let chunk = client_events(&state, &caller, &wanted, version, now_ms).await?;
     Ok(Json(json!({ "chunk": chunk })))
 }
 

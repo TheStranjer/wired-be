@@ -6,6 +6,8 @@ use sqlx::PgPool;
 use super::*;
 use crate::models::matrix_event::NewMatrixEvent;
 
+mod state;
+
 /// The room of every test event; stored with version 11.
 const ROOM: &str = "!render:example.test";
 /// The clock the tests inject.
