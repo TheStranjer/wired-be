@@ -23,8 +23,6 @@ mod keys;
 #[cfg(test)]
 mod tests;
 
-/// The only backup algorithm the spec defines.
-const SUPPORTED_ALGORITHM: &str = "m.megolm_backup.v1.curve25519-aes-sha2";
 /// The message of the `M_NOT_FOUND` for a version that does not exist.
 const UNKNOWN_VERSION_MESSAGE: &str = "Unknown backup version";
 
@@ -85,13 +83,17 @@ fn version_document(found: &BackupVersion) -> Value {
 }
 
 /// `POST /room_keys/version`: creates a version and answers its number.
+///
+/// Any non-empty `algorithm` and any `auth_data` are stored as given, as
+/// Synapse does: clients interpret them, the server does not. An empty
+/// `algorithm` is 400 `M_INVALID_PARAM`.
 async fn create_version(
     State(state): State<AppState>,
     MatrixUser { user, .. }: MatrixUser,
     MatrixJson(body): MatrixJson<NewVersion>,
 ) -> Result<Json<Value>, MatrixError> {
-    if body.algorithm != SUPPORTED_ALGORITHM {
-        return Err(MatrixError::invalid_param("Unknown backup algorithm"));
+    if body.algorithm.is_empty() {
+        return Err(MatrixError::invalid_param("Missing backup algorithm"));
     }
     let version =
         matrix_backup_version::create(&state.db, user.id, &body.algorithm, &body.auth_data).await?;

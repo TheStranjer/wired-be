@@ -150,14 +150,36 @@ fn challenge(
     }
 }
 
+/// Refuses an `auth` without a `session` once a session was issued for `subject`.
+///
+/// The answer is the challenge of the newest open session about `subject`.
+/// Without a `subject`, without an `auth` or with a `session`, nothing is
+/// refused.
+async fn refuse_sessionless(
+    ctx: &UiaContext<'_>,
+    flows: &[Flow],
+    auth: Option<&Map<String, Value>>,
+    subject: Option<&str>,
+) -> Result<(), MatrixError> {
+    let (Some(subject), Some(fields)) = (subject, auth) else {
+        return Ok(());
+    };
+    if fields.get("session").and_then(Value::as_str).is_some() {
+        return Ok(());
+    }
+    let open = UiaSession::latest_for(&ctx.state.db, subject, ctx.now).await?;
+    open.map_or(Ok(()), |session| Err(challenge(flows, &session, None)))
+}
+
 /// The session a request belongs to: the one it names, or a new one.
 ///
 /// A request with no `session` starts one, so a client may complete a flow in
-/// a single request.
+/// a single request. The new session is about `subject`, if there is one.
 async fn open_session(
     ctx: &UiaContext<'_>,
     flows: &[Flow],
     auth: Option<&Map<String, Value>>,
+    subject: Option<&str>,
 ) -> Result<UiaSession, MatrixError> {
     let named = auth
         .and_then(|fields| fields.get("session"))
@@ -172,7 +194,9 @@ async fn open_session(
                     "Unknown or expired session",
                 )
             }),
-        None => Ok(UiaSession::create(&ctx.state.db, &stage_params(flows), ctx.now).await?),
+        None => Ok(
+            UiaSession::create_for(&ctx.state.db, &stage_params(flows), subject, ctx.now).await?,
+        ),
     }
 }
 
@@ -186,7 +210,8 @@ async fn open_session(
 ///
 /// # Errors
 ///
-/// The 401 challenge or failure above; 400 `M_BAD_JSON` for an `auth` that is
+/// The 401 challenge or failure above; 403 `M_FORBIDDEN` for a password stage
+/// that names a user other than the signed-in one; 400 `M_BAD_JSON` for an `auth` that is
 /// not an object; 400 `M_UNKNOWN` for a session that is unknown or expired;
 /// 400 `M_UNRECOGNIZED` for a stage type no flow of the endpoint holds; 500
 /// `M_UNKNOWN` for a database failure.
@@ -195,12 +220,31 @@ pub async fn require_uia(
     flows: &[Flow],
     body: &Value,
 ) -> Result<Completed, MatrixError> {
+    require_uia_about(ctx, flows, body, None).await
+}
+
+/// Like [`require_uia`], for a request that is about `subject`.
+///
+/// The sessions it opens are about `subject`, and once one is open, an `auth`
+/// that names no `session` completes nothing: the answer is that session's
+/// challenge again. Registration uses the localpart it asks for as the subject.
+///
+/// # Errors
+///
+/// The errors of [`require_uia`].
+pub async fn require_uia_about(
+    ctx: &UiaContext<'_>,
+    flows: &[Flow],
+    body: &Value,
+    subject: Option<&str>,
+) -> Result<Completed, MatrixError> {
     let auth = match body.get("auth") {
         None | Some(Value::Null) => None,
         Some(Value::Object(fields)) => Some(fields),
         Some(_) => return Err(MatrixError::bad_json("auth must be an object")),
     };
-    let mut session = open_session(ctx, flows, auth).await?;
+    refuse_sessionless(ctx, flows, auth, subject).await?;
+    let mut session = open_session(ctx, flows, auth, subject).await?;
     let Some(stage) = auth
         .and_then(|fields| fields.get("type"))
         .and_then(Value::as_str)
@@ -219,12 +263,16 @@ pub async fn require_uia(
         ));
     }
     let attempt = auth.cloned().unwrap_or_default();
-    if let Verdict::Failed(reason) = check_stage(ctx, stage, &attempt).await? {
-        return Err(challenge(
-            flows,
-            &session,
-            Some(("M_FORBIDDEN", reason.as_str())),
-        ));
+    match check_stage(ctx, stage, &attempt).await? {
+        Verdict::Passed => {}
+        Verdict::Failed(reason) => {
+            return Err(challenge(
+                flows,
+                &session,
+                Some(("M_FORBIDDEN", reason.as_str())),
+            ));
+        }
+        Verdict::Forbidden => return Err(MatrixError::forbidden("Invalid auth")),
     }
     session.complete(&ctx.state.db, stage).await?;
     if flows
