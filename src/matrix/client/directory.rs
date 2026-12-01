@@ -28,15 +28,21 @@
 //!   `WiredBE` admin.
 //! - `GET /publicRooms` needs no token and `POST` needs one; the `POST` body
 //!   may carry `filter.generic_search_term` and `filter.room_types`. A
-//!   `server` naming another server gets 400 until remote queries exist.
+//!   `server` naming another server lists that server's directory (`remote`):
+//!   its answer is passed on as it came and kept for 60 seconds, and a server
+//!   that cannot be reached is 502 `M_UNKNOWN`. This server's own name stays
+//!   a local listing.
 
 pub(in crate::matrix::client) mod alias;
 mod listing;
-mod public_rooms;
+pub mod public_rooms;
+mod remote;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_public;
+#[cfg(test)]
+mod tests_remote;
 
 use axum::{
     Json, Router,

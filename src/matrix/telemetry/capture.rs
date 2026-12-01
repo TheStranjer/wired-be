@@ -7,13 +7,13 @@
 use std::{
     collections::BTreeMap,
     fmt::Debug,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use tracing::{
-    Event, Level, Subscriber,
+    Dispatch, Event, Level, Subscriber,
     field::{Field, Visit},
-    subscriber::DefaultGuard,
+    subscriber::{DefaultGuard, NoSubscriber},
 };
 use tracing_subscriber::{
     Registry,
@@ -82,6 +82,15 @@ impl<S: Subscriber> Layer<S> for Recorder {
     }
 }
 
+/// Two dispatchers that stay registered for the life of the process.
+///
+/// `tracing` computes a call site's interest from the current thread's
+/// dispatcher alone while at most one dispatcher is live. A thread with no
+/// recorder that reached a call site first, during another test's capture,
+/// then cached it as disabled for every thread. With two permanent
+/// dispatchers that shortcut is never taken and every live recorder is asked.
+static KEEPALIVE: OnceLock<Vec<Dispatch>> = OnceLock::new();
+
 /// A recording subscriber installed on the current thread until dropped.
 #[derive(Debug)]
 pub struct Capture {
@@ -100,6 +109,12 @@ impl Capture {
     /// the cache is rebuilt once this thread's recorder is in place.
     #[must_use]
     pub fn start() -> Self {
+        let _kept: &[Dispatch] = KEEPALIVE.get_or_init(|| {
+            vec![
+                Dispatch::new(NoSubscriber::default()),
+                Dispatch::new(NoSubscriber::default()),
+            ]
+        });
         let events = Arc::new(Mutex::new(Vec::new()));
         let subscriber = Registry::default().with(Recorder(Arc::clone(&events)));
         let guard = tracing::subscriber::set_default(subscriber);
