@@ -75,13 +75,12 @@
 //! `Vary: Accept`, since the header decides which of the three the client
 //! sees.
 //!
-//! The object reads negotiate differently: an object is a document, so a
-//! `GET /objects/{uuid}` whose `Accept` names no `ActivityPub` media type
-//! is a plain 404 even from a browser — unlike the actor route it never
-//! redirects (see `object_core`, step 2). Only `GET /notice/{id}` has a
-//! browser arm: an `Accept` naming `text/html` (and no `ActivityPub` type)
-//! gets the 302 to `{FRONTEND_BASE_URL}/notice/{id}`, the same path on the
-//! frontend origin. Within the core an unparsable uuid, a status this
+//! The post reads negotiate more widely: `GET /notice/{id}`,
+//! `GET /objects/{uuid}` and `GET /users/{nickname}/statuses/{uuid}` send
+//! every page ask — no `ActivityPub` type, and `text/html`, `*/*`, `text/*`
+//! or no `Accept` at all, as Pleroma's `:accepts_html_json` pipeline reads
+//! them — to `{FRONTEND_BASE_URL}/notice/{id}`, the post page on the
+//! frontend origin; any other `Accept` is the plain 404. Within the core an unparsable uuid, a status this
 //! instance does not own, a reblog row (an `Announce`, served under its
 //! `{BASE_URL}/activities/{uuid}` id by the `/activities` slice), and a
 //! nickname that does not name the live local author are all the same 404;

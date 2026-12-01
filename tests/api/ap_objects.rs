@@ -7,11 +7,13 @@
 //! The first two are one shared core: an `Accept` naming an `ActivityPub`
 //! media type gets the status' `Note` (or `Question`) document as
 //! `application/activity+json; charset=utf-8`, keyed by the status uuid
-//! the object id embeds; a browser's `text/html` is sent to
-//! `{FRONTEND_BASE_URL}/notice/{id}` with no database read; everything else
-//! is the 404 `{"error":"Not found"}`.
+//! the object id embeds; a page ask — a browser's `text/html`, and `*/*`,
+//! `text/*` or no `Accept` at all, as Pleroma's `:accepts_html_json`
+//! pipeline reads them — is sent to `{FRONTEND_BASE_URL}/notice/{id}` with
+//! no database read, for `GET` and `HEAD` alike; everything else (a bare
+//! `application/json`, `text/plain`) is the 404 `{"error":"Not found"}`.
 //! `/notice/{id}` runs the same core for an `ActivityPub` ask and sends a
-//! browser's `text/html` to the same place. Within the
+//! page ask to the same place. Within the
 //! core a remote row, a reblog row (an `Announce`), a nickname that is not
 //! the live local author, and an unparsable uuid are all the same 404; a
 //! soft-deleted status answers 410 with its `Tombstone`; a `local` status
@@ -45,6 +47,8 @@ use wired_be::{
 };
 
 use crate::common;
+
+mod page_redirects;
 
 /// The media type of an `ActivityPub` document, charset included.
 const ACTIVITY_JSON: &str = "application/activity+json; charset=utf-8";
@@ -611,9 +615,9 @@ async fn the_scoped_path_serves_the_same_document() {
 }
 
 /// `GET /notice/{id}` on the same core: an `ActivityPub` `Accept` gets the
-/// note JSON, a browser's `text/html` gets the 302 to the same path on the
-/// frontend origin, anything else — and an absent `Accept` — gets the 404.
-/// Every answer varies on `Accept`.
+/// note JSON, a browser's `text/html` and a wildcard `*/*` get the 302 to
+/// the same path on the frontend origin, a bare `application/json` gets the
+/// 404. Every answer varies on `Accept`.
 #[tokio::test]
 async fn the_notice_route_serves_or_redirects_by_accept() {
     let db = common::test_db().await;
@@ -665,6 +669,12 @@ async fn the_notice_route_serves_or_redirects_by_accept() {
         Some("Accept"),
         "the 302 varies on Accept"
     );
+
+    let wildcard = common::TestRequest::get(&path)
+        .header("accept", "*/*")
+        .send(&app)
+        .await;
+    assert_notice_redirect(&wildcard, note.id, "a wildcard ask on /notice");
 
     assert_not_found(
         &common::TestRequest::get(&path)
@@ -736,10 +746,10 @@ async fn browsers_are_redirected_from_the_object_paths() {
     assert_notice_redirect(&missing, unknown, "an unknown uuid");
 }
 
-/// Only a browser is redirected: `*/*`, a bare JSON ask, an absent `Accept`
-/// and a path segment that is no uuid keep the 404.
+/// Only a page ask is redirected: a bare JSON ask, `text/plain` and a path
+/// segment that is no uuid keep the 404.
 #[tokio::test]
-async fn non_browser_asks_keep_the_object_404() {
+async fn json_and_unaddressable_asks_keep_the_object_404() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let alice = common::create_local_user(&pool, "alice").await;
@@ -749,21 +759,24 @@ async fn non_browser_asks_keep_the_object_404() {
 
     assert_not_found(
         &common::TestRequest::get(&path)
-            .header("accept", "*/*")
-            .send(&app)
-            .await,
-        "a wildcard Accept",
-    );
-    assert_not_found(
-        &common::TestRequest::get(&path)
             .header("accept", "application/json")
             .send(&app)
             .await,
         "a bare JSON ask",
     );
     assert_not_found(
-        &common::TestRequest::get(&path).send(&app).await,
-        "an object read with no Accept at all",
+        &common::TestRequest::get(&path)
+            .header("accept", "text/plain")
+            .send(&app)
+            .await,
+        "a plain-text ask",
+    );
+    assert_not_found(
+        &common::TestRequest::get("/objects/not-a-uuid")
+            .header("accept", "*/*")
+            .send(&app)
+            .await,
+        "a wildcard ask for a non-uuid id",
     );
     assert_not_found(
         &common::TestRequest::get("/objects/not-a-uuid")
