@@ -120,6 +120,15 @@ Room versions 10, 11 and 12 are supported. Version 11 is the default for a
 new room. Any other version, on create, upgrade or federated join, gives
 `M_UNSUPPORTED_ROOM_VERSION`.
 
+A room upgrade (`POST /rooms/{roomId}/upgrade`) moves every local alias of the
+old room to the new one (`matrix_room_aliases.room_id`), after the new room
+exists and before the tombstone. The old room then gets an
+`m.room.canonical_alias` without the moved aliases (empty content when none
+remain) if the upgrading user may send it, and is skipped silently otherwise.
+The new room keeps the copied canonical alias, which is now valid. A room that
+was in the directory is published under its new ID and unpublished under the
+old one.
+
 ### Server name
 
 `MATRIX_SERVER_NAME` is the domain in every local user ID, room alias and

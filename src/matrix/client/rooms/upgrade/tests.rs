@@ -57,7 +57,12 @@ async fn upgrade(
 }
 
 /// A successful upgrade of `room_id` by `who`; returns the replacement room's ID.
-async fn upgrade_ok(state: &AppState, who: &Signed, room_id: &str, body: &Value) -> String {
+pub(super) async fn upgrade_ok(
+    state: &AppState,
+    who: &Signed,
+    room_id: &str,
+    body: &Value,
+) -> String {
     let (status, answer) = upgrade(state, Some(&who.bearer), room_id, body).await;
     assert_eq!(status, StatusCode::OK, "upgrade answers: {answer}");
     answer["replacement_room"]
@@ -97,7 +102,7 @@ async fn room_count(state: &AppState) -> i64 {
 }
 
 /// Whether the room is published in the directory table.
-async fn is_public(state: &AppState, room_id: &str) -> bool {
+pub(super) async fn is_public(state: &AppState, room_id: &str) -> bool {
     sqlx::query_scalar::<_, bool>("SELECT is_public FROM matrix_rooms WHERE room_id = $1")
         .bind(room_id)
         .fetch_one(&state.db)

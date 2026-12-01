@@ -25,6 +25,10 @@ const DELETE_SQL: &str = "DELETE FROM matrix_room_aliases WHERE alias = $1";
 const FOR_ROOM_SQL: &str = "SELECT alias FROM matrix_room_aliases
       WHERE room_id = $1 ORDER BY alias COLLATE \"C\"";
 
+/// [`move_all`]: points every alias of one room at another, returning the moved aliases.
+const MOVE_ALL_SQL: &str = "UPDATE matrix_room_aliases SET room_id = $2
+      WHERE room_id = $1 RETURNING alias";
+
 /// One row of `matrix_room_aliases`.
 #[derive(Clone, Debug, PartialEq, Eq, FromRow)]
 pub struct MatrixRoomAlias {
@@ -102,9 +106,70 @@ pub async fn for_room<'e, E: PgExecutor<'e>>(executor: E, room_id: &str) -> AppR
     Ok(aliases)
 }
 
+/// Points every alias of `from` at `to`; the moved aliases, sorted.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn move_all<'e, E: PgExecutor<'e>>(
+    executor: E,
+    from: &str,
+    to: &str,
+) -> AppResult<Vec<String>> {
+    let mut moved = sqlx::query_scalar::<_, String>(MOVE_ALL_SQL)
+        .bind(from)
+        .bind(to)
+        .fetch_all(executor)
+        .await?;
+    moved.sort();
+    Ok(moved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn move_all_repoints_only_the_aliases_of_one_room() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        for (alias, room) in [
+            ("#b:x.test", "!r:x.test"),
+            ("#a:x.test", "!r:x.test"),
+            ("#c:x.test", "!s:x.test"),
+        ] {
+            let _wrote = insert(pool, alias, room, "@u:x.test")
+                .await
+                .expect("insert");
+        }
+
+        let moved = move_all(pool, "!r:x.test", "!t:x.test")
+            .await
+            .expect("move");
+
+        assert_eq!(moved, ["#a:x.test", "#b:x.test"], "both, sorted");
+        assert_eq!(
+            for_room(pool, "!t:x.test").await.expect("list"),
+            ["#a:x.test", "#b:x.test"],
+            "now the new room's"
+        );
+        assert!(
+            for_room(pool, "!r:x.test").await.expect("list").is_empty(),
+            "none left behind"
+        );
+        assert_eq!(
+            for_room(pool, "!s:x.test").await.expect("list"),
+            ["#c:x.test"],
+            "another room's alias is untouched"
+        );
+        assert!(
+            move_all(pool, "!r:x.test", "!t:x.test")
+                .await
+                .expect("move again")
+                .is_empty(),
+            "nothing to move twice"
+        );
+    }
 
     #[tokio::test]
     async fn an_alias_is_recorded_once_and_removed() {

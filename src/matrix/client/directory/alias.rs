@@ -207,6 +207,19 @@ async fn sender_with_power(
     Ok(None)
 }
 
+/// `content` of a canonical alias event without any of `aliases`, or `None` when it named none.
+fn without_aliases(content: &Value, aliases: &[String]) -> Option<Value> {
+    let mut current = content.clone();
+    let mut changed = false;
+    for alias in aliases {
+        if let Some(next) = without_alias(&current, alias) {
+            current = next;
+            changed = true;
+        }
+    }
+    changed.then_some(current)
+}
+
 /// Sends an updated canonical alias event that no longer names `alias`.
 ///
 /// Does nothing when the room's event does not name it. `preferred` sends the
@@ -223,6 +236,27 @@ pub(in crate::matrix::client) async fn remove_from_canonical(
     alias: &str,
     preferred: &str,
 ) -> Result<(), MatrixError> {
+    let Some(sender) = sender_with_power(state, room_id, preferred).await? else {
+        return Ok(());
+    };
+    send_without(state, clock, room_id, &[alias.to_owned()], &sender).await
+}
+
+/// Sends one canonical alias event, from `sender`, that names none of `aliases`.
+///
+/// Does nothing when the room's event names none of them. The caller has
+/// checked that `sender` may send it.
+///
+/// # Errors
+///
+/// 403 `M_FORBIDDEN` when the room rejects the event; 500 for a failure.
+pub(in crate::matrix::client) async fn send_without(
+    state: &AppState,
+    clock: &dyn EventClock,
+    room_id: &str,
+    aliases: &[String],
+    sender: &str,
+) -> Result<(), MatrixError> {
     let Some(event) =
         matrix_room_state::current_state_event(&state.db, room_id, CANONICAL_ALIAS, "").await?
     else {
@@ -231,11 +265,8 @@ pub(in crate::matrix::client) async fn remove_from_canonical(
     let Some(content) = event
         .json
         .get("content")
-        .and_then(|current| without_alias(current, alias))
+        .and_then(|current| without_aliases(current, aliases))
     else {
-        return Ok(());
-    };
-    let Some(sender) = sender_with_power(state, room_id, preferred).await? else {
         return Ok(());
     };
     let version = room_version_of(state, room_id).await?;
@@ -244,7 +275,7 @@ pub(in crate::matrix::client) async fn remove_from_canonical(
         clock,
         &BuildRequest {
             room_id,
-            sender: &sender,
+            sender,
             event_type: CANONICAL_ALIAS,
             state_key: Some(""),
             content: &content,
@@ -312,6 +343,23 @@ mod tests {
         let content = json!({"alias": "#a:x", "alt_aliases": ["#b:x"]});
         assert_eq!(without_alias(&content, "#c:x"), None, "unchanged");
         assert_eq!(without_alias(&json!({}), "#c:x"), None, "empty");
+    }
+
+    #[test]
+    fn several_aliases_leave_one_event_at_once() {
+        let content = json!({"alias": "#a:x", "alt_aliases": ["#b:x", "#c:y"]});
+        let both = ["#a:x".to_owned(), "#b:x".to_owned()];
+        assert_eq!(
+            without_aliases(&content, &both),
+            Some(json!({"alt_aliases": ["#c:y"]})),
+            "both dropped, the rest kept"
+        );
+        assert_eq!(
+            without_aliases(&content, &["#z:x".to_owned()]),
+            None,
+            "none named, so no change"
+        );
+        assert_eq!(without_aliases(&content, &[]), None, "nothing to drop");
     }
 
     #[test]
