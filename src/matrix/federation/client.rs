@@ -62,6 +62,7 @@ use self::{
 use super::{
     auth::sign_request,
     hierarchy::HierarchyCache,
+    remote_join::ResolvedAlias,
     resolve::{Destination, Resolver},
 };
 use crate::{
@@ -80,6 +81,8 @@ pub const DEFAULT_MAX_BYTES: usize = 10 * 1024 * 1024;
 pub const LARGE_MAX_BYTES: usize = 50 * 1024 * 1024;
 /// The total time an ordinary call may take: 60 seconds.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a looked-up room alias is remembered: 5 minutes.
+pub const ALIAS_CACHE_TTL: Duration = Duration::from_mins(5);
 /// The `Accept` of a JSON call.
 const JSON_ACCEPT: &str = "application/json";
 /// The `Accept` of a media call: the answer is `multipart/mixed`.
@@ -182,6 +185,9 @@ pub struct FederationClient {
     /// What other servers said of the rooms of space trees, see
     /// [`crate::matrix::federation::hierarchy`].
     hierarchy_cache: HierarchyCache,
+    /// The room aliases of other servers looked up lately, see
+    /// [`remote_join::resolve_alias`](crate::matrix::federation::remote_join::resolve_alias).
+    alias_cache: TtlCache<ResolvedAlias>,
 }
 
 impl FederationClient {
@@ -212,6 +218,7 @@ impl FederationClient {
             join_flights: Flights::default(),
             directory_answers: TtlCache::default(),
             hierarchy_cache: HierarchyCache::default(),
+            alias_cache: TtlCache::default(),
         }
     }
 
@@ -231,6 +238,22 @@ impl FederationClient {
     #[must_use]
     pub const fn hierarchy_cache(&self) -> &HierarchyCache {
         &self.hierarchy_cache
+    }
+
+    /// What `alias` named when it was looked up less than [`ALIAS_CACHE_TTL`] ago.
+    #[must_use]
+    pub fn cached_alias(&self, alias: &str) -> Option<ResolvedAlias> {
+        self.alias_cache.get(alias, self.clock.now())
+    }
+
+    /// Remembers that `alias` names `resolved`, for [`ALIAS_CACHE_TTL`].
+    pub fn remember_alias(&self, alias: &str, resolved: ResolvedAlias) {
+        self.alias_cache.insert(
+            alias.to_owned(),
+            resolved,
+            self.clock.now(),
+            ALIAS_CACHE_TTL,
+        );
     }
 
     /// The remote-media fetches running now, so concurrent requests share one.

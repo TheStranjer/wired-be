@@ -1,5 +1,6 @@
 //! Tests of joining a room on other servers, against mock resident servers.
 
+mod alias;
 mod partial;
 mod restricted;
 mod support;

@@ -519,6 +519,8 @@ pub(super) struct Rig {
     pub(super) state: AppState,
     /// The room the mocks serve.
     pub(super) room: FakeRoom,
+    /// The clock the federation client reads, which a test moves by hand.
+    pub(super) clock: Arc<ManualClock>,
 }
 
 impl Rig {
@@ -574,11 +576,12 @@ pub(super) async fn rig_with<F: FnOnce(&mut Config)>(edit: F) -> Rig {
     let key = Arc::new(
         ServerSigningKey::from_seed(&config.matrix.server_name, &seed).expect("a usable seed"),
     );
+    let clock = Arc::new(ManualClock::new());
     let federation = FederationClient::for_tests_over_http(
         db.pool(),
         Arc::clone(&key),
         &config.matrix,
-        Arc::new(ManualClock::new()),
+        Arc::<ManualClock>::clone(&clock),
     );
     let room = FakeRoom::new();
     matrix_server_key::upsert(
@@ -608,5 +611,10 @@ pub(super) async fn rig_with<F: FnOnce(&mut Config)>(edit: F) -> Rig {
         matrix: Some(Arc::new(matrix)),
         ..AppState::for_tests(db.pool().clone(), config)
     };
-    Rig { db, state, room }
+    Rig {
+        db,
+        state,
+        room,
+        clock,
+    }
 }
