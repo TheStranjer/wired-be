@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use super::support::{
-    DEVICE, Room, filter_query, joined, next_batch, ok_sync, other_device, sorted, state_ids,
-    timeline_ids, world,
+    DEVICE, Room, World, filter_query, joined, next_batch, ok_sync, other_device, sorted,
+    state_ids, timeline_ids, world,
 };
 use crate::{
     matrix::sync::token::TopologicalToken,
@@ -247,4 +247,77 @@ async fn transaction_id_is_shown_to_the_sending_device_only() {
             "{who} does not see it"
         );
     }
+}
+
+/// Records that `event` follows `prev`, which this server does not have.
+async fn follow_lost(world: &World, event: &str, prev: &str) {
+    sqlx::query("INSERT INTO matrix_event_edges (event_id, prev_event_id) VALUES ($1, $2)")
+        .bind(event)
+        .bind(prev)
+        .execute(&world.state.db)
+        .await
+        .map(drop)
+        .expect("the edge inserts");
+}
+
+#[tokio::test]
+async fn a_gap_in_the_range_limits_the_timeline_to_what_follows_it() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let alice = world.alice.mxid.clone();
+    let room = world.room().await;
+    let since = next_batch(&ok_sync(&world.state, &world.alice, None, "").await);
+    let _before = world.message(&room, &alice, "before the gap").await;
+    let after = world.message(&room, &alice, "after the gap").await;
+    let last = world.message(&room, &alice, "the end").await;
+    follow_lost(&world, &after, "$lost").await;
+
+    let body = ok_sync(&world.state, &world.alice, Some(&since), "").await;
+
+    assert_eq!(
+        timeline_ids(&body, &room),
+        vec![after.clone(), last],
+        "only the events from the gap on"
+    );
+    let entry = joined(&body, &room);
+    assert_eq!(
+        entry["timeline"]["limited"],
+        json!(true),
+        "the gap is reported as limited"
+    );
+    let first = matrix_event::get(&world.state.db, &after)
+        .await
+        .expect("the event reads")
+        .expect("the event is stored");
+    let prev: TopologicalToken = entry["timeline"]["prev_batch"]
+        .as_str()
+        .expect("a prev_batch")
+        .parse()
+        .expect("a topological token");
+    assert_eq!(
+        (i64::try_from(prev.topological), i64::try_from(prev.stream)),
+        (Ok(first.topological_ordering), Ok(first.stream_ordering)),
+        "prev_batch precedes the first event after the gap"
+    );
+}
+
+#[tokio::test]
+async fn a_gap_before_the_client_position_is_not_reported_again() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let alice = world.alice.mxid.clone();
+    let room = world.room().await;
+    let first = world.message(&room, &alice, "after the gap").await;
+    follow_lost(&world, &first, "$lost").await;
+    let since = next_batch(&ok_sync(&world.state, &world.alice, None, "").await);
+    let next = world.message(&room, &alice, "news").await;
+
+    let body = ok_sync(&world.state, &world.alice, Some(&since), "").await;
+
+    assert_eq!(timeline_ids(&body, &room), vec![next], "just the new event");
+    assert_eq!(
+        joined(&body, &room)["timeline"]["limited"],
+        json!(false),
+        "the client has seen past the gap"
+    );
 }

@@ -14,6 +14,12 @@
 //!   changes between the state at `since` and the start of the timeline. A
 //!   room whose timeline, state delta, ephemeral events and account data are
 //!   all empty is left out.
+//! - When one of those events follows a gap (a prev event this server does
+//!   not have, see [`last_gap`]), the timeline
+//!   starts at the newest such event, is `limited`, and its `prev_batch`
+//!   leads to the history before the gap; the state delta covers the gap, as
+//!   in Synapse's `get_timeline_gaps`. Events from before the gap are not sent
+//!   in the timeline.
 //! - Events of ignored users are left out of timelines (state events stay).
 //!   When the ignore list changed since `since`, every joined room is sent
 //!   afresh as a `limited` timeline with its state, so events of users who
@@ -65,7 +71,7 @@ use crate::{
     },
     models::{
         matrix_event::{self, MatrixEvent},
-        matrix_event_stream::{StreamRange, rooms_with_events},
+        matrix_event_stream::{StreamRange, last_gap, rooms_with_events},
         matrix_receipt::rooms_read_between,
         matrix_room_state,
     },
@@ -265,13 +271,22 @@ async fn build_room(
 ) -> Result<Option<Value>, MatrixError> {
     let (plan, since_state) = settle(ctx, plan).await?;
     let up_to = position(ctx.now.rooms);
-    let range = StreamRange {
+    let mut range = StreamRange {
         room_id: &plan.room_id,
         after: plan.after,
         up_to,
     };
+    let gap = match plan.scope {
+        Scope::Changes => last_gap(&ctx.state.db, &range).await?,
+        Scope::Whole | Scope::Fresh => None,
+    };
+    if let Some(at) = gap {
+        // The timeline starts at the event after the gap; the state delta
+        // (from the client's position to the timeline's start) covers the gap.
+        range.after = at.saturating_sub(1).max(range.after);
+    }
     let mut timeline = gather(ctx, &range).await?;
-    timeline.limited |= plan.scope.forces_limited();
+    timeline.limited |= plan.scope.forces_limited() || gap.is_some();
     let state_rows = state_events(
         ctx,
         &StateRequest {

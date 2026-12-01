@@ -468,6 +468,12 @@ impl Rig {
         self.mock.serve(&path, json!({ "events": events }));
     }
 
+    /// Makes the mock answer `get_missing_events` with the raw JSON `events`.
+    pub(super) fn serve_missing_raw(&self, events: &[Value]) {
+        let path = format!("/_matrix/federation/v1/get_missing_events/{}", enc(ROOM));
+        self.mock.serve(&path, json!({ "events": events }));
+    }
+
     /// Makes the mock answer `state_ids` at `at` with the state `state` and chain `chain`.
     pub(super) fn serve_state_ids(&self, at: &Pdu, state: &[&Pdu], chain: &[&Pdu]) {
         let path = format!(

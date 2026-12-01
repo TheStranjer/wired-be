@@ -201,12 +201,14 @@ async fn get_missing_events_posts_the_request_and_returns_verified_events() {
 
     assert_eq!(
         found
+            .events
             .iter()
             .map(|pdu| pdu.event_id.clone())
             .collect::<Vec<_>>(),
         ids(&events[..2]),
         "two events, in order"
     );
+    assert_eq!(found.dropped, 0, "nothing was dropped");
     let seen = mock.seen();
     assert_eq!(
         seen.first().and_then(|request| request.body.clone()),
@@ -253,7 +255,69 @@ async fn get_missing_events_rejects_a_bad_signature() {
         }),
         "the forged event is named"
     );
-    assert_eq!(both.len(), 2, "the second destination's events are used");
+    assert_eq!(
+        both.events.len(),
+        2,
+        "the second destination's events are used"
+    );
+}
+
+/// A missing event that is not canonical JSON is dropped and counted, and the rest are kept.
+#[tokio::test]
+async fn get_missing_events_drops_a_malformed_event() {
+    let rig = rig().await;
+    let mut bad = event_in(ROOM, 2);
+    bad["content"]["bad_val"] = json!(1.1);
+    let events = [good(&rig, 1), bad, good(&rig, 3)];
+    let (_mock, destination) =
+        serving(&room_path("get_missing_events"), json!({"events": events})).await;
+    let request = MissingEvents {
+        room_id: ROOM,
+        earliest_events: &[],
+        latest_events: &[],
+        limit: 10,
+        min_depth: 0,
+    };
+
+    let found = rig
+        .fetcher()
+        .get_missing_events(&[destination], &request, VERSION)
+        .await
+        .expect("the answer is used");
+
+    assert_eq!(
+        found
+            .events
+            .iter()
+            .map(|pdu| pdu.event_id.clone())
+            .collect::<Vec<_>>(),
+        vec![id_of(&events[0]), id_of(&events[2])],
+        "the well-formed events"
+    );
+    assert_eq!(found.dropped, 1, "the float is dropped and counted");
+}
+
+/// An answer without an `events` list is an empty answer.
+#[tokio::test]
+async fn get_missing_events_takes_an_answer_without_events_as_empty() {
+    let rig = rig().await;
+    let (_mock, destination) = serving(&room_path("get_missing_events"), json!({})).await;
+    let request = MissingEvents {
+        room_id: ROOM,
+        earliest_events: &[],
+        latest_events: &[],
+        limit: 10,
+        min_depth: 0,
+    };
+
+    let found = rig
+        .fetcher()
+        .get_missing_events(&[destination], &request, VERSION)
+        .await
+        .expect("an empty answer");
+
+    assert!(found.events.is_empty(), "no events");
+    assert_eq!(found.dropped, 0, "none dropped");
 }
 
 /// The auth chain comes back verified, without the events that fail.

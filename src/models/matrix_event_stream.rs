@@ -22,6 +22,19 @@ const ROOMS_WITH_EVENTS_SQL: &str = "SELECT DISTINCT room_id FROM matrix_events
      WHERE room_id = ANY($1) AND NOT outlier AND rejected_reason IS NULL AND NOT soft_failed
        AND stream_ordering > $2 AND stream_ordering <= $3";
 
+/// [`last_gap`]: the newest visible event in `($2, $3]` with a prev event that is not stored as a live event.
+const LAST_GAP_SQL: &str = "SELECT MAX(e.stream_ordering) FROM matrix_events e
+     WHERE e.room_id = $1 AND NOT e.outlier AND e.rejected_reason IS NULL AND NOT e.soft_failed
+       AND e.stream_ordering > $2 AND e.stream_ordering <= $3
+       AND EXISTS (
+           SELECT 1 FROM matrix_event_edges g
+            WHERE g.event_id = e.event_id
+              AND NOT EXISTS (
+                  SELECT 1 FROM matrix_events p
+                   WHERE p.event_id = g.prev_event_id AND NOT p.outlier
+              )
+       )";
+
 /// A room's stream positions to read: `(after, up_to]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamRange<'a> {
@@ -51,6 +64,29 @@ pub async fn events_in_range<'e, E: PgExecutor<'e>>(
         .fetch_all(executor)
         .await?;
     Ok(rows)
+}
+
+/// The position of the newest event of the range that follows a gap, if any.
+///
+/// An event follows a gap when a prev event of it is not stored as a live
+/// event (it is unknown, or only an outlier): history before it is missing
+/// here, so a client that read up to `range.after` has not seen all of it.
+/// The event at the returned position is the first one after the gap.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn last_gap<'e, E: PgExecutor<'e>>(
+    executor: E,
+    range: &StreamRange<'_>,
+) -> AppResult<Option<i64>> {
+    let position = sqlx::query_scalar::<_, Option<i64>>(LAST_GAP_SQL)
+        .bind(range.room_id)
+        .bind(range.after)
+        .bind(range.up_to)
+        .fetch_one(executor)
+        .await?;
+    Ok(position)
 }
 
 /// The rooms of `room_ids` that have an event in `(after, up_to]`, sorted.
@@ -155,6 +191,68 @@ mod tests {
 
         let limited = events_in_range(pool, &range, 1).await.expect("reads");
         assert_eq!(limited.len(), 1, "the limit applies");
+    }
+
+    /// Records that `event` follows `prev`.
+    async fn follow(pool: &PgPool, event: &str, prev: &str) {
+        sqlx::query("INSERT INTO matrix_event_edges (event_id, prev_event_id) VALUES ($1, $2)")
+            .bind(event)
+            .bind(prev)
+            .execute(pool)
+            .await
+            .map(drop)
+            .expect("the edge inserts");
+    }
+
+    #[tokio::test]
+    async fn the_last_gap_is_the_newest_event_after_a_prev_that_is_not_live() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        let room = "!gap:example.test";
+        let first = store(pool, room, "$first", (false, false), false).await;
+        let lost = store(pool, room, "$lost", (false, false), false).await;
+        let known = store(pool, room, "$known", (false, false), false).await;
+        let _outlier = store(pool, room, "$outlier", (false, true), false).await;
+        let shallow = store(pool, room, "$shallow", (false, false), false).await;
+        follow(pool, "$lost", "$never-stored").await;
+        follow(pool, "$known", "$lost").await;
+        follow(pool, "$shallow", "$outlier").await;
+        let whole = StreamRange {
+            room_id: room,
+            after: 0,
+            up_to: shallow.stream_ordering,
+        };
+
+        let newest = last_gap(pool, &whole).await.expect("reads");
+        let before_shallow = StreamRange {
+            up_to: known.stream_ordering,
+            ..whole
+        };
+        let first_gap = last_gap(pool, &before_shallow).await.expect("reads");
+        let after_lost = StreamRange {
+            after: lost.stream_ordering,
+            up_to: known.stream_ordering,
+            ..whole
+        };
+        let none = last_gap(pool, &after_lost).await.expect("reads");
+        let only_first = StreamRange {
+            up_to: first.stream_ordering,
+            ..whole
+        };
+        let nothing = last_gap(pool, &only_first).await.expect("reads");
+
+        assert_eq!(
+            newest,
+            Some(shallow.stream_ordering),
+            "a prev that is only an outlier is a gap"
+        );
+        assert_eq!(
+            first_gap,
+            Some(lost.stream_ordering),
+            "a prev that is not stored is a gap"
+        );
+        assert_eq!(none, None, "the event after the lost one has its prev");
+        assert_eq!(nothing, None, "an event without prevs is no gap");
     }
 
     #[tokio::test]

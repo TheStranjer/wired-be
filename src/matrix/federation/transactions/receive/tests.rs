@@ -1,5 +1,6 @@
 //! Tests of the receiving PDU handler over a room with a mock origin.
 
+mod gaps;
 mod partial;
 mod support;
 

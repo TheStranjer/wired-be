@@ -2,15 +2,25 @@
 //!
 //! A PDU can name prev events this server lacks: the origin sent it without
 //! the events in between, or this server missed them. [`fill_prevs`] first
-//! asks the origin for the events in between (`get_missing_events`, a few at
-//! a time) and persists them, oldest first, through the same steps as the
-//! PDU. If prevs are still missing, the gap is too big for that: it asks for
+//! asks the origin for the events in between (one `get_missing_events` whose
+//! `latest_events` is the PDU alone, at most ten events) and persists them,
+//! oldest first, through the same steps as the PDU. An event of the answer
+//! that is malformed for the room version is dropped and logged. A fetched
+//! event whose own prevs are missing gets the room state at them instead of
+//! another `get_missing_events`, as in Synapse's `_process_pulled_event`.
+//!
+//! If prevs of the PDU are still missing, and nothing of the answer was
+//! dropped or failed to persist, the gap is too big for that: it asks for
 //! the room state at each missing prev (`state_ids`, then the events it does
 //! not have), persists those events as outliers, and gives the state before
-//! the PDU for the persist step to use, as the prev events cannot give it.
+//! the PDU for the persist step to use, as the prev events cannot give it. If
+//! something was dropped or failed, the prevs may depend on it, so the PDU is
+//! refused and nothing is asked for the state.
 //!
 //! [`fill_auth`] fetches missing auth events, with their own auth chain, from
-//! the origin, and persists them as outliers.
+//! the origin, and persists them as outliers. An outlier whose auth events
+//! are not stored is not persisted, so nothing that depends on a dropped
+//! event is stored.
 //!
 //! Spec: Server-Server API, "Checks performed on receipt of a PDU", steps 4
 //! and 5. Reference: Synapse `_get_missing_events_for_pdu` and
@@ -21,7 +31,7 @@ use std::collections::BTreeSet;
 use ruma::{OwnedEventId, events::StateEventType};
 use tracing::{debug, warn};
 
-use super::{Ctx, Ended, accept, ended, read};
+use super::{Ctx, Ended, Fetching, accept, ended, read};
 use crate::{
     matrix::{
         events::{
@@ -74,6 +84,15 @@ async fn missing_prevs(ctx: &Ctx<'_>, pdu: &Pdu) -> Result<Vec<String>, Ended> {
     Ok(missing.into_iter().collect())
 }
 
+/// How asking for the events in between went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pulled {
+    /// Nothing was dropped, and every event that came was persisted (or none came).
+    Whole,
+    /// An event was dropped or could not be persisted, so the PDU's prevs may depend on it.
+    Lossy,
+}
+
 /// Makes the prev events of `pdu` known, and gives the state before it if they cannot be.
 ///
 /// `None` when every prev event has a state stored, so the persist step can
@@ -82,27 +101,58 @@ async fn missing_prevs(ctx: &Ctx<'_>, pdu: &Pdu) -> Result<Vec<String>, Ended> {
 pub(super) async fn fill_prevs(
     ctx: &Ctx<'_>,
     pdu: &Pdu,
-    remaining: u8,
+    fetching: Fetching,
 ) -> Result<Option<StateMap>, Ended> {
-    if missing_prevs(ctx, pdu).await?.is_empty() {
+    let lacking = missing_prevs(ctx, pdu).await?;
+    if lacking.is_empty() {
         return Ok(None);
     }
-    if remaining > 0 {
-        fetch_missing_events(ctx, pdu, remaining).await?;
-    }
+    let pulled = match fetching {
+        Fetching::Gap => fetch_missing_events(ctx, pdu, &lacking).await?,
+        Fetching::StateOnly => Pulled::Whole,
+    };
     let missing = missing_prevs(ctx, pdu).await?;
     if missing.is_empty() {
         return Ok(None);
     }
+    if pulled == Pulled::Lossy {
+        return Err(ended(
+            "missing_prev_events",
+            "the prev events are unavailable: events between were dropped",
+        ));
+    }
     state_before(ctx, pdu, &missing).await.map(Some)
+}
+
+/// The `earliest_events` of a request for the events before `pdu`.
+///
+/// This server's forward extremities, and the prev events of `pdu` that it
+/// has (not in `missing`), so the origin does not send those again.
+async fn earliest_events(
+    ctx: &Ctx<'_>,
+    pdu: &Pdu,
+    missing: &[String],
+) -> Result<Vec<String>, Ended> {
+    let mut earliest = read(matrix_event::forward_extremities(&ctx.state.db, ctx.room_id).await)?;
+    for prev in &pdu.prev_events {
+        if !missing.contains(prev) && !earliest.contains(prev) {
+            earliest.push(prev.clone());
+        }
+    }
+    Ok(earliest)
 }
 
 /// Asks the origin for the events between this server's latest and `pdu`, and persists them.
 ///
 /// A failed fetch is not an error: the state is tried next. An event that
-/// cannot be persisted is logged and left out.
-async fn fetch_missing_events(ctx: &Ctx<'_>, pdu: &Pdu, remaining: u8) -> Result<(), Ended> {
-    let earliest = read(matrix_event::forward_extremities(&ctx.state.db, ctx.room_id).await)?;
+/// cannot be persisted is logged and left out, which makes the pull
+/// [`Pulled::Lossy`], as does an event the fetcher dropped as malformed.
+async fn fetch_missing_events(
+    ctx: &Ctx<'_>,
+    pdu: &Pdu,
+    missing: &[String],
+) -> Result<Pulled, Ended> {
+    let earliest = earliest_events(ctx, pdu, missing).await?;
     let latest = [pdu.event_id.clone()];
     let request = MissingEvents {
         room_id: ctx.room_id,
@@ -116,13 +166,19 @@ async fn fetch_missing_events(ctx: &Ctx<'_>, pdu: &Pdu, remaining: u8) -> Result
         .fetcher()
         .get_missing_events(&ctx.destinations, &request, ctx.version)
         .await;
-    let mut events = match fetched {
-        Ok(events) => events,
+    let found = match fetched {
+        Ok(found) => found,
         Err(error) => {
             warn!(room_id = ctx.room_id, event_id = %pdu.event_id, %error, "could not fetch the missing events");
-            return Ok(());
+            return Ok(Pulled::Whole);
         }
     };
+    let mut pulled = if found.dropped == 0 {
+        Pulled::Whole
+    } else {
+        Pulled::Lossy
+    };
+    let mut events = found.events;
     events.sort_by_key(|event| (event.depth, event.event_id.clone()));
     ctx.count(events.len());
     for event in events {
@@ -130,7 +186,8 @@ async fn fetch_missing_events(ctx: &Ctx<'_>, pdu: &Pdu, remaining: u8) -> Result
             continue;
         }
         let event_id = event.event_id.clone();
-        if let Err(refusal) = accept(ctx, event, remaining.saturating_sub(1)).await {
+        if let Err(refusal) = accept(ctx, event, Fetching::StateOnly).await {
+            pulled = Pulled::Lossy;
             debug!(
                 room_id = ctx.room_id,
                 %event_id,
@@ -140,7 +197,7 @@ async fn fetch_missing_events(ctx: &Ctx<'_>, pdu: &Pdu, remaining: u8) -> Result
             );
         }
     }
-    Ok(())
+    Ok(pulled)
 }
 
 /// The state before `pdu`: the states after its prev events, resolved.
@@ -235,7 +292,9 @@ async fn fetch_unknown(ctx: &Ctx<'_>, prev: &str, ids: &[String]) -> Result<(), 
 /// Persists `events` as outliers, those that authorise others first.
 ///
 /// An event's auth events are shallower than it, so sorting by depth stores
-/// them before it.
+/// them before it. An event whose auth events are not all stored by then is
+/// dropped and logged, not stored as rejected: what depends on it is dropped
+/// in turn.
 async fn persist_outliers(ctx: &Ctx<'_>, mut events: Vec<Pdu>) -> Result<(), Ended> {
     events.sort_by_key(|event| (event.depth, event.event_id.clone()));
     let opts = PersistOptions {
@@ -244,6 +303,16 @@ async fn persist_outliers(ctx: &Ctx<'_>, mut events: Vec<Pdu>) -> Result<(), End
         dispatch: Dispatch::Local,
     };
     for event in &events {
+        let lacking = unstored(ctx, &event.auth_events).await?;
+        if !lacking.is_empty() {
+            warn!(
+                room_id = ctx.room_id,
+                event_id = %event.event_id,
+                ?lacking,
+                "dropping a fetched event whose auth events are missing"
+            );
+            continue;
+        }
         read(
             persist_event(ctx.state, ctx.version, event, opts)
                 .await

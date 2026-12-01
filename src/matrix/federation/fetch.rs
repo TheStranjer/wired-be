@@ -15,7 +15,9 @@
 //! [`KeyRing`]: a bad signature or a wrong event ID refuses
 //! it, and a wrong content hash keeps it in its redacted form. Events of
 //! `/event`, `/state` and `/get_missing_events` that fail the checks refuse
-//! the whole answer, so the next destination is tried; unverifiable events of
+//! the whole answer, so the next destination is tried (but a `/get_missing_events`
+//! event that is only malformed for the room version is dropped and counted);
+//! unverifiable events of
 //! a `/backfill` answer or of an auth chain are dropped, because the servers that signed old ones may be
 //! gone.
 //!
@@ -86,6 +88,15 @@ pub struct MissingEvents<'a> {
     pub limit: u32,
     /// The shallowest `depth` to return.
     pub min_depth: i64,
+}
+
+/// The answer of `/get_missing_events`: the events that verified, and how many were dropped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingFound {
+    /// The events that verified, in the order the server sent them.
+    pub events: Vec<Pdu>,
+    /// How many events of the answer were malformed for the room version and left out.
+    pub dropped: usize,
 }
 
 /// What `/backfill` is asked for.
@@ -264,7 +275,11 @@ impl<'a> Fetcher<'a> {
 
     /// The events between `request.earliest_events` and `request.latest_events`, verified.
     ///
-    /// At most `request.limit` come back.
+    /// At most `request.limit` come back. An event that is malformed for the
+    /// room version (not canonical JSON, say) is logged and left out, and
+    /// counted in [`MissingFound::dropped`]; an answer without an `events`
+    /// list is an empty one. An event that fails its signatures, or is of
+    /// another room, refuses the whole answer.
     ///
     /// # Errors
     ///
@@ -274,7 +289,7 @@ impl<'a> Fetcher<'a> {
         destinations: &[String],
         request: &MissingEvents<'_>,
         version: SupportedRoomVersion,
-    ) -> Result<Vec<Pdu>, FetchError> {
+    ) -> Result<MissingFound, FetchError> {
         let verifier = self.verifier(version)?;
         let verifier = &verifier;
         let path = format!("{V1}/get_missing_events/{}", encode(request.room_id));
@@ -289,10 +304,15 @@ impl<'a> Fetcher<'a> {
         let limit = usize::try_from(request.limit).unwrap_or(usize::MAX);
         self.first_success(destinations, move |destination| async move {
             let answer = self.client.post_json(&destination, path, body).await?;
-            let events = verifier.verify_all(array(&answer, "events")?).await;
-            let mut accepted = accept_all(events, request.room_id)?;
-            accepted.truncate(limit);
-            Ok::<_, AttemptError>(accepted)
+            let raws = if answer.get("events").is_some() {
+                array(&answer, "events")?
+            } else {
+                &[]
+            };
+            let events = verifier.verify_all(raws).await;
+            let mut found = accept_well_formed(events, request.room_id)?;
+            found.events.truncate(limit);
+            Ok::<_, AttemptError>(found)
         })
         .await
     }
@@ -493,6 +513,36 @@ fn accept_all(
             }
         })
         .collect()
+}
+
+/// The PDUs of `results` that verified, with the malformed ones dropped and counted.
+///
+/// A PDU that fails its signatures or is of a room other than `room_id` refuses the answer.
+fn accept_well_formed(
+    results: Vec<Result<Pdu, PduError>>,
+    room_id: &str,
+) -> Result<MissingFound, AttemptError> {
+    let mut found = MissingFound {
+        events: Vec::new(),
+        dropped: 0,
+    };
+    for result in results {
+        match result {
+            Ok(pdu) if pdu.room_id == room_id => found.events.push(pdu),
+            Ok(pdu) => {
+                return Err(AttemptError::Pdu(PduError::Malformed(format!(
+                    "{} is not in room {room_id}",
+                    pdu.event_id
+                ))));
+            }
+            Err(PduError::Malformed(detail)) => {
+                warn!(room_id, %detail, "dropping a malformed event");
+                found.dropped = found.dropped.saturating_add(1);
+            }
+            Err(error) => return Err(AttemptError::Pdu(error)),
+        }
+    }
+    Ok(found)
 }
 
 /// The PDUs of `results` that verified and belong to `room_id`; the rest are logged and dropped.

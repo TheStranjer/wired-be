@@ -572,12 +572,20 @@ tests/api/
   on receipt of a PDU: the room must be known and joined by this server
   (else the error is `not in room`); the format and signatures must fit the
   room version (a bad signature drops the PDU, a wrong content hash stores it
-  redacted); missing prev events are fetched with `get_missing_events` (at
-  most 10, persisted oldest first, recursion limited) and, if still missing,
-  the state at them is fetched (`state_ids`, `/event`) and persisted as
-  outliers, with the resolved state used as the state before the PDU; missing
-  auth events are fetched with `event_auth`; then `persist_event` rejects or
-  soft-fails as needed. PDUs of one room are handled one at a time, and each
+  redacted); missing prev events are fetched with one `get_missing_events`
+  (`latest_events` is the PDU alone, `earliest_events` this server's forward
+  extremities and the prevs it has, at most 10, persisted oldest first) and,
+  if still missing, the state at them is fetched (`state_ids`, `/event`) and
+  persisted as outliers, with the resolved state used as the state before
+  the PDU. A fetched event with its own missing prevs gets the state at once,
+  never another `get_missing_events`. Fetched events that are malformed for
+  the room version are dropped, and a fetched event that cannot be persisted
+  (or a dropped one) means the PDU is refused instead of asking for the
+  state; an outlier whose auth events are not stored is not persisted.
+  `/sync` marks a room `limited` when an event in its range follows a gap (a
+  prev not stored as a live event), and starts the timeline at that event.
+  Missing auth events are fetched with `event_auth`; then `persist_event`
+  rejects or soft-fails as needed. PDUs of one room are handled one at a time, and each
   is logged with `room_id`, `event_id`, `origin`, `outcome`, `reason` and
   `fetched`.
 - **`events/`.** The event graph: storage of PDUs and their edges, the builder

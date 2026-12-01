@@ -11,17 +11,20 @@
 //!    the room version requires): a failure drops the PDU. A content hash
 //!    that does not match keeps the PDU in its redacted form.
 //! 4. Prev events this server lacks are filled in: first from
-//!    `get_missing_events` of the origin, then, if some are still missing,
-//!    from the room state at them.
+//!    `get_missing_events` of the origin (`latest_events` is the PDU itself),
+//!    then, if some are still missing, from the room state at them. When
+//!    that first step dropped or could not persist an event, the PDU's prevs
+//!    may depend on it, so the PDU is refused instead of getting the state.
 //! 5. Auth events this server lacks are fetched from the origin, as outliers.
 //! 6. [`persist_event`](crate::matrix::events::persist::persist_event) runs the auth checks and stores the PDU: rejected, or
 //!    soft-failed, as the checks decide. In a room whose state is partial
 //!    (see `partial`), a PDU the checks would reject is held back instead and
 //!    reprocessed once the state is complete.
 //!
-//! The events fetched in step 4 go through the same steps, to a limited
-//! depth. PDUs of one room are handled one at a time, so filling a gap does
-//! not race another PDU of the room. Each PDU is logged once, with its
+//! The events fetched in step 4 go through the same steps, except that their
+//! own missing prevs are filled from the room state at once, never with
+//! another `get_missing_events`. PDUs of one room are handled one at a time,
+//! so filling a gap does not race another PDU of the room. Each PDU is logged once, with its
 //! `room_id`, `event_id`, `origin`, `outcome`, `reason` and the number of
 //! events `fetched` for it.
 //!
@@ -68,8 +71,14 @@ use crate::{
     state::AppState,
 };
 
-/// How deep fetched events may fetch events of their own.
-const MAX_FILL_DEPTH: u8 = 3;
+/// How the prev events a PDU lacks may be fetched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fetching {
+    /// A PDU the origin sent: ask for the events in between, then for the state.
+    Gap,
+    /// An event fetched for a PDU: go straight to the state at its missing prevs.
+    StateOnly,
+}
 
 /// Why a PDU of a server the room's ACL denies is dropped.
 const SERVER_ACL_REASON: &str = "server ACL";
@@ -279,16 +288,16 @@ async fn process(ctx: &Ctx<'_>, raw: &Value) -> Handled {
         .verify_pdu(raw, ctx.version)
         .await
         .map_err(|error| ended("dropped", &error.to_string()))?;
-    accept(ctx, pdu, MAX_FILL_DEPTH).await
+    accept(ctx, pdu, Fetching::Gap).await
 }
 
-/// Steps 4 to 6 for the verified `pdu`; fetched events may fetch `remaining` levels deeper.
-fn accept<'a>(ctx: &'a Ctx<'a>, pdu: Pdu, remaining: u8) -> BoxFuture<'a, Handled> {
+/// Steps 4 to 6 for the verified `pdu`; `fetching` says how its missing prevs may be fetched.
+fn accept<'a>(ctx: &'a Ctx<'a>, pdu: Pdu, fetching: Fetching) -> BoxFuture<'a, Handled> {
     Box::pin(async move {
         if is_stored(ctx, &pdu.event_id).await? {
             return Ok(ended("already_known", ""));
         }
-        let state_before = gap::fill_prevs(ctx, &pdu, remaining).await?;
+        let state_before = gap::fill_prevs(ctx, &pdu, fetching).await?;
         gap::fill_auth(ctx, &pdu).await?;
         persist(ctx, &pdu, state_before).await
     })
