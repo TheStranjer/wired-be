@@ -9,7 +9,8 @@
 //! A position is always *between* events: a token never includes the event it
 //! was made from, so the `end` of one page is the `start` of the next. A sync
 //! token (a stream position) is first turned into the position of the last
-//! event at or before it.
+//! event at or before it. Going backwards from a position also reaches the
+//! events persisted before it at a greater depth, as a forked DAG has them.
 
 use std::collections::{HashMap, HashSet};
 
@@ -76,7 +77,10 @@ pub(super) struct Page {
     pub(super) state: Option<Vec<Value>>,
     /// The token the page starts at.
     pub(super) start: String,
-    /// The token to continue from; `None` when history ends in this direction.
+    /// The token to continue from; `None` only for an empty page with nothing more to come.
+    ///
+    /// Like Synapse, a page that holds events always has one, even at the end
+    /// of history; the request that follows it gets an empty chunk.
     pub(super) end: Option<String>,
 }
 
@@ -402,8 +406,9 @@ pub(super) async fn run(
         filter: &request.filter.room.timeline,
     };
     let lazy_members = loader.members_for(&found.chunk).await?;
+    let has_end = found.more || !found.chunk.is_empty();
     Ok(Page {
-        end: found.more.then(|| end.to_string()),
+        end: has_end.then(|| end.to_string()),
         chunk: found.chunk,
         state: lazy_members,
         start,

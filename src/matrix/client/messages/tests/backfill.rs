@@ -64,8 +64,8 @@ async fn a_page_past_the_local_history_is_filled_by_backfill() {
         "the messages this server never held come after the ones it had"
     );
     assert!(
-        body.get("end").is_none(),
-        "the room's start was reached: {body}"
+        body.get("end").is_some(),
+        "a page with events has an end, even at the room's start: {body}"
     );
     assert_eq!(world.mock_of(0).hits(), 1, "one backfill request");
 }
@@ -90,7 +90,10 @@ async fn the_next_page_continues_after_the_backfilled_events() {
         messages(BEFORE_JOIN - 2, 0),
         "the rest, with nothing repeated"
     );
-    assert!(second.get("end").is_none(), "the start of the room");
+    assert!(
+        second.get("end").is_some(),
+        "a page with events has an end, even at the start of the room"
+    );
     assert_eq!(world.mock_of(0).hits(), 1, "history was fetched only once");
 }
 
@@ -136,8 +139,8 @@ async fn a_failed_backfill_still_answers_with_local_history() {
         "the messages held locally"
     );
     assert!(
-        body.get("end").is_none(),
-        "no more history is known: {body}"
+        body.get("end").is_some(),
+        "a page with events has an end: {body}"
     );
     assert_eq!(world.mock_of(0).hits(), 1, "the server was asked");
 }

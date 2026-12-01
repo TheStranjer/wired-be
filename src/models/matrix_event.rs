@@ -118,12 +118,26 @@ const LAST_AT_OR_BEFORE_SQL: &str = "SELECT * FROM matrix_events
   ORDER BY stream_ordering DESC
      LIMIT 1";
 
-/// [`timeline_page`]: events strictly before `($2, $3)`, newest first.
+/// [`first_of_kind`]: the room's earliest event of one type, in timeline order.
+const FIRST_OF_KIND_SQL: &str = "SELECT * FROM matrix_events
+     WHERE room_id = $1 AND type = $2 AND NOT outlier
+       AND rejected_reason IS NULL AND NOT soft_failed
+  ORDER BY topological_ordering, stream_ordering
+     LIMIT 1";
+
+/// [`timeline_page`]: events before `($2, $3)`, newest first.
+///
+/// An event is before the position when it sorts before it by `(topological,
+/// stream)`, or when it was persisted before it (a lower stream ordering) at a
+/// greater depth: a fork whose branches were persisted in another order than
+/// their depths put them in. A token made at the first event of a `/sync`
+/// timeline then still reaches the older events of a branch that is deeper.
 ///
 /// `$4`/`$5` (both NULL for none) bound the page below, exclusively.
 const TIMELINE_BACKWARDS_SQL: &str = "SELECT * FROM matrix_events
      WHERE room_id = $1 AND NOT outlier AND rejected_reason IS NULL AND NOT soft_failed
-       AND (topological_ordering, stream_ordering) < ($2, $3)
+       AND ((topological_ordering, stream_ordering) < ($2, $3)
+            OR (topological_ordering > $2 AND stream_ordering < $3))
        AND ($4::bigint IS NULL OR (topological_ordering, stream_ordering) > ($4, $5))
   ORDER BY topological_ordering DESC, stream_ordering DESC
      LIMIT $6";
@@ -489,6 +503,27 @@ pub async fn last_at_or_before<'e, E: PgExecutor<'e>>(
     let found = sqlx::query_as::<_, MatrixEvent>(LAST_AT_OR_BEFORE_SQL)
         .bind(room_id)
         .bind(position)
+        .fetch_optional(executor)
+        .await?;
+    Ok(found)
+}
+
+/// The room's first event of type `kind` in timeline order, or `None`.
+///
+/// Outliers, rejected events and soft-failed events are skipped.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn first_of_kind<'e, E: PgExecutor<'e>>(
+    executor: E,
+    room_id: &str,
+    kind: &str,
+) -> AppResult<Option<MatrixEvent>> {
+    let found = sqlx::query_as::<_, MatrixEvent>(FIRST_OF_KIND_SQL)
+        .bind(room_id)
+        .bind(kind)
         .fetch_optional(executor)
         .await?;
     Ok(found)
