@@ -129,3 +129,38 @@ pub async fn since<'e, E: PgExecutor<'e>>(
         .await?;
     Ok(rows)
 }
+
+/// [`rooms_read_between`]: the rooms where a user's read receipt moved in a stream range.
+const ROOMS_READ_BETWEEN_SQL: &str = "SELECT DISTINCT r.room_id FROM matrix_receipts r
+      WHERE r.user_id = $1 AND r.room_id = ANY($2)
+        AND r.receipt_type IN ('m.read', 'm.read.private')
+        AND r.stream_id > $3 AND r.stream_id <= $4
+        AND EXISTS (SELECT 1 FROM matrix_event_push_actions p
+                     WHERE p.user_id = r.user_id AND p.room_id = r.room_id)";
+
+/// The rooms where the user's own read receipt moved in a stream range.
+///
+/// `range` is `(after, up_to]` in receipt `stream_id`s; only `user_id`'s
+/// `m.read` and `m.read.private` receipts in `room_ids` count, and only in
+/// rooms where the user has push actions, since only there can a receipt
+/// change the unread counts. `/sync` resends such a room's counts.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn rooms_read_between<'e, E: PgExecutor<'e>>(
+    executor: E,
+    user_id: &str,
+    room_ids: &[String],
+    range: (i64, i64),
+) -> AppResult<Vec<String>> {
+    let rooms = sqlx::query_scalar::<_, String>(ROOMS_READ_BETWEEN_SQL)
+        .bind(user_id)
+        .bind(room_ids)
+        .bind(range.0)
+        .bind(range.1)
+        .fetch_all(executor)
+        .await?;
+    Ok(rooms)
+}

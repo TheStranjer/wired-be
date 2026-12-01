@@ -95,6 +95,8 @@ pub mod matrix_presence_outbound;
 pub mod matrix_profile;
 #[cfg(feature = "matrix")]
 pub mod matrix_public_room;
+#[cfg(feature = "matrix")]
+pub mod matrix_push_action;
 pub mod matrix_push_rule;
 #[cfg(feature = "matrix")]
 pub mod matrix_pusher;

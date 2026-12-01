@@ -265,6 +265,16 @@ fn lazy_loading_flags_are_read() {
     assert!(on.include_redundant_members, "redundant members on");
 }
 
+/// `unread_thread_notifications` defaults to off and is read when given.
+#[test]
+fn unread_thread_notifications_is_read() {
+    let off = EventFilter::default();
+    let on = event_filter(&json!({"unread_thread_notifications": true}));
+
+    assert!(!off.unread_thread_notifications.is_on(), "off by default");
+    assert!(on.unread_thread_notifications.is_on(), "on when asked");
+}
+
 /// A whole filter reads into its parts; absent parts are defaults.
 #[test]
 fn a_whole_filter_reads_into_its_parts() {

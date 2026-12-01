@@ -18,7 +18,10 @@
 //! 3. After the commit the room's joined local users, and the target of a
 //!    membership event, are woken through the
 //!    [`MatrixNotifier`](crate::matrix::sync::notifier::MatrixNotifier).
-//! 4. A live event sent by a local user is queued for the room's other
+//! 4. A live event is queued for push evaluation on `matrix_background`
+//!    ([`schedule`](crate::matrix::push::actions::schedule)), not evaluated
+//!    inline, so a send stays fast.
+//! 5. A live event sent by a local user is queued for the room's other
 //!    servers (`fanout`).
 //!
 //! An event that is already stored is [`PersistOutcome::AlreadyKnown`]; the
@@ -58,6 +61,7 @@ use super::{
 use crate::{
     error::{AppError, AppResult},
     matrix::{
+        push::actions::schedule as schedule_push,
         room_version::SupportedRoomVersion,
         state::StateMap,
         state_handle::MatrixState,
@@ -403,6 +407,9 @@ pub async fn persist_with_context(
     };
     log_outcome(pdu, EventOutcome::from(&verdict), verdict.reason(), started);
     notify(&job).await;
+    if job.live() {
+        schedule_push(state, &pdu.event_id).await;
+    }
     fanout::fan_out(&job).await;
     Ok(PersistOutcome::Persisted {
         event_id: pdu.event_id.clone(),

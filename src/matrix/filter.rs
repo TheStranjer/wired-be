@@ -81,6 +81,35 @@ pub struct EventFilter {
     pub lazy_load_members: bool,
     /// Whether lazily loaded members are sent again although the client has them.
     pub include_redundant_members: bool,
+    /// Whether `/sync` counts unread notifications per thread, besides the room's main timeline.
+    ///
+    /// Only the room timeline filter's value is read.
+    pub unread_thread_notifications: ThreadCounts,
+}
+
+/// Whether `/sync` counts unread notifications per thread.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "bool")]
+pub enum ThreadCounts {
+    /// One count for the whole room.
+    #[default]
+    Off,
+    /// The main timeline and each thread are counted apart.
+    On,
+}
+
+impl ThreadCounts {
+    /// Whether threads are counted apart.
+    #[must_use]
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+}
+
+impl From<bool> for ThreadCounts {
+    fn from(on: bool) -> Self {
+        if on { Self::On } else { Self::Off }
+    }
 }
 
 /// The filter of the rooms of a response and of each list of events in them.
