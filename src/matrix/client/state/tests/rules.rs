@@ -166,42 +166,27 @@ async fn world_readable_rooms_open_their_state_to_everyone() {
 }
 
 #[tokio::test]
-async fn member_events_are_refused_unless_they_are_a_profile_change() {
+async fn an_own_profile_change_is_written_as_given() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = quiet_state(db.pool());
     let alice = signed(db.pool(), &state, "st_prof").await;
-    let bob = signed(db.pool(), &state, "st_other").await;
     let room = make_room(&state, &alice, &json!({})).await;
-    bring_in(&state, &room, &alice, &bob).await;
     let own = slot_path(&room, "m.room.member", &alice.user_id);
 
-    for (uri, content, why) in [
-        (
-            slot_path(&room, "m.room.member", &bob.user_id),
-            json!({"membership": "leave"}),
-            "kicking someone",
-        ),
-        (
-            slot_path(&room, "m.room.member", "@new:home.test"),
-            json!({"membership": "invite"}),
-            "inviting someone",
-        ),
-        (own.clone(), json!({"membership": "leave"}), "leaving"),
-        (own.clone(), json!({"membership": "ban"}), "banning oneself"),
-        (
-            own.clone(),
-            json!({"membership": "join", "reason": "x"}),
-            "adding a non-profile field",
-        ),
-    ] {
-        let refused = put(&state, &uri, &alice, &content, StatusCode::FORBIDDEN).await;
-        assert_eq!(refused["errcode"], "M_FORBIDDEN", "{why}");
-    }
-    let current = matrix_room_state::membership_of(&state.db, &room, &bob.user_id)
+    let refused = put(
+        &state,
+        &own,
+        &alice,
+        &json!({"membership": "ban"}),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(refused["errcode"], "M_FORBIDDEN", "banning oneself");
+    let current = matrix_room_state::membership_of(&state.db, &room, &alice.user_id)
         .await
         .expect("the membership reads")
-        .expect("bob has a row");
-    assert_eq!(current.membership, "join", "nothing changed for bob");
+        .expect("alice has a row");
+    assert_eq!(current.membership, "join", "nothing changed for alice");
 
     let profile = json!({"membership": "join", "displayname": "Alice"});
     let _done = put(&state, &own, &alice, &profile, StatusCode::OK).await;

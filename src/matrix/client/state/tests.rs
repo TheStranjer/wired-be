@@ -1,5 +1,6 @@
 //! Tests of the room state endpoints, through the create and state routers.
 
+mod members;
 mod rules;
 
 use axum::{
@@ -19,7 +20,7 @@ use super::router;
 use crate::{
     config::{Config, Toggle},
     matrix::{
-        client::rooms::create,
+        client::rooms::{create, members as listing},
         events::{
             builder::{BuildRequest, build_event},
             check::Verdict,
@@ -126,6 +127,7 @@ async fn call(
 ) -> (StatusCode, Value) {
     let routes: Router = Router::new()
         .merge(create::router(state))
+        .merge(listing::router())
         .merge(router())
         .with_state(state.clone());
     let builder = Request::builder()

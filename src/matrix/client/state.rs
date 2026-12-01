@@ -16,10 +16,13 @@
 //! Writing: the event is built and persisted like any other, so
 //! the room's auth rules decide, and a rejected event is 403 `M_FORBIDDEN`.
 //! Content equal to the slot's current content sends nothing and answers the
-//! current event's ID. `m.room.member` is refused unless it is the caller's
-//! own join with only profile fields (`displayname`, `avatar_url`) changed;
-//! every other membership change has its own endpoint.
+//! current event's ID. `m.room.member` for the caller's own join with only
+//! profile fields (`displayname`, `avatar_url`) changed is written as given;
+//! any other `m.room.member` is a membership change that goes through the
+//! membership endpoints' code, picked by its `membership` (see the `member` submodule),
+//! and answers `{event_id}` too.
 
+mod member;
 mod read;
 #[cfg(test)]
 mod tests;
