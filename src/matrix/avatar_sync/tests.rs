@@ -9,7 +9,7 @@ use sqlx::PgPool;
 use tempfile::TempDir;
 use uuid::Uuid;
 
-use super::{KIND_SYNC, adopt_avatar, handle_sync, queue_sync, sync_to_matrix};
+use super::{KIND_SYNC, adopt_avatar, handle_sync, is_mxc_uri, queue_sync, sync_to_matrix};
 use crate::{
     api::accounts::avatar_update::replace_avatar,
     jobs::{AttemptInfo, JobError},
@@ -315,6 +315,58 @@ async fn a_local_mxc_that_cannot_be_an_avatar_is_matrix_only() {
         let stored = reload(db.pool(), user.id).await;
         assert_eq!(stored.avatar_url, None, "WiredBE has no avatar");
     }
+}
+
+#[test]
+fn mxc_uris_are_checked_for_shape() {
+    assert!(is_mxc_uri("mxc://example.org/AbC_-123"), "a plain URI");
+    assert!(
+        is_mxc_uri("mxc://example.org:8448/id"),
+        "a server with a port"
+    );
+    assert!(is_mxc_uri("mxc://[::1]:8448/id"), "an IPv6 server");
+    assert!(!is_mxc_uri("mxc://example.org/id?x=1"), "a query");
+    assert!(!is_mxc_uri("LemurLover"), "not a URI");
+    assert!(!is_mxc_uri("mxc://example.org/a/b"), "a slash in the id");
+    assert!(!is_mxc_uri("mxc://example.org/"), "no id");
+    assert!(!is_mxc_uri(""), "empty");
+    assert!(
+        !is_mxc_uri("MXC://example.org/id"),
+        "the scheme is lowercase"
+    );
+    let long = format!("mxc://{}/id", "a".repeat(256));
+    assert!(!is_mxc_uri(&long), "an over-long server name");
+}
+
+#[tokio::test]
+async fn a_value_that_is_no_mxc_uri_never_reaches_wiredbe() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let (state, _dir, user) = setup(db.pool(), "avatar_not_mxc").await;
+
+    for value in ["LemurLover", "https://test.example/a.png"] {
+        adopt_avatar(&state, &user, value).await.expect("stored");
+
+        let profile = profile_of(db.pool(), user.id).await;
+        assert_eq!(profile.avatar_mxc.as_deref(), Some(value), "Matrix has it");
+        let stored = reload(db.pool(), user.id).await;
+        assert_eq!(stored.avatar_url, None, "WiredBE has no avatar");
+    }
+}
+
+#[tokio::test]
+async fn clearing_the_matrix_avatar_keeps_the_wiredbe_one() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let (state, _dir, user) = setup(db.pool(), "avatar_clear").await;
+    let with = with_avatar(&state, &user, 10).await;
+    run_job(&state, user.id).await.expect("sync");
+
+    adopt_avatar(&state, &with, "").await.expect("cleared");
+
+    let profile = profile_of(db.pool(), user.id).await;
+    assert_eq!(profile.avatar_mxc, None, "Matrix has none");
+    assert_eq!(profile.avatar_synced_url, with.avatar_url, "marker kept");
+    let stored = reload(db.pool(), user.id).await;
+    assert_eq!(stored.avatar_url, with.avatar_url, "WiredBE is untouched");
 }
 
 #[tokio::test]

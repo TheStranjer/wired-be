@@ -13,7 +13,7 @@ use sqlx::PgPool;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use super::{is_mxc_uri, router};
+use super::router;
 use crate::{
     models::{
         matrix_account, matrix_device, matrix_profile,
@@ -401,30 +401,60 @@ async fn another_users_profile_cannot_be_written() {
 }
 
 #[tokio::test]
-async fn a_malformed_mxc_uri_is_refused() {
+async fn any_avatar_string_up_to_1000_characters_is_kept() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = app_state(db.pool());
     let who = signed(db.pool(), &state, "matrix_prof_mxc").await;
     let path = format!("/v3/profile/{}/avatar_url", who.user_id);
 
-    for uri in [
+    let longest = "a".repeat(1000);
+    for value in [
+        "LemurLover",
         "https://test.example/avatar.png",
-        "mxc://",
-        "mxc://test.example",
-        "mxc://test.example/",
-        "mxc:///abc",
         "mxc://test.example/a/b",
-        "mxc://bad server/abc",
-        "",
+        longest.as_str(),
     ] {
-        let body = json!({"avatar_url": uri});
-        let result = send(&state, Method::PUT, &path, Some(&who.bearer), Some(&body)).await;
-        assert_error(&result, StatusCode::BAD_REQUEST, "M_INVALID_PARAM");
+        let body = json!({"avatar_url": value});
+        let put = send(&state, Method::PUT, &path, Some(&who.bearer), Some(&body)).await;
+        assert_eq!(put, (StatusCode::OK, json!({})), "{value} is accepted");
+        let kept = matrix_profile::avatar_mxc(db.pool(), who.user.id)
+            .await
+            .expect("read");
+        assert_eq!(kept.as_deref(), Some(value), "{value} is stored");
+        assert_eq!(get_ok(&state, &path).await, body, "{value} reads back");
     }
+
+    let too_long = json!({"avatar_url": "a".repeat(1001)});
+    let refused = send(
+        &state,
+        Method::PUT,
+        &path,
+        Some(&who.bearer),
+        Some(&too_long),
+    )
+    .await;
+    assert_error(&refused, StatusCode::BAD_REQUEST, "M_INVALID_PARAM");
     let kept = matrix_profile::avatar_mxc(db.pool(), who.user.id)
         .await
         .expect("read");
-    assert_eq!(kept, None, "nothing was stored");
+    assert_eq!(
+        kept.as_deref(),
+        Some(longest.as_str()),
+        "the old value stays"
+    );
+
+    let clear = json!({"avatar_url": ""});
+    let cleared = send(&state, Method::PUT, &path, Some(&who.bearer), Some(&clear)).await;
+    assert_eq!(
+        cleared,
+        (StatusCode::OK, json!({})),
+        "the empty string clears"
+    );
+    let after_clear = matrix_profile::avatar_mxc(db.pool(), who.user.id)
+        .await
+        .expect("read");
+    assert_eq!(after_clear, None, "no avatar");
+    assert_eq!(get_ok(&state, &path).await, json!({}), "reads back empty");
 }
 
 #[tokio::test]
@@ -452,21 +482,4 @@ async fn custom_profile_fields_are_not_kept() {
     let body = json!({"m.tz": "Europe/London"});
     let write = send(&state, Method::PUT, &path, Some(&who.bearer), Some(&body)).await;
     assert_error(&write, StatusCode::FORBIDDEN, "M_FORBIDDEN");
-}
-
-#[test]
-fn mxc_uris_are_checked_for_shape() {
-    assert!(is_mxc_uri("mxc://example.org/AbC_-123"), "a plain URI");
-    assert!(
-        is_mxc_uri("mxc://example.org:8448/id"),
-        "a server with a port"
-    );
-    assert!(is_mxc_uri("mxc://[::1]:8448/id"), "an IPv6 server");
-    assert!(!is_mxc_uri("mxc://example.org/id?x=1"), "a query");
-    assert!(
-        !is_mxc_uri("MXC://example.org/id"),
-        "the scheme is lowercase"
-    );
-    let long = format!("mxc://{}/id", "a".repeat(256));
-    assert!(!is_mxc_uri(&long), "an over-long server name");
 }

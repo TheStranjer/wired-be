@@ -240,6 +240,34 @@ async fn an_invalid_filter_is_refused() {
     assert_eq!(stored, 0, "nothing was stored");
 }
 
+/// A room or sender list entry that is no ID is 400 `M_INVALID_PARAM`, and is not stored.
+#[tokio::test]
+async fn a_filter_with_a_non_id_list_entry_is_refused() {
+    let db = common::test_db().await;
+    let alice = account(db.pool(), "filter_ids").await;
+    let app = matrix_app(db.pool());
+
+    for bad in [
+        json!({"room": {"timeline": {"rooms": ["not_a_room_id"]}}}),
+        json!({"room": {"state": {"not_rooms": ["not_a_room_id"]}}}),
+        json!({"room": {"rooms": ["not_a_room_id"]}}),
+        json!({"room": {"timeline": {"senders": ["not_a_sender_id"]}}}),
+        json!({"presence": {"not_senders": ["not_a_sender_id"]}}),
+    ] {
+        let response = upload(&app, &alice, &alice.path_id, &bad).await;
+        assert_matrix_error(&response, StatusCode::BAD_REQUEST, "M_INVALID_PARAM");
+    }
+    let good = json!({"room": {"timeline": {"rooms": ["!a:x"], "senders": ["@b:x"]}}});
+    let response = upload(&app, &alice, &alice.path_id, &good).await;
+    common::assert_answer(&response, StatusCode::OK, "valid IDs");
+
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM matrix_filters")
+        .fetch_one(db.pool())
+        .await
+        .expect("count");
+    assert_eq!(stored, 1, "only the valid filter was stored");
+}
+
 /// Both endpoints need a token: 401 `M_MISSING_TOKEN` without one.
 #[tokio::test]
 async fn the_endpoints_need_a_token() {

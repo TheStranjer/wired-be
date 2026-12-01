@@ -15,7 +15,7 @@ use crate::{
     matrix::{
         auth::MatrixUser,
         error::MatrixError,
-        filter::{Filter, parse_filter_id},
+        filter::{Filter, ids, parse_filter_id},
         json::MatrixJson,
     },
     models::matrix_filter,
@@ -44,6 +44,8 @@ fn own_user(caller: &MatrixUser, user_id: &str, refusal: &str) -> Result<(), Mat
 }
 
 /// `POST /v3/user/{userId}/filter`: validates and stores a filter, answering its id.
+///
+/// Room and sender lists must hold real IDs, else `M_INVALID_PARAM`.
 async fn create(
     State(state): State<AppState>,
     caller: MatrixUser,
@@ -52,6 +54,7 @@ async fn create(
 ) -> Result<Json<Value>, MatrixError> {
     own_user(&caller, &user_id, CREATE_FOR_OTHER_MESSAGE)?;
     let _valid = Filter::from_value(&body)?;
+    ids::validate(&body)?;
     let filter_id = matrix_filter::insert(&state.db, caller.user.id, &body).await?;
     Ok(Json(json!({ "filter_id": filter_id.to_string() })))
 }
