@@ -83,6 +83,17 @@ pub(super) struct Step {
     pub(super) claims_alias: bool,
     /// Whether the event invites the user named by its state key.
     pub(super) is_invite: bool,
+    /// What the event is for, beyond its type.
+    pub(super) role: Role,
+}
+
+/// What a [`Step`] is for, when that changes how it is sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Role {
+    /// Any other event.
+    Other,
+    /// The creator's own join, which carries their profile.
+    CreatorJoin,
 }
 
 impl Step {
@@ -94,6 +105,15 @@ impl Step {
             content,
             claims_alias: false,
             is_invite: false,
+            role: Role::Other,
+        }
+    }
+
+    /// The join of `creator`, the room's first member.
+    fn creator_join(creator: &str) -> Self {
+        Self {
+            role: Role::CreatorJoin,
+            ..Self::new(MEMBER, creator, json!({"membership": "join"}))
         }
     }
 
@@ -161,11 +181,14 @@ impl Preset {
         }
     }
 
-    /// The `guest_access` the preset sets.
-    const fn guest_access(self) -> &'static str {
+    /// The `guest_access` the preset sets, `None` when it sends no such event.
+    ///
+    /// `public_chat` means "forbidden", which is also the default without the
+    /// event, so it sends none, as Synapse does.
+    const fn guest_access(self) -> Option<&'static str> {
         match self {
-            Self::Private | Self::TrustedPrivate => "can_join",
-            Self::Public => "forbidden",
+            Self::Private | Self::TrustedPrivate => Some("can_join"),
+            Self::Public => None,
         }
     }
 
@@ -329,9 +352,9 @@ fn power_levels(
     Value::Object(content)
 }
 
-/// The events the preset sets: join rules, history visibility and guest access.
-fn preset_steps(preset: Preset) -> [Step; 3] {
-    [
+/// The events the preset sets: join rules, history visibility and, for private presets, guest access.
+fn preset_steps(preset: Preset) -> Vec<Step> {
+    let mut steps = vec![
         Step::new(
             "m.room.join_rules",
             "",
@@ -342,12 +365,15 @@ fn preset_steps(preset: Preset) -> [Step; 3] {
             "",
             json!({"history_visibility": "shared"}),
         ),
-        Step::new(
+    ];
+    if let Some(guest_access) = preset.guest_access() {
+        steps.push(Step::new(
             "m.room.guest_access",
             "",
-            json!({"guest_access": preset.guest_access()}),
-        ),
-    ]
+            json!({"guest_access": guest_access}),
+        ));
+    }
+    steps
 }
 
 /// The steps of the room's name and topic, when the request has them.
@@ -415,7 +441,7 @@ pub(super) fn plan(
         &[]
     };
     let mut steps = vec![
-        Step::new(MEMBER, creator, json!({"membership": "join"})),
+        Step::creator_join(creator),
         Step::new(
             POWER_LEVELS,
             "",
@@ -535,10 +561,9 @@ mod tests {
             "public",
             "a public chat is open"
         );
-        assert_eq!(
-            content_of(&public, "m.room.guest_access")["guest_access"],
-            "forbidden",
-            "guests may not join a public chat"
+        assert!(
+            !kinds(&public).contains(&"m.room.guest_access"),
+            "a public chat sends no guest_access event, so guests stay forbidden"
         );
         assert_eq!(
             content_of(&public, "m.room.power_levels")["invite"],
@@ -555,6 +580,42 @@ mod tests {
             "visibility public implies public_chat"
         );
         assert!(!private.is_public, "a private room is not published");
+    }
+
+    #[test]
+    fn each_preset_sends_its_own_events() {
+        let private = planned(&json!({"preset": "private_chat"}));
+        let trusted = planned(&json!({"preset": "trusted_private_chat"}));
+        let public = planned(&json!({"preset": "public_chat"}));
+
+        let with_guests = [
+            "m.room.member",
+            "m.room.power_levels",
+            "m.room.join_rules",
+            "m.room.history_visibility",
+            "m.room.guest_access",
+        ];
+        assert_eq!(kinds(&private), with_guests, "private_chat sends can_join");
+        assert_eq!(
+            kinds(&trusted),
+            with_guests,
+            "trusted_private_chat sends can_join"
+        );
+        assert_eq!(
+            content_of(&trusted, "m.room.guest_access")["guest_access"],
+            "can_join",
+            "guests may join a trusted private chat"
+        );
+        assert_eq!(
+            kinds(&public),
+            [
+                "m.room.member",
+                "m.room.power_levels",
+                "m.room.join_rules",
+                "m.room.history_visibility",
+            ],
+            "public_chat sends no guest_access"
+        );
     }
 
     #[test]
