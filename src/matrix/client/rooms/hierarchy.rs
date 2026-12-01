@@ -8,6 +8,9 @@
 //! the links that are not suggested, and `max_depth` stops the walk that many
 //! levels below the root.
 //!
+//! Only a space has children: a room whose create `type` is not `m.space` is
+//! listed with an empty `children_state` and its links are not followed.
+//!
 //! A page holds at most `limit` rooms. When the queue is not empty the answer
 //! carries a `next_batch` that resumes the walk (`token`). A root the
 //! caller may not see is 403 `M_FORBIDDEN`. A room this server is not in is

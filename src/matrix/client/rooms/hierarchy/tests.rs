@@ -136,6 +136,16 @@ async fn public_space(state: &AppState, who: &Signed, name: &str) -> String {
     create_ok(state, who, &body).await
 }
 
+/// A private space named `name` made by `who`.
+async fn private_space(state: &AppState, who: &Signed, name: &str) -> String {
+    let body = json!({
+        "name": name,
+        "preset": "private_chat",
+        "creation_content": {"type": "m.space"},
+    });
+    create_ok(state, who, &body).await
+}
+
 /// Sets the state event `kind` / `key` of `room` as `who` through the endpoint.
 async fn set_state(state: &AppState, who: &Signed, room: &str, slot: (&str, &str), body: &Value) {
     let uri = format!("/v3/rooms/{}/state/{}/{}", enc(room), slot.0, enc(slot.1));
@@ -212,14 +222,16 @@ async fn a_two_level_space_lists_its_rooms_breadth_first() {
     let space = public_space(&state, &alice, "Top").await;
     let first = public_room(&state, &alice, "First").await;
     let second = private_room(&state, &alice, "Second").await;
+    let sub = public_space(&state, &alice, "Sub").await;
     let deep = public_room(&state, &alice, "Deep").await;
     link_ordered(&state, &alice, &space, &first, "1").await;
     link_ordered(&state, &alice, &space, &second, "2").await;
-    link_local(&state, &alice, &first, &deep).await;
+    link_ordered(&state, &alice, &space, &sub, "3").await;
+    link_local(&state, &alice, &sub, &deep).await;
 
     let answer = walk(&state, &alice, &space).await;
 
-    assert_eq!(ids(&answer), [space, first.clone(), second, deep]);
+    assert_eq!(ids(&answer), [space, first.clone(), second, sub, deep]);
     assert!(answer.get("next_batch").is_none(), "one page: {answer}");
     let root = &answer["rooms"][0];
     assert_eq!(root["name"], "Top");
@@ -233,7 +245,7 @@ async fn a_two_level_space_lists_its_rooms_breadth_first() {
     assert!(root.get("avatar_url").is_none(), "no avatar: {root}");
     assert!(root.get("canonical_alias").is_none(), "no alias: {root}");
     let stripped = root["children_state"].as_array().expect("children_state");
-    assert_eq!(stripped.len(), 2, "two links: {root}");
+    assert_eq!(stripped.len(), 3, "three links: {root}");
     let link_event = stripped.first().expect("a first link");
     assert_eq!(link_event["type"], "m.space.child");
     assert_eq!(link_event["state_key"], first.as_str());
@@ -243,8 +255,14 @@ async fn a_two_level_space_lists_its_rooms_breadth_first() {
     let leaf = &answer["rooms"][1];
     assert_eq!(leaf["name"], "First");
     assert!(leaf.get("room_type").is_none(), "not a space: {leaf}");
-    assert_eq!(leaf["children_state"].as_array().expect("a list").len(), 1);
-    assert_eq!(answer["rooms"][3]["children_state"], json!([]));
+    assert_eq!(leaf["children_state"], json!([]));
+    assert_eq!(
+        answer["rooms"][3]["children_state"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(answer["rooms"][4]["children_state"], json!([]));
 }
 
 #[tokio::test]
@@ -333,7 +351,7 @@ async fn a_private_child_is_hidden_with_everything_below_it() {
     let bob = signed(db.pool(), &state, "hi_guest").await;
     let space = public_space(&state, &alice, "Top").await;
     let open = public_room(&state, &alice, "Open").await;
-    let secret = private_room(&state, &alice, "Secret").await;
+    let secret = private_space(&state, &alice, "Secret").await;
     let below = public_room(&state, &alice, "Below").await;
     link_local(&state, &alice, &space, &open).await;
     link_local(&state, &alice, &space, &secret).await;
@@ -549,4 +567,29 @@ async fn rooms_open_to_a_user_by_membership_or_rules_are_shown() {
         !ids(&after).contains(&closed),
         "the closed room stays hidden"
     );
+}
+
+#[tokio::test]
+async fn only_a_space_has_children() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let alice = signed(db.pool(), &state, "hi_plain").await;
+    let space = public_space(&state, &alice, "Top").await;
+    let plain = public_room(&state, &alice, "Plain").await;
+    let hidden = public_room(&state, &alice, "Hidden").await;
+    link_local(&state, &alice, &space, &plain).await;
+    link_local(&state, &alice, &plain, &hidden).await;
+
+    let answer = walk(&state, &alice, &space).await;
+
+    assert_eq!(ids(&answer), [space.clone(), plain.clone()], "{answer}");
+    assert_eq!(answer["rooms"][1]["children_state"], json!([]), "{answer}");
+    assert!(
+        answer.get("next_batch").is_none(),
+        "nothing queued: {answer}"
+    );
+
+    let direct = walk(&state, &alice, &plain).await;
+    assert_eq!(ids(&direct), [plain], "a plain room as the root: {direct}");
+    assert_eq!(direct["rooms"][0]["children_state"], json!([]), "{direct}");
 }
