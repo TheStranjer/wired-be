@@ -446,7 +446,9 @@ async fn download_headers_depend_on_the_type() {
         ("audio/ogg", "audio/ogg", "inline"),
         ("text/html", "application/octet-stream", "attachment"),
         ("image/svg+xml", "application/octet-stream", "attachment"),
-        ("application/json", "application/octet-stream", "attachment"),
+        ("application/json", "application/json", "attachment"),
+        ("text/plain", "text/plain", "attachment"),
+        ("img/png", "img/png", "attachment"),
     ] {
         let (server, id) = upload_ok(
             &state,
@@ -515,5 +517,32 @@ async fn remote_and_unknown_media_are_not_found() {
 
         assert_eq!(answer.status, StatusCode::NOT_FOUND, "{uri}: status");
         assert_eq!(answer.json()["errcode"], "M_NOT_FOUND", "{uri}: errcode");
+    }
+}
+
+/// The uploader's `Content-Type` comes back as it went in, with or without a file name.
+#[tokio::test]
+async fn the_declared_type_is_served_back() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let (state, _dir) = state_with(db.pool(), |_| {});
+    let token = signed_in(db.pool(), "media_declared").await;
+
+    for (content_type, query) in [
+        ("img/png", ""),
+        ("text/plain", ""),
+        ("text/plain", "?filename=a.txt"),
+    ] {
+        let (server, id) = upload_ok(&state, &token, query, Some(content_type), b"hello").await;
+
+        for uri in [
+            format!("/_matrix/client/v1/media/download/{server}/{id}"),
+            format!("/_matrix/media/v3/download/{server}/{id}"),
+        ] {
+            let answer = send(&state, get(&uri, Some(&token))).await;
+
+            assert_eq!(answer.status, StatusCode::OK, "{uri}: status");
+            assert_eq!(answer.header("content-type"), content_type, "{uri}: type");
+            assert_eq!(answer.body.as_ref(), b"hello", "{uri}: bytes");
+        }
     }
 }
