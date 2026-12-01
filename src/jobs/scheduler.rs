@@ -10,7 +10,8 @@
 //! OAuth/MFA/password-reset token sweep, the daily jobs-table prune, the
 //! daily deleted-local-status purge, the six-hourly orphaned-local-media
 //! sweep, the six-hourly unreachable-host `nodeinfo` probe, the daily
-//! received-activity-ledger prune and the daily backup-expiry purge; later tickets
+//! received-activity-ledger prune, the daily backup-expiry purge and the daily
+//! remote-account count refresh sweep; later tickets
 //! append one line per entry), and [`run`] ticks every
 //! ten seconds, enqueueing each registry job with the
 //! `unique_key` `periodic:<kind>:<bucket>` — where [`bucket`] is
@@ -128,7 +129,10 @@ pub struct PeriodicJob {
 /// ([`backups.purge`](super::backups::KIND_PURGE)) shares it too: past
 /// the configured window an archive is its owner's no longer, so the
 /// period only decides how long the stored file and its row outlive that
-/// window.
+/// window. The daily sweep of remote accounts' stale counts
+/// ([`actors.refresh_counts_sweep`](crate::federation::remote_counts::KIND_SWEEP))
+/// shares it too: it only queues the per-account refresh jobs, and the
+/// period decides how stale a followed account's counts can grow.
 #[must_use]
 pub fn periodic_jobs() -> Vec<PeriodicJob> {
     vec![
@@ -187,6 +191,11 @@ pub fn periodic_jobs() -> Vec<PeriodicJob> {
         },
         PeriodicJob {
             kind: super::backups::KIND_PURGE,
+            queue: super::QUEUE_BACKGROUND,
+            every: Duration::from_hours(24),
+        },
+        PeriodicJob {
+            kind: crate::federation::remote_counts::KIND_SWEEP,
             queue: super::QUEUE_BACKGROUND,
             every: Duration::from_hours(24),
         },
