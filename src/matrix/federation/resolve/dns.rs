@@ -2,7 +2,9 @@
 //!
 //! [`Dns`] answers two questions: the SRV records of a name, and the A/AAAA
 //! addresses of a host. Tests inject answers through it; production uses
-//! [`HickoryDns`], a `hickory-resolver` client.
+//! [`HickoryDns`], a `hickory-resolver` client on the system resolver
+//! configuration (`/etc/resolv.conf`, `/etc/hosts`), with Google Public DNS
+//! as the fallback when that configuration cannot be read.
 
 use std::{fmt, net::IpAddr};
 
@@ -12,7 +14,7 @@ use hickory_resolver::{
     config::{GOOGLE, ResolverConfig},
     proto::rr::RData,
 };
-use tracing::debug;
+use tracing::{debug, warn};
 
 /// One SRV record: where a service lives, and how much it is preferred.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,7 +41,10 @@ pub trait Dns: fmt::Debug + Send + Sync {
     fn ips<'a>(&'a self, host: &'a str) -> BoxFuture<'a, Vec<IpAddr>>;
 }
 
-/// The production [`Dns`]: a `hickory-resolver` client on Google Public DNS.
+/// The production [`Dns`]: a `hickory-resolver` client on the system resolver.
+///
+/// It reads `/etc/resolv.conf` and honours the hosts file; if the system
+/// configuration cannot be read it uses Google Public DNS instead.
 pub struct HickoryDns {
     /// The shared resolver.
     resolver: TokioResolver,
@@ -71,14 +76,23 @@ impl<R, E> IntoResolver<R> for Result<R, E> {
 }
 
 impl HickoryDns {
-    /// Builds the client, or `None` if `hickory-resolver` rejects its
-    /// configuration.
+    /// Builds the client on the system resolver configuration, or `None` if
+    /// `hickory-resolver` rejects its configuration.
+    ///
+    /// Google Public DNS is the fallback when the system configuration cannot
+    /// be read.
     #[must_use]
     pub fn new() -> Option<Self> {
-        let config = ResolverConfig::udp_and_tcp(&GOOGLE);
-        let resolver: TokioResolver = TokioResolver::builder_with_config(config, <_>::default())
-            .build()
-            .into_resolver()?;
+        let resolver: TokioResolver = match TokioResolver::builder_tokio() {
+            Ok(builder) => builder.build().into_resolver()?,
+            Err(err) => {
+                warn!(%err, "system DNS configuration unreadable, using Google Public DNS");
+                let config = ResolverConfig::udp_and_tcp(&GOOGLE);
+                TokioResolver::builder_with_config(config, <_>::default())
+                    .build()
+                    .into_resolver()?
+            }
+        };
         Some(Self { resolver })
     }
 }
@@ -126,5 +140,15 @@ impl Dns for HickoryDns {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn new_builds_a_client() {
+        assert!(HickoryDns::new().is_some());
     }
 }

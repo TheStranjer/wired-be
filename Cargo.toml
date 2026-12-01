@@ -67,7 +67,7 @@ futures = "0.3.34"
 # by the `matrix` feature. Default features off, only `tokio`: the async
 # runtime the crate uses; DNSSEC, DoT/DoH/DoQ and the system-config reader
 # stay off.
-hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio"], optional = true }
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["system-config", "tokio"], optional = true }
 # HKDF-SHA256 (`src/services/web_push.rs`): the key derivation of RFC 8291
 # web push encryption (the ECDH+auth-secret combine and the record key/nonce
 # steps). Its `hmac` 0.13 / digest 0.11 line is the one `sha2_011` below
