@@ -37,6 +37,12 @@ impl TestRequest {
         Self::new(Method::GET, path)
     }
 
+    /// A `HEAD` request for `path`.
+    #[must_use]
+    pub fn head(path: &str) -> Self {
+        Self::new(Method::HEAD, path)
+    }
+
     /// A `POST` request for `path`.
     #[must_use]
     pub fn post(path: &str) -> Self {

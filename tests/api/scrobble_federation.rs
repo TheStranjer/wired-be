@@ -295,7 +295,8 @@ async fn a_private_scrobble_is_not_served_to_strangers() {
 }
 
 /// A request that does not name an `ActivityPub` media type gets no
-/// document, scrobble or not.
+/// document, scrobble or not: a bare JSON ask is the 404, and an
+/// `Accept`-less ask is a page ask, sent to the frontend post page.
 #[tokio::test]
 async fn a_scrobble_object_needs_an_activitypub_accept() {
     let db = common::test_db().await;
@@ -306,9 +307,19 @@ async fn a_scrobble_object_needs_an_activitypub_accept() {
     let entity = scrobble(&app, &token, "public").await;
     let id = entity["id"].as_str().expect("the entity id is text");
 
-    let response = common::TestRequest::get(&format!("/objects/{id}"))
+    let json = common::TestRequest::get(&format!("/objects/{id}"))
+        .header("accept", "application/json")
         .send(&app)
         .await;
+    common::assert_answer(&json, StatusCode::NOT_FOUND, "a bare JSON Accept");
 
-    common::assert_answer(&response, StatusCode::NOT_FOUND, "no ActivityPub Accept");
+    let bare = common::TestRequest::get(&format!("/objects/{id}"))
+        .send(&app)
+        .await;
+    common::assert_answer(&bare, StatusCode::FOUND, "no Accept at all");
+    assert_eq!(
+        bare.header("location"),
+        Some(format!("https://test.example/notice/{id}").as_str()),
+        "the page ask leaves for the frontend post page, not the Audio document"
+    );
 }

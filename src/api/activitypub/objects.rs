@@ -31,7 +31,7 @@ use crate::{
 
 use super::negotiation::{
     activity_content_type, document, document_response, frontend_redirect, wants_activity_json,
-    wants_html, with_vary,
+    wants_html, wants_page, with_vary,
 };
 use super::scrobbles::audio_response;
 
@@ -130,9 +130,9 @@ async fn publicly_replyable(state: &AppState, raw_id: &str) -> AppResult<Status>
 
 /// `GET /objects/{uuid}` — the status document with the `ActivityPub`
 /// object id `{BASE_URL}/objects/{uuid}` (decision 6), whatever `Accept`
-/// names an `ActivityPub` media type. A browser (`text/html`) gets the 302
-/// to the post's frontend page, like [`get_notice`]; anything else is the
-/// plain 404. No OAuth: peers dereference objects anonymously — or, once
+/// names an `ActivityPub` media type. A page ask ([`wants_page`]: `text/html`,
+/// `*/*`, `text/*` or no `Accept`) gets the 302 to the post's frontend page,
+/// like [`get_notice`]; anything else is the plain 404. No OAuth: peers dereference objects anonymously — or, once
 /// `AUTHORIZED_FETCH` is on, with HTTP Signatures.
 pub(super) async fn get_object(
     State(state): State<AppState>,
@@ -148,8 +148,8 @@ pub(super) async fn get_object(
 /// [`get_object`], reached through the nickname-scoped path Pleroma
 /// answers with the shared `object/2` action: the named account must
 /// actually be the status' live local author, or the read is the plain 404.
-/// A browser (`text/html`) is redirected to `notice/{uuid}` on the frontend
-/// before any author check, as [`get_object`] does.
+/// A page ask ([`wants_page`]) is redirected to `notice/{uuid}` on the
+/// frontend before any author check, as [`get_object`] does.
 pub(super) async fn get_scoped_object(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -163,9 +163,12 @@ pub(super) async fn get_scoped_object(
 /// `GET /notice/{id}` — the human-facing post URL whose `{id}` is the
 /// status uuid the model writes into [`Status::url`]. An `Accept` naming
 /// an `ActivityPub` media type is a federating client and gets the very
-/// document [`get_object`] serves; an `Accept` naming `text/html` (and no
-/// `ActivityPub` type) is a browser and gets the 302 to the same path on
-/// the frontend origin (see [`frontend_redirect`]); anything else, the 404.
+/// document [`get_object`] serves; a page ask (no `ActivityPub` type, and
+/// `text/html`, `*/*`, `text/*` or no `Accept`, see [`wants_page`]) — a
+/// browser, a link-preview fetcher, a `HEAD` probe — gets the 302 to the
+/// same path on the frontend origin (see [`frontend_redirect`]), as
+/// Pleroma's `:accepts_html_json` pipeline serves them its HTML; anything
+/// else, the 404. Axum answers `HEAD` with this same handler.
 pub(super) async fn get_notice(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -174,7 +177,7 @@ pub(super) async fn get_notice(
 ) -> Response {
     let outcome = if wants_activity_json(&headers) {
         object_core(&state, &id, None, &headers, &uri).await
-    } else if wants_html(&headers) {
+    } else if wants_page(&headers) {
         frontend_redirect(&state.config, &format!("notice/{id}"))
     } else {
         Err(AppError::RouteNotFound)
@@ -185,9 +188,10 @@ pub(super) async fn get_notice(
 /// The shared object-read core of the three routes above, the steps in
 /// the order the ticket fixes them: an unparsable uuid is the 404 (the
 /// route cannot name a document it cannot address); only `ActivityPub`
-/// clients get documents here. A browser (`text/html`, no `ActivityPub`
-/// type) is redirected to the post's frontend page, as [`get_notice`] does,
-/// with no database read and no `AUTHORIZED_FETCH` gate; any other `Accept`
+/// clients get documents here. A page ask (no `ActivityPub` type, and
+/// [`wants_page`]: `text/html`, `*/*`, `text/*` or no `Accept`) is
+/// redirected to the post's frontend page, as [`get_notice`] does, with no
+/// database read and no `AUTHORIZED_FETCH` gate; any other `Accept`
 /// is the 404; then the `AUTHORIZED_FETCH` gate, in the same position
 /// [`gate_actor_read`](super::gate_actor_read) runs it, so an unsigned read under
 /// the gate is the
@@ -210,7 +214,7 @@ async fn object_core(
         return Err(AppError::RouteNotFound);
     };
     if !wants_activity_json(headers) {
-        if wants_html(headers) {
+        if wants_page(headers) {
             return frontend_redirect(&state.config, &format!("notice/{id}"));
         }
         return Err(AppError::RouteNotFound);

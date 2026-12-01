@@ -46,6 +46,25 @@ pub(super) fn wants_html(headers: &HeaderMap) -> bool {
     accept_text(headers).is_some_and(|accept| accept.to_ascii_lowercase().contains(HTML_MEDIA_TYPE))
 }
 
+/// Whether `headers` take a page: `text/html`, or an `Accept` leaving the format open.
+///
+/// A missing, unreadable or blank `Accept`, `*/*` and `text/*` count, as
+/// Phoenix's `accepts` plug with `html` first reads them on Pleroma's post
+/// routes (`:accepts_html_json`). Anything else that names no `text/html`
+/// (`application/json`, `text/plain`, `application/xml`) is no page. Callers
+/// test [`wants_activity_json`] first, so `application/activity+json, */*`
+/// still gets the document.
+pub(super) fn wants_page(headers: &HeaderMap) -> bool {
+    if wants_html(headers) {
+        return true;
+    }
+    let Some(accept) = accept_text(headers) else {
+        return true;
+    };
+    let folded = accept.trim().to_ascii_lowercase();
+    folded.is_empty() || folded.contains("*/*") || folded.contains("text/*")
+}
+
 /// The readable `Accept` header value: `None` when the header is absent
 /// or holds bytes that are not text.
 fn accept_text(headers: &HeaderMap) -> Option<&str> {
@@ -259,6 +278,47 @@ mod tests {
             !wants_html(&headers_with_accept(None)),
             "a request that states nothing is not a browser"
         );
+    }
+
+    #[test]
+    fn wildcard_and_absent_accepts_take_a_page() {
+        for accept in [
+            "text/html",
+            "*/*",
+            "image/webp,*/*",
+            "text/*",
+            "TEXT/*;q=0.5",
+            "",
+            "   ",
+        ] {
+            let headers = headers_with_accept(Some(accept));
+            assert!(wants_page(&headers), "{accept:?} takes a page");
+        }
+        assert!(
+            wants_page(&headers_with_accept(None)),
+            "a request that states nothing takes a page"
+        );
+
+        let mut unreadable = HeaderMap::new();
+        let previous = unreadable.insert(
+            header::ACCEPT,
+            HeaderValue::from_bytes(b"application/json\xff").unwrap(),
+        );
+        drop(previous);
+        assert!(
+            wants_page(&unreadable),
+            "an Accept that is not text leaves the format open"
+        );
+
+        for accept in [
+            "application/json",
+            "text/plain",
+            "application/xml",
+            "application/xhtml+xml",
+        ] {
+            let headers = headers_with_accept(Some(accept));
+            assert!(!wants_page(&headers), "{accept} names another format");
+        }
     }
 
     /// A test config whose frontend origin differs from its base URL.
