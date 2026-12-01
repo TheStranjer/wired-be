@@ -171,6 +171,17 @@ notifier first, computes, and parks; when woken (or at the timeout, at most
 30 s) it computes once more. `unsigned.transaction_id` comes from
 `matrix_event_txns`, which `/send` fills, and only the sending device sees it.
 
+`POST /v3/search` (`client/search.rs`) searches message bodies, room names and
+topics with PostgreSQL full text search. `matrix_event_search` holds one
+`tsvector` row per `content.body`, `content.name` or `content.topic` of an
+`m.room.message`, `m.room.name` or `m.room.topic` event; triggers on
+`matrix_events` fill it on insert and drop the rows of an event that is
+redacted, rejected, soft-failed or an outlier, so encrypted events are never
+indexed and the persist pipeline does not know the index exists. A search
+covers the rooms the caller is, or was, joined to; history visibility, ignored
+users and the filter's senders and types are applied per event after the
+database read, and `next_batch` is a cursor on (rank, stream ordering).
+
 An ignored user's non-state events (not the viewer's own, not server notices) are
 left out of timelines, `/messages`, `/context` and `/event` (`ignored_users.rs`),
 and the list is read once per request. When the list changed since the client's

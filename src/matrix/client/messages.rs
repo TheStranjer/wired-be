@@ -29,10 +29,10 @@
 //! the `timestamp` module. When the room has gaps around the local answer, the
 //! room's other servers are asked too.
 
-mod context;
+pub(in crate::matrix::client) mod context;
 mod lazy;
 mod page;
-mod scan;
+pub(in crate::matrix::client) mod scan;
 #[cfg(test)]
 pub(in crate::matrix::client) mod tests;
 mod timestamp;
