@@ -124,6 +124,7 @@ fn full_room() -> Value {
             {"type": "m.room.server_acl", "content": {"allow": ["*"], "deny": ["evil.test"]}},
             {"type": "m.room.canonical_alias", "content": {"alias": "#old:example.test"}},
             {"type": "m.room.history_visibility", "content": {"history_visibility": "invited"}},
+            {"type": "m.room.guest_access", "content": {"guest_access": "forbidden"}},
         ],
     })
 }

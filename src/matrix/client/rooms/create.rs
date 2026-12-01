@@ -6,7 +6,10 @@
 //! topic, and last the invites. Each is built, with the previous one as its
 //! prev event, and persisted (so authorised) before the next is built, as
 //! Synapse's `_send_events_for_new_room` does. A `visibility` of `public`
-//! marks the room public in `matrix_rooms`.
+//! marks the room public in `matrix_rooms`. The creator's join and each invite
+//! carry the member's `displayname` and `avatar_url` (see the `profiles`
+//! submodule); a remote invitee's come from the profile cache, never a fetch.
+//! The `public_chat` preset sends no `m.room.guest_access` event, as Synapse.
 //!
 //! The room's row in `matrix_rooms` is written before its first event, and
 //! the events are not one transaction: a request that fails half way leaves
@@ -26,6 +29,9 @@
 //! event that names it follows.
 
 mod plan;
+#[cfg(test)]
+mod profile_tests;
+mod profiles;
 #[cfg(test)]
 mod remote_invites;
 #[cfg(test)]
@@ -160,9 +166,9 @@ async fn invite_remote_user(
     clock: &dyn EventClock,
     change: &Change<'_>,
     target: &OwnedUserId,
-    step: &Step,
+    content: &Value,
 ) {
-    let mut extra = step.content.as_object().cloned().unwrap_or_default();
+    let mut extra = content.as_object().cloned().unwrap_or_default();
     let _membership = extra.remove("membership");
     if let Err(error) = invite_remote(state, clock, change, target, extra).await {
         warn!(
@@ -207,6 +213,7 @@ async fn make_room(
         if let Some(name) = layout.alias.as_deref().filter(|_| step.claims_alias) {
             alias::claim(state, name, &create.room_id, creator).await?;
         }
+        let content = profiles::content_with_profile(state, step).await?;
         if let Some(target) = remote_invitee(state, step) {
             let change = Change {
                 room_id: &create.room_id,
@@ -214,7 +221,7 @@ async fn make_room(
                 target: target.as_str(),
                 reason: None,
             };
-            invite_remote_user(state, clock, &change, &target, step).await;
+            invite_remote_user(state, clock, &change, &target, &content).await;
             continue;
         }
         let pdu = build_event(
@@ -225,7 +232,7 @@ async fn make_room(
                 sender: creator,
                 event_type: &step.kind,
                 state_key: Some(&step.state_key),
-                content: &step.content,
+                content: &content,
                 redacts: None,
             },
         )

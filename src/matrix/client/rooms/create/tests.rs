@@ -207,8 +207,8 @@ async fn private_chat_is_the_default() {
     assert_eq!(create_event["room_version"], "11", "the default version");
     assert_eq!(
         current(&state, &room, "m.room.member", &alice.user_id).await,
-        json!({"membership": "join"}),
-        "the creator joined"
+        json!({"membership": "join", "displayname": "mk_private"}),
+        "the creator joined, with their name"
     );
     assert_eq!(
         current(&state, &room, "m.room.join_rules", "").await,
@@ -251,10 +251,9 @@ async fn public_visibility_marks_the_room_and_uses_public_chat() {
         json!({"join_rule": "public"}),
         "anyone may join"
     );
-    assert_eq!(
-        current(&state, &room, "m.room.guest_access", "").await,
-        json!({"guest_access": "forbidden"}),
-        "guests may not"
+    assert!(
+        !has_current(&state, &room, "m.room.guest_access", "").await,
+        "a public chat sends no guest_access event"
     );
     let levels = current(&state, &room, "m.room.power_levels", "").await;
     assert_eq!(levels["invite"], 50, "invites need a moderator");
@@ -393,7 +392,7 @@ async fn local_invites_are_recorded_with_is_direct() {
 
     assert_eq!(
         current(&state, &room, "m.room.member", &bob.user_id).await,
-        json!({"membership": "invite", "is_direct": true}),
+        json!({"membership": "invite", "is_direct": true, "displayname": "mk_inv_b"}),
         "the local invitee is invited"
     );
     assert!(
