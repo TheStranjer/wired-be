@@ -327,6 +327,15 @@ tests/api/
   servers_in_room}` a page of events at a time. `omit_members=true` leaves the
   member events out of `state` except the joiner's own, the join's auth events
   and, in a room without a name or alias, five heroes.
+- **`federation/invites.rs`.** Inbound invites of local users.
+  `PUT /v2/invite/{roomId}/{eventId}` refuses a denied origin, an unsupported
+  room version (400 `M_INCOMPATIBLE_ROOM_VERSION`), an event that is not an
+  invite of a local user by a user of the origin with the right ID, hash and
+  signature (400), an unknown or deactivated invitee, a user already in the
+  room or banned, and an ignored inviter (403). It adds our signature, stores
+  the invite as an outlier, sets the invitee's membership to `invite`, keeps
+  the stripped `invite_room_state` in `matrix_invite_room_state` for `/sync`,
+  wakes the invitee and answers `{event}`.
 - **`federation/resolve.rs`.** Outbound only: turns a server name into a
   `Destination` (host, port, `Host` header, TLS name) by the spec's
   "Resolving server names" steps. DNS and the well-known fetch are traits so
