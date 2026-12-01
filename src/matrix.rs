@@ -106,7 +106,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
             .nest(CLIENT_PREFIX, family(client::router(state)))
             .nest(FEDERATION_PREFIX, family(federation::router()))
             .nest(KEY_PREFIX, family(keys_server::router()))
-            .nest(MEDIA_PREFIX, family(media::router()))
+            .nest(MEDIA_PREFIX, family(media::router(state)))
             .nest(SYNAPSE_PREFIX, family(synapse_admin::router(state))),
     )
 }

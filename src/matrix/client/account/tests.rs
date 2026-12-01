@@ -272,6 +272,7 @@ async fn the_capabilities_document_lists_what_the_server_allows() {
                 "m.set_avatar_url": {"enabled": true},
                 "m.3pid_changes": {"enabled": false},
                 "m.get_login_token": {"enabled": false},
+                "m.preview_url": {"enabled": true},
             }})
         ),
         "capabilities"

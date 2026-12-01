@@ -414,6 +414,8 @@ pub const DEFAULT_FEDERATION_ENABLED: bool = true;
 pub const DEFAULT_PROTOCOLS: &str = "activitypub";
 /// Matrix presence state used when `MATRIX_PRESENCE` is unset: on.
 pub const DEFAULT_MATRIX_PRESENCE: bool = true;
+/// Matrix URL previews state used when `MATRIX_URL_PREVIEWS` is unset: on.
+pub const DEFAULT_MATRIX_URL_PREVIEWS: bool = true;
 /// Matrix federation state used when `MATRIX_FEDERATION` is unset: on.
 pub const DEFAULT_MATRIX_FEDERATION: bool = true;
 /// Member count above which a remote join is refused when

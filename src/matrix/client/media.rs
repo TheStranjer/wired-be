@@ -3,9 +3,10 @@
 //! The authenticated `config`, `download` and `thumbnail` endpoints of the
 //! client-server spec's "Content repository" module; the storage, the upload
 //! and the deprecated unauthenticated download are in [`crate::matrix::media`],
-//! the thumbnails in [`crate::matrix::media::thumbnails`]. URL previews are not
-//! served yet. The tests of both areas are in `crate::matrix::media`, which
-//! drives them through the whole Matrix router.
+//! the thumbnails in [`crate::matrix::media::thumbnails`] and the URL previews
+//! (`preview_url`) in [`crate::matrix::media::preview`]. The tests of all
+//! these areas are in `crate::matrix::media`, which drives them through the
+//! whole Matrix router.
 
 use axum::{
     Router,
@@ -18,15 +19,18 @@ use crate::{
     matrix::{
         auth::MatrixUser,
         error::MatrixError,
-        media::{self, thumbnails},
+        media::{self, preview, thumbnails},
     },
     state::AppState,
 };
 
 /// The media area's routes.
-pub fn router() -> Router<AppState> {
+///
+/// `state` is handed to the routes that carry a rate limiter.
+pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/v1/media/config", get(media::config))
+        .route("/v1/media/preview_url", preview::route(state))
         .route("/v1/media/download/{server_name}/{media_id}", get(download))
         .route(
             "/v1/media/download/{server_name}/{media_id}/{file_name}",

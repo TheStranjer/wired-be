@@ -136,6 +136,8 @@ pub mod matrix_timeline;
 #[cfg(feature = "matrix")]
 pub mod matrix_typing;
 #[cfg(feature = "matrix")]
+pub mod matrix_url_preview;
+#[cfg(feature = "matrix")]
 pub mod matrix_user_directory;
 pub mod media_attachment;
 pub mod media_proxy_cache;

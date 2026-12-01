@@ -157,6 +157,7 @@ fn bucket_names_and_keying() {
     assert_eq!(MATRIX_LOGIN, "matrix_login", "login bucket");
     assert_eq!(MATRIX_MEDIA_UPLOAD, "matrix_media_upload", "upload bucket");
     assert_eq!(MATRIX_REPORT, "matrix_report", "report bucket");
+    assert_eq!(MATRIX_PREVIEW_URL, "matrix_preview_url", "preview bucket");
     for per_ip in [MATRIX_REGISTRATION, MATRIX_LOGIN] {
         assert_eq!(keying_of(per_ip), Keying::Client, "{per_ip} is per IP");
     }
@@ -165,6 +166,7 @@ fn bucket_names_and_keying() {
         MATRIX_JOIN,
         MATRIX_MEDIA_UPLOAD,
         MATRIX_REPORT,
+        MATRIX_PREVIEW_URL,
     ] {
         assert_eq!(
             keying_of(per_user),

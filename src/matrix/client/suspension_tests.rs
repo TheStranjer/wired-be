@@ -229,7 +229,7 @@ async fn a_suspended_user_is_refused_the_forbidden_actions() {
 async fn a_suspended_user_cannot_upload() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let scene = scene(db.pool(), "susp_upload").await;
-    let app = media::router().with_state(scene.state.clone());
+    let app = media::router(&scene.state).with_state(scene.state.clone());
 
     let result = send_to(
         app,

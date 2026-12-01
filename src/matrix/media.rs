@@ -4,7 +4,8 @@
 //! the upload endpoint, `POST /_matrix/media/v3/upload`, the asynchronous
 //! upload of [`reserve`], `GET /_matrix/media/v3/config`, the deprecated
 //! unauthenticated `GET /_matrix/media/v3/download/...` and
-//! `/thumbnail/...` (local media only), and the [`download`] the
+//! `/thumbnail/...` (local media only), the deprecated `preview_url` of
+//! [`preview`], and the [`download`] the
 //! authenticated `/_matrix/client/v1/media` routes share
 //! ([`crate::matrix::client::media`]).
 //!
@@ -61,6 +62,7 @@ use crate::{
 
 pub mod headers;
 pub mod multipart;
+pub mod preview;
 pub mod remote;
 pub mod reserve;
 pub mod thumbnails;
@@ -90,9 +92,12 @@ const TOO_LARGE_MESSAGE: &str = "Upload request body is too large";
 const UNREADABLE_BODY_MESSAGE: &str = "Could not read the upload request body";
 
 /// The content repository's routes: upload and the legacy download.
-pub fn router() -> Router<AppState> {
+///
+/// `state` is handed to the routes that carry a rate limiter.
+pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/v3/upload", post(upload))
+        .route("/v3/preview_url", preview::route(state))
         .route("/v1/create", post(reserve::create))
         .route(
             "/v3/upload/{server_name}/{media_id}",
