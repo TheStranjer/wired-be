@@ -57,6 +57,21 @@ const INSERT_AUTH_SQL: &str = "INSERT INTO matrix_event_auth (event_id, auth_id)
      SELECT $1::text, auth_id FROM unnest($2::text[]) AS auth_id
 ON CONFLICT DO NOTHING";
 
+/// [`forget_rejected_outliers`]: deletes the rejected outliers of a room among `$2`, with their links.
+///
+/// Returns the number of events deleted.
+const FORGET_REJECTED_OUTLIERS_SQL: &str = "WITH gone AS (
+    DELETE FROM matrix_events
+     WHERE room_id = $1 AND event_id = ANY($2::text[])
+       AND outlier AND rejected_reason IS NOT NULL
+ RETURNING event_id
+), edges AS (
+    DELETE FROM matrix_event_edges WHERE event_id IN (SELECT event_id FROM gone)
+), auth AS (
+    DELETE FROM matrix_event_auth WHERE event_id IN (SELECT event_id FROM gone)
+)
+SELECT count(*) FROM gone";
+
 /// [`get`]: one event by id.
 const GET_SQL: &str = "SELECT * FROM matrix_events WHERE event_id = $1";
 
@@ -291,6 +306,29 @@ pub async fn promote_outlier(
         .fetch_optional(&mut *conn)
         .await?;
     Ok(promoted)
+}
+
+/// Deletes the stored outliers among `event_ids` of `room_id` that are flagged rejected.
+///
+/// A rejected outlier moved nothing (no state, extremity or timeline), so
+/// removing it leaves the room as it was; persisting the same event again
+/// checks it afresh. Returns how many were deleted.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn forget_rejected_outliers<'e, E: PgExecutor<'e>>(
+    executor: E,
+    room_id: &str,
+    event_ids: &[String],
+) -> AppResult<i64> {
+    let deleted = sqlx::query_scalar::<_, i64>(FORGET_REJECTED_OUTLIERS_SQL)
+        .bind(room_id)
+        .bind(event_ids)
+        .fetch_one(executor)
+        .await?;
+    Ok(deleted)
 }
 
 /// Runs one of the link-insert statements for `event_id` and `ids`.
@@ -751,6 +789,57 @@ mod tests {
             .expect("the event reads")
             .expect("the event is stored");
         assert_eq!(reread, flagged, "and they survive a read");
+    }
+
+    #[tokio::test]
+    async fn forgetting_rejected_outliers_leaves_everything_else() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let pdu = json!({});
+        let prev = ids(&["$p1"]);
+        let auth = ids(&["$a1"]);
+        let linked = NewMatrixEvent {
+            outlier: true,
+            rejected_reason: Some("missing auth event $a1"),
+            prev_events: &prev,
+            auth_events: &auth,
+            ..message("$bad", &pdu)
+        };
+        drop(store(&pool, &linked).await);
+        let good_outlier = NewMatrixEvent {
+            outlier: true,
+            ..message("$good", &pdu)
+        };
+        drop(store(&pool, &good_outlier).await);
+        let rejected_live = NewMatrixEvent {
+            rejected_reason: Some("auth_error"),
+            ..message("$live", &pdu)
+        };
+        drop(store(&pool, &rejected_live).await);
+        let wanted = ids(&["$bad", "$good", "$live"]);
+
+        let elsewhere = forget_rejected_outliers(&pool, "!other:example.test", &wanted)
+            .await
+            .expect("deletes");
+        let deleted = forget_rejected_outliers(&pool, ROOM, &wanted)
+            .await
+            .expect("deletes");
+
+        assert_eq!(elsewhere, 0, "another room's events are not touched");
+        assert_eq!(deleted, 1, "only the rejected outlier goes");
+        assert_eq!(get(&pool, "$bad").await.expect("reads"), None, "gone");
+        assert!(get(&pool, "$good").await.expect("reads").is_some(), "kept");
+        assert!(get(&pool, "$live").await.expect("reads").is_some(), "kept");
+        assert!(
+            prev_ids(&pool, "$bad").await.expect("reads").is_empty(),
+            "its edges go"
+        );
+        assert!(
+            auth_ids(&pool, "$bad").await.expect("reads").is_empty(),
+            "and its auth links"
+        );
+        let again = store(&pool, &linked).await;
+        assert_eq!(again.event_id, "$bad", "it can be stored afresh");
     }
 
     #[tokio::test]

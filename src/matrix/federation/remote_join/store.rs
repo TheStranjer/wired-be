@@ -6,6 +6,21 @@
 //! resident server leaves out of the chain what is in the state, so the two
 //! only make sense together. An outlier is checked against its own auth
 //! events only and moves nothing.
+//!
+//! A join that failed part-way must not poison the next try. An outlier is
+//! stored even when it is rejected, and an event whose auth event was not
+//! stored yet is rejected for lack of data, as are the events that depend on
+//! it; left alone, the same events would come back from the next `send_join`
+//! as known, still rejected. So before persisting, the answer's events that
+//! are stored as rejected outliers are forgotten (see
+//! [`matrix_event::forget_rejected_outliers`]) and checked afresh, now that
+//! the whole answer is stored in auth order. An event that fails for a real
+//! reason (a bad power level, a banned sender) fails again, so it stays
+//! rejected. If the store fails before the join is persisted, the room's
+//! record (and its partial-state flag) is removed when this attempt wrote it,
+//! so the room reads as unknown again and a later `POST /join` starts a fresh
+//! remote join instead of treating the room as held with no create event.
+//!
 //! The room's state at the join is the state the server returned, minus
 //! events that were rejected. The join is then persisted as an ordinary
 //! event with that state as its context, which makes it the room's only
@@ -18,7 +33,7 @@
 use std::collections::HashSet;
 
 use ruma::{OwnedEventId, events::StateEventType};
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::{
     Failure,
@@ -26,7 +41,7 @@ use super::{
     verify::{Accepted, field},
 };
 use crate::{
-    error::AppError,
+    error::{AppError, AppResult},
     matrix::{
         error::MatrixError,
         events::{
@@ -39,7 +54,7 @@ use crate::{
         state::StateMap,
     },
     models::{
-        matrix_invite_room_state, matrix_partial_state,
+        matrix_event, matrix_invite_room_state, matrix_partial_state,
         matrix_room::{self, NewMatrixRoom},
     },
     state::AppState,
@@ -51,7 +66,9 @@ fn internal(error: AppError) -> Failure {
 }
 
 /// Records the room with its version, unless it is recorded already.
-async fn record_room(state: &AppState, accepted: &Accepted) -> Result<(), Failure> {
+///
+/// Returns whether this call wrote the record.
+async fn record_room(state: &AppState, accepted: &Accepted) -> Result<bool, Failure> {
     matrix_room::insert_if_absent(
         &state.db,
         &NewMatrixRoom {
@@ -62,8 +79,16 @@ async fn record_room(state: &AppState, accepted: &Accepted) -> Result<(), Failur
         },
     )
     .await
-    .map(drop)
     .map_err(internal)
+}
+
+/// Removes the record this attempt wrote of the room, and its partial-state marks.
+async fn abandon_room(state: &AppState, room_id: &str) -> AppResult<()> {
+    let mut tx = state.db.begin().await?;
+    matrix_partial_state::finish(&mut tx, room_id).await?;
+    let _removed: bool = matrix_room::delete(&mut *tx, room_id).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Persists `pdu` as an outlier; `false` when the checks reject it.
@@ -151,19 +176,14 @@ async fn persist_join(
     }
 }
 
-/// Stores the room, its auth chain and state as outliers, and the join on top.
+/// Persists the answer's events as outliers, each after its own auth events.
 ///
-/// # Errors
-///
-/// [`Failure::Final`] for a database failure, or when the room's rules
-/// refuse the join; [`Failure::Next`] when the state is not a state.
-pub(super) async fn store(state: &AppState, accepted: &Accepted) -> Result<(), Failure> {
-    record_room(state, accepted).await?;
-    if let Some(servers) = &accepted.partial_servers {
-        matrix_partial_state::mark(&state.db, &accepted.room_id, servers)
-            .await
-            .map_err(internal)?;
-    }
+/// Returns the IDs of those the checks reject. A rejected outlier stored by
+/// an earlier attempt is forgotten first, so it is checked afresh.
+async fn persist_outliers(
+    state: &AppState,
+    accepted: &Accepted,
+) -> Result<HashSet<String>, Failure> {
     let in_chain: HashSet<&str> = accepted
         .chain
         .iter()
@@ -177,14 +197,49 @@ pub(super) async fn store(state: &AppState, accepted: &Accepted) -> Result<(), F
             .filter(|pdu| !in_chain.contains(pdu.event_id.as_str()))
             .cloned(),
     );
+    let ordered = auth_order(events);
+    let ids: Vec<String> = ordered.iter().map(|pdu| pdu.event_id.clone()).collect();
+    let forgotten = matrix_event::forget_rejected_outliers(&state.db, &accepted.room_id, &ids)
+        .await
+        .map_err(internal)?;
+    if forgotten > 0 {
+        info!(room_id = %accepted.room_id, forgotten, "rejected events of an earlier join are checked again");
+    }
     let mut rejected = HashSet::new();
-    for pdu in &auth_order(events) {
+    for pdu in &ordered {
         if !persist_outlier(state, accepted.version, pdu).await? {
             let _new: bool = rejected.insert(pdu.event_id.clone());
         }
     }
+    Ok(rejected)
+}
+
+/// Persists the answer's events and the join; nothing is joined if this fails.
+async fn persist_answer(state: &AppState, accepted: &Accepted) -> Result<(), Failure> {
+    if let Some(servers) = &accepted.partial_servers {
+        matrix_partial_state::mark(&state.db, &accepted.room_id, servers)
+            .await
+            .map_err(internal)?;
+    }
+    let rejected = persist_outliers(state, accepted).await?;
     let before = state_map(&accepted.state, &rejected)?;
-    persist_join(state, accepted, before).await?;
+    persist_join(state, accepted, before).await
+}
+
+/// Stores the room, its auth chain and state as outliers, and the join on top.
+///
+/// # Errors
+///
+/// [`Failure::Final`] for a database failure, or when the room's rules
+/// refuse the join; [`Failure::Next`] when the state is not a state.
+pub(super) async fn store(state: &AppState, accepted: &Accepted) -> Result<(), Failure> {
+    let recorded = record_room(state, accepted).await?;
+    if let Err(failure) = persist_answer(state, accepted).await {
+        if recorded && let Err(error) = abandon_room(state, &accepted.room_id).await {
+            warn!(room_id = %accepted.room_id, %error, "the room's record of the failed join stays");
+        }
+        return Err(failure);
+    }
     forget_invite(state, accepted).await
 }
 
