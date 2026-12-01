@@ -402,7 +402,14 @@ tests/api/
   streams `{state, auth_chain, event, origin, members_omitted,
   servers_in_room}` a page of events at a time. `omit_members=true` leaves the
   member events out of `state` except the joiner's own, the join's auth events
-  and, in a room without a name or alias, five heroes.
+  and, in a room without a name or alias, five heroes. The persisted join (and
+  the leave of `PUT /v2/send_leave`) is sent on behalf of its origin, as
+  Synapse's `send_on_behalf_of`: `persist_event` gets
+  `Dispatch::OnBehalfOfSender`, and the fan-out queues it for every server in
+  the room except the origin and this server. Our own join made through a
+  remote resident server (`remote_join`) is persisted with `Dispatch::Withheld`
+  and not queued: the resident server sends it. A leave made through a remote
+  `make_leave` to reject an invite is an outlier and is not sent either.
 - **`federation/invites.rs`.** Inbound invites of local users.
   `PUT /v2/invite/{roomId}/{eventId}` refuses a denied origin, an unsupported
   room version (400 `M_INCOMPATIBLE_ROOM_VERSION`), an event that is not an
@@ -466,6 +473,10 @@ tests/api/
   the destination answers again, `Sender::catch_up` sends only the room's
   forward extremities sent by this server that are newer than that (50 per
   transaction), and the destination returns to normal mode.
+  The persist pipeline's fan-out queues a live event sent by a local user for
+  the room's other servers; an event that came through `send_join` or
+  `send_leave` is queued for all of them but its origin, and one marked
+  `Dispatch::Withheld` is not queued.
 - **`federation/auth.rs`.** `X-Matrix` signing and verification.
   `sign_request(key, method, uri, destination, content)` makes the header of an
   outbound request. `FederationOrigin` (the caller's server name) and

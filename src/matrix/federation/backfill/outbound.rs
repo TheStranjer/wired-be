@@ -28,7 +28,9 @@ use crate::{
         events::{
             builder::Pdu,
             context::EventContext,
-            persist::{PersistOptions, PersistOutcome, persist_event, persist_with_context},
+            persist::{
+                Dispatch, PersistOptions, PersistOutcome, persist_event, persist_with_context,
+            },
         },
         federation::fetch::BackfillRequest,
         room_version::SupportedRoomVersion,
@@ -144,6 +146,7 @@ async fn hold(state: &AppState, version: SupportedRoomVersion, pdu: &Pdu) -> App
     let opts = PersistOptions {
         outlier: true,
         backfilled: true,
+        dispatch: Dispatch::Local,
     };
     persist_event(state, version, pdu, opts).await.map(drop)
 }
@@ -201,6 +204,7 @@ pub(super) async fn persist_one(state: &AppState, batch: &Batch<'_>, pdu: &Pdu) 
     let opts = PersistOptions {
         outlier: false,
         backfilled: true,
+        dispatch: Dispatch::Local,
     };
     let first = persist_event(state, batch.version, pdu, opts).await;
     let outcome = if matches!(first, Err(AppError::Conflict(_))) {

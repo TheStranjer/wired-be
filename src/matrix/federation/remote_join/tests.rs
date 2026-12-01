@@ -167,6 +167,20 @@ async fn a_join_stores_the_room_and_makes_the_returned_state_current() {
 }
 
 #[tokio::test]
+async fn our_own_join_is_not_queued_for_the_resident_server() {
+    let rig = rig().await;
+    let mock = rig.serving(rig.room.good_answer()).await;
+
+    let _joined = join(&rig, &[&mock.destination]).await.expect("the join");
+
+    let queued = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM matrix_federation_outbox")
+        .fetch_one(rig.db.pool())
+        .await
+        .expect("the outbox counts");
+    assert_eq!(queued, 0, "the resident server sends our join on, not us");
+}
+
+#[tokio::test]
 async fn a_second_server_is_tried_when_the_first_has_nothing() {
     let rig = rig().await;
     let nothing = start_mock().await;

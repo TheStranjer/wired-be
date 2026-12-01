@@ -11,15 +11,20 @@
 //! destination. A server the room's server ACL denies is skipped too.
 //!
 //! Only a live event is sent: an outlier, a backfilled, rejected or
-//! soft-failed event is not. Neither is an event another server sent us, and
-//! nothing is queued while federation is off. A failure costs a log line; the
-//! event is stored either way.
+//! soft-failed event is not. Neither is an event another server sent us,
+//! with one exception: a membership event that came through `send_join` or
+//! `send_leave` is sent on behalf of its origin
+//! ([`Dispatch::OnBehalfOfSender`]), to every server above except the
+//! sender's own, as Synapse's `send_on_behalf_of` does. And our own join made
+//! through a remote server ([`Dispatch::Withheld`]) is not sent: the resident
+//! server sends it. Nothing is queued while federation is off. A failure
+//! costs a log line; the event is stored either way.
 
 use std::collections::BTreeSet;
 
 use tracing::{info, warn};
 
-use super::{Job, MEMBER, is_local};
+use super::{Dispatch, Job, MEMBER, is_local};
 use crate::{
     error::AppResult,
     matrix::federation::sender::Sender,
@@ -34,19 +39,35 @@ fn server_of(user_id: &str) -> Option<&str> {
         .filter(|server| !server.is_empty())
 }
 
+/// The servers an event is never sent to.
+#[derive(Clone, Copy, Debug)]
+struct Excluded<'a> {
+    /// This server.
+    own: &'a str,
+    /// The server the event is sent on behalf of, which already has it.
+    on_behalf_of: Option<&'a str>,
+}
+
 /// The servers to send an event to.
 ///
 /// `joined` are the servers with joined members after the event and `target`
-/// is the state key of a membership event. The result is sorted, without
-/// duplicates and without `own`, a server's name being compared without
-/// regard to case.
-fn destinations(joined: &[String], target: Option<&str>, own: &str) -> Vec<String> {
+/// is the state key of a membership event. `servers.on_behalf_of` is the
+/// server that sent the event to us through `send_join` or `send_leave`, if
+/// it did. The result is sorted, without duplicates and without
+/// `servers.own` or `servers.on_behalf_of`, a server's name being compared
+/// without regard to case.
+fn destinations(joined: &[String], target: Option<&str>, servers: Excluded<'_>) -> Vec<String> {
     let mut all: BTreeSet<&str> = joined.iter().map(String::as_str).collect();
     if let Some(server) = target.and_then(server_of) {
         let _new: bool = all.insert(server);
     }
     all.into_iter()
-        .filter(|server| !server.eq_ignore_ascii_case(own))
+        .filter(|server| !server.eq_ignore_ascii_case(servers.own))
+        .filter(|server| {
+            servers
+                .on_behalf_of
+                .is_none_or(|origin| !server.eq_ignore_ascii_case(origin))
+        })
         .map(str::to_owned)
         .collect()
 }
@@ -55,10 +76,14 @@ fn destinations(joined: &[String], target: Option<&str>, own: &str) -> Vec<Strin
 fn should_send(job: &Job<'_>) -> bool {
     job.live()
         && job.state.config.matrix.federation.get()
-        && is_local(
-            job.fields.sender,
-            job.matrix.signing_key.server_name.as_str(),
-        )
+        && match job.opts.dispatch {
+            Dispatch::Local => is_local(
+                job.fields.sender,
+                job.matrix.signing_key.server_name.as_str(),
+            ),
+            Dispatch::OnBehalfOfSender => true,
+            Dispatch::Withheld => false,
+        }
 }
 
 /// The destinations of the job's event, read after its commit.
@@ -68,7 +93,14 @@ async fn destinations_of(job: &Job<'_>) -> AppResult<Vec<String>> {
     let target = (job.fields.kind == MEMBER)
         .then_some(job.fields.state_key)
         .flatten();
-    let wanted = destinations(&joined, target, job.matrix.signing_key.server_name.as_str());
+    let excluded = Excluded {
+        own: job.matrix.signing_key.server_name.as_str(),
+        on_behalf_of: match job.opts.dispatch {
+            Dispatch::OnBehalfOfSender => server_of(job.fields.sender),
+            Dispatch::Local | Dispatch::Withheld => None,
+        },
+    };
+    let wanted = destinations(&joined, target, excluded);
     Ok(job
         .matrix
         .acls
@@ -116,6 +148,14 @@ pub(super) async fn fan_out(job: &Job<'_>) {
 mod tests {
     use super::*;
 
+    /// Only our own server excluded.
+    const fn own(server: &str) -> Excluded<'_> {
+        Excluded {
+            own: server,
+            on_behalf_of: None,
+        }
+    }
+
     /// Owned server names from literals.
     fn names(servers: &[&str]) -> Vec<String> {
         servers.iter().map(|server| (*server).to_owned()).collect()
@@ -125,7 +165,7 @@ mod tests {
     fn the_joined_servers_minus_our_own_are_the_destinations() {
         let joined = names(&["a.test", "me.test", "b.test"]);
         assert_eq!(
-            destinations(&joined, None, "me.test"),
+            destinations(&joined, None, own("me.test")),
             names(&["a.test", "b.test"])
         );
     }
@@ -134,12 +174,12 @@ mod tests {
     fn the_target_of_a_membership_event_is_added_once() {
         let joined = names(&["a.test"]);
         assert_eq!(
-            destinations(&joined, Some("@kicked:b.test"), "me.test"),
+            destinations(&joined, Some("@kicked:b.test"), own("me.test")),
             names(&["a.test", "b.test"]),
             "a target's server is added"
         );
         assert_eq!(
-            destinations(&joined, Some("@bob:a.test"), "me.test"),
+            destinations(&joined, Some("@bob:a.test"), own("me.test")),
             names(&["a.test"]),
             "a target's server already there is not repeated"
         );
@@ -149,7 +189,7 @@ mod tests {
     fn our_own_server_is_never_a_destination() {
         let joined = names(&["ME.test"]);
         assert_eq!(
-            destinations(&joined, Some("@bob:me.test"), "me.test"),
+            destinations(&joined, Some("@bob:me.test"), own("me.test")),
             Vec::<String>::new()
         );
     }
@@ -157,12 +197,40 @@ mod tests {
     #[test]
     fn a_target_without_a_server_adds_nothing() {
         assert_eq!(
-            destinations(&[], Some("bob"), "me.test"),
+            destinations(&[], Some("bob"), own("me.test")),
             Vec::<String>::new()
         );
         assert_eq!(
-            destinations(&[], Some("@bob:"), "me.test"),
+            destinations(&[], Some("@bob:"), own("me.test")),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn the_server_sent_on_behalf_of_is_not_a_destination() {
+        let joined = names(&["a.test", "b.test"]);
+        let excluded = Excluded {
+            own: "me.test",
+            on_behalf_of: Some("a.test"),
+        };
+        assert_eq!(
+            destinations(&joined, None, excluded),
+            names(&["b.test"]),
+            "the origin of a join is left out"
+        );
+        assert_eq!(
+            destinations(&joined, Some("@ann:A.test"), excluded),
+            names(&["b.test"]),
+            "so is the origin of a leave, which its target adds, whatever its case"
+        );
+    }
+
+    #[test]
+    fn without_an_origin_the_joined_servers_are_all_destinations() {
+        let joined = names(&["a.test", "b.test"]);
+        assert_eq!(
+            destinations(&joined, Some("@ann:a.test"), own("me.test")),
+            names(&["a.test", "b.test"])
         );
     }
 }

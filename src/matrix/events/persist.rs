@@ -22,7 +22,10 @@
 //!    ([`schedule`](crate::matrix::push::actions::schedule)), not evaluated
 //!    inline, so a send stays fast.
 //! 5. A live event sent by a local user is queued for the room's other
-//!    servers (`fanout`).
+//!    servers (`fanout`), and so is a membership event another server sent
+//!    through `send_join` or `send_leave` ([`Dispatch::OnBehalfOfSender`]), to
+//!    every server but its sender's. An event with [`Dispatch::Withheld`] is
+//!    not queued.
 //!
 //! An event that is already stored is [`PersistOutcome::AlreadyKnown`]; the
 //! exception is an outlier persisted again as a regular event, which is
@@ -89,6 +92,23 @@ pub struct PersistOptions {
     /// position, skips the soft-fail check and never changes the extremities
     /// or the current state.
     pub backfilled: bool,
+    /// Who sends the event on to the room's other servers.
+    pub dispatch: Dispatch,
+}
+
+/// Who sends a live event to the room's other servers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dispatch {
+    /// This server sends the event when a local user sent it, and never otherwise.
+    #[default]
+    Local,
+    /// This server sends the event to every server in the room except the
+    /// sender's: it came through `send_join`, `send_leave` or `send_knock`.
+    OnBehalfOfSender,
+    /// Nobody here sends the event: the server that made it possible does.
+    ///
+    /// For our own join made through a remote resident server.
+    Withheld,
 }
 
 /// What [`persist_event`] did.

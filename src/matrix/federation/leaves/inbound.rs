@@ -30,7 +30,7 @@ use crate::{
             builder::{BuildRequest, build_event, local_room_version},
             check::Verdict,
             clock::SystemEventClock,
-            persist::{PersistOptions, PersistOutcome, persist_event},
+            persist::{Dispatch, PersistOptions, PersistOutcome, persist_event},
         },
         federation::{
             acl,
@@ -200,7 +200,11 @@ async fn send_leave(
     if pdu.room_id != room_id {
         return Err(MatrixError::invalid_param("The event is in another room"));
     }
-    let outcome = persist_event(&state, version, &pdu, PersistOptions::default())
+    let options = PersistOptions {
+        dispatch: Dispatch::OnBehalfOfSender,
+        ..PersistOptions::default()
+    };
+    let outcome = persist_event(&state, version, &pdu, options)
         .await
         .map_err(persist_failure)?;
     match outcome {

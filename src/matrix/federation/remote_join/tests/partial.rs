@@ -386,7 +386,10 @@ async fn fan_out_goes_to_the_servers_in_the_room_while_partial_and_only_the_join
     let during = send_message(&rig, "while partial").await;
 
     let for_other = queued(&rig, OTHER).await;
-    assert!(for_other.contains(&join_id), "the join reached {OTHER}");
+    assert!(
+        !for_other.contains(&join_id),
+        "the resident server sends our join, not us: it did not reach {OTHER}"
+    );
     assert!(for_other.contains(&during), "the message reached {OTHER}");
     assert!(
         queued(&rig, REMOTE).await.contains(&during),

@@ -26,7 +26,7 @@ use crate::{
     matrix::{
         events::{
             builder::Pdu,
-            persist::{PersistOptions, persist_event},
+            persist::{Dispatch, PersistOptions, persist_event},
         },
         federation::fetch::{FetchError, MissingEvents},
         state::StateMap,
@@ -241,6 +241,7 @@ async fn persist_outliers(ctx: &Ctx<'_>, mut events: Vec<Pdu>) -> Result<(), End
     let opts = PersistOptions {
         outlier: true,
         backfilled: false,
+        dispatch: Dispatch::Local,
     };
     for event in &events {
         read(
