@@ -194,6 +194,26 @@ Every deletion, and `/logout` and `/logout/all`, goes through
 token, deletes its keys, to-device inbox and pushers (foreign keys cascade) and
 records a device-list change.
 
+### Account events
+
+The adapter's `on_account_event` (`src/protocols/matrix.rs`) names every
+`AccountEvent`; the work is in `src/matrix/account_events.rs`.
+
+- **Profile change** (display name or avatar): the `matrix.profile_fanout` job
+  sends a new `m.room.member` join event with the current `displayname` and
+  `avatar_url` to each joined room, 20 rooms per run, and enqueues the next run
+  for the rest. A room that already shows the profile is skipped. The avatar
+  sync queues one too when it changes the `mxc://`.
+- **Suspended / unsuspended**: sets / clears `matrix_accounts.suspended_at`.
+- **Deactivated**: the `matrix.depart` job leaves every joined room, rejects
+  every invite, deletes every device with its keys and token, and sets
+  `matrix_accounts.deactivated_at`. **Reactivated** clears `deactivated_at`
+  and rejoins nothing.
+- **Deleted**: as deactivated, plus `erased = true` and deleting the
+  `matrix_profiles` row. The leave events carry no `displayname` or
+  `avatar_url`. The job can run twice; the second run finds nothing to do.
+- **Registered** and **PasswordChanged**: nothing.
+
 ### Pushers
 
 `POST /v3/pushers/set` and `GET /v3/pushers` store and list an account's
@@ -242,6 +262,7 @@ src/
     json.rs               # MatrixJson, the request-body extractor
     auth.rs               # MatrixUser / MaybeMatrixUser, the access-token extractors
     cors.rs               # the spec's CORS layer and 204 preflight
+    account_events.rs     # reacting to WiredBE account events: profile fan-out, suspension flag, departure (deactivate / delete)
     cross_signing_reset.rs # POST /api/v1/wired/matrix/cross_signing_reset: WiredFE approves a key reset (matrix_cross_signing_reset_approvals)
     uia.rs                # user-interactive auth sessions (matrix_uia_sessions) and stages
     synapse_admin.rs      # /_synapse/admin/v1/register: shared-secret registration (matrix_register_nonces)

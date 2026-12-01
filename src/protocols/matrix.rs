@@ -137,14 +137,26 @@ const MATRIX_JOB_HANDLERS: &[(&str, HandlerFn)] = &[
         crate::matrix::federation::sender::KIND_SEND,
         crate::matrix::federation::sender::handle_send,
     ),
+    (
+        crate::matrix::account_events::KIND_PROFILE_FANOUT,
+        crate::matrix::account_events::handle_profile_fanout,
+    ),
+    (
+        crate::matrix::account_events::KIND_DEPART,
+        crate::matrix::account_events::handle_depart,
+    ),
 ];
 
-/// Queues the avatar sync a profile change calls for.
+/// Queues the avatar sync and the member-event fan-out a profile change calls for.
 ///
 /// Without the `matrix` feature the adapter is never mounted, and nothing is queued.
 #[cfg(feature = "matrix")]
 fn after_profile_changed<'a>(state: &'a AppState, user: &'a User) -> BoxFuture<'a, AppResult<()>> {
-    Box::pin(crate::matrix::avatar_sync::queue_sync(state, user))
+    Box::pin(async move {
+        let sync = crate::matrix::avatar_sync::queue_sync(state, user).await;
+        let fanout = crate::matrix::account_events::queue_profile_fanout(state, user).await;
+        sync.and(fanout)
+    })
 }
 
 /// Without the `matrix` feature there is no avatar to sync.
@@ -154,6 +166,52 @@ fn after_profile_changed<'a>(
     _user: &'a User,
 ) -> BoxFuture<'a, AppResult<()>> {
     Box::pin(async { Ok(()) })
+}
+
+/// Queues the departure of an account that was deactivated, or deleted when `erase` is set.
+///
+/// Without the `matrix` feature the adapter is never mounted, and nothing is queued.
+#[cfg(feature = "matrix")]
+fn after_departure<'a>(
+    state: &'a AppState,
+    user: &'a User,
+    erase: bool,
+) -> BoxFuture<'a, AppResult<()>> {
+    Box::pin(crate::matrix::account_events::queue_departure(
+        state, user, erase,
+    ))
+}
+
+/// Without the `matrix` feature there is nothing to leave.
+#[cfg(not(feature = "matrix"))]
+fn after_departure<'a>(
+    _state: &'a AppState,
+    _user: &'a User,
+    _erase: bool,
+) -> BoxFuture<'a, AppResult<()>> {
+    Box::pin(async { Ok(()) })
+}
+
+/// Sets or clears the Matrix suspension mark of `user`.
+fn mark_suspended<'a>(
+    state: &'a AppState,
+    user: &'a User,
+    suspended: bool,
+) -> BoxFuture<'a, AppResult<()>> {
+    Box::pin(async move {
+        matrix_account::set_suspended(&state.db, user.id, suspended)
+            .await
+            .map(drop)
+    })
+}
+
+/// Clears the Matrix deactivation of `user`; the rooms they left stay left.
+fn mark_reactivated<'a>(state: &'a AppState, user: &'a User) -> BoxFuture<'a, AppResult<()>> {
+    Box::pin(async move {
+        matrix_account::reactivate(&state.db, user.id)
+            .await
+            .map(drop)
+    })
 }
 
 /// The Matrix adapter.
@@ -232,10 +290,21 @@ impl ProtocolAdapter for Matrix {
         })
     }
 
-    /// Queues an avatar sync for a profile change; every other event is none of Matrix's business yet.
+    /// Reacts to what happened to the account; see `crate::matrix::account_events` for the details.
     ///
-    /// The sync copies the new `WiredBE` avatar into the Matrix media
-    /// repository on `matrix_background`; see `crate::matrix::avatar_sync`.
+    /// Every event is named, with no wildcard, so a new event cannot be missed:
+    ///
+    /// - `Registered`: nothing, the identity was claimed at registration.
+    /// - `PasswordChanged`: nothing beyond what the Matrix password and
+    ///   logout endpoints already do.
+    /// - `ProfileChanged`: queues the avatar sync and the join event of the
+    ///   new profile for each joined room, as jobs on `matrix_background`.
+    /// - `Suspended` and `Unsuspended`: set and clear `matrix_accounts.suspended_at`.
+    /// - `Deactivated`: queues the departure, which leaves the rooms, rejects
+    ///   the invites and deletes the devices.
+    /// - `Reactivated`: clears `deactivated_at`; no room is rejoined.
+    /// - `Deleted`: queues the departure with `erase` set. The departure is
+    ///   safe to run twice, which the `users.delete` retry needs.
     fn on_account_event<'a>(
         &'a self,
         state: &'a AppState,
@@ -243,14 +312,13 @@ impl ProtocolAdapter for Matrix {
         event: AccountEvent,
     ) -> BoxFuture<'a, AppResult<()>> {
         match event {
+            AccountEvent::Registered | AccountEvent::PasswordChanged => Box::pin(async { Ok(()) }),
             AccountEvent::ProfileChanged => after_profile_changed(state, user),
-            AccountEvent::Registered
-            | AccountEvent::PasswordChanged
-            | AccountEvent::Suspended
-            | AccountEvent::Unsuspended
-            | AccountEvent::Deactivated
-            | AccountEvent::Reactivated
-            | AccountEvent::Deleted => Box::pin(async { Ok(()) }),
+            AccountEvent::Suspended => mark_suspended(state, user, true),
+            AccountEvent::Unsuspended => mark_suspended(state, user, false),
+            AccountEvent::Deactivated => after_departure(state, user, false),
+            AccountEvent::Reactivated => mark_reactivated(state, user),
+            AccountEvent::Deleted => after_departure(state, user, true),
         }
     }
 
@@ -555,6 +623,8 @@ mod tests {
                 "matrix.media.thumbnails",
                 "matrix.avatar_sync",
                 "matrix.federation_send",
+                "matrix.profile_fanout",
+                "matrix.depart",
             ]
         } else {
             &[]

@@ -19,13 +19,13 @@ use uuid::Uuid;
 use crate::error::AppResult;
 
 /// [`get`]: one account's row, or none without a Matrix identity.
-const GET_SQL: &str = "SELECT user_id, localpart, status, deactivated_at, erased,
+const GET_SQL: &str = "SELECT user_id, localpart, status, deactivated_at, erased, suspended_at,
      inserted_at, updated_at
   FROM matrix_accounts WHERE user_id = $1";
 
 /// [`get_by_localpart`]: the row that holds a localpart, or none.
 const GET_BY_LOCALPART_SQL: &str = "SELECT user_id, localpart, status, deactivated_at, erased,
-     inserted_at, updated_at
+     suspended_at, inserted_at, updated_at
   FROM matrix_accounts WHERE localpart = $1";
 
 /// [`insert_new`]: inserts the row unless the account or the localpart already has one.
@@ -37,6 +37,17 @@ ON CONFLICT DO NOTHING";
 const DEACTIVATE_SQL: &str = "UPDATE matrix_accounts
    SET deactivated_at = COALESCE(deactivated_at, now()),
        erased = erased OR $2,
+       updated_at = now()
+ WHERE user_id = $1";
+
+/// [`reactivate`]: clears the deactivation of an account that was not erased.
+const REACTIVATE_SQL: &str = "UPDATE matrix_accounts
+   SET deactivated_at = NULL, updated_at = now()
+ WHERE user_id = $1 AND NOT erased";
+
+/// [`set_suspended`]: stamps the suspension time once, or clears it.
+const SET_SUSPENDED_SQL: &str = "UPDATE matrix_accounts
+   SET suspended_at = CASE WHEN $2 THEN COALESCE(suspended_at, now()) ELSE NULL END,
        updated_at = now()
  WHERE user_id = $1";
 
@@ -64,6 +75,8 @@ pub struct MatrixAccount {
     pub deactivated_at: Option<DateTime<Utc>>,
     /// Whether the account's data was erased on deactivation.
     pub erased: bool,
+    /// When the account was suspended; `None` while it is not.
+    pub suspended_at: Option<DateTime<Utc>>,
     /// When the row was first written.
     pub inserted_at: DateTime<Utc>,
     /// When the row was last written.
@@ -149,6 +162,49 @@ where
     let updated = sqlx::query(DEACTIVATE_SQL)
         .bind(user_id)
         .bind(erase)
+        .execute(executor)
+        .await?
+        .rows_affected();
+    Ok(updated == 1)
+}
+
+/// Clears the deactivation of the account's Matrix identity, unless it was erased.
+///
+/// An erased account stays deactivated: its data is gone. Returns whether a
+/// row was written; `false` for an account without a row or an erased one.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn reactivate<'e, E>(executor: E, user_id: Uuid) -> AppResult<bool>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let updated = sqlx::query(REACTIVATE_SQL)
+        .bind(user_id)
+        .execute(executor)
+        .await?
+        .rows_affected();
+    Ok(updated == 1)
+}
+
+/// Marks the account's Matrix identity suspended, or clears the mark when `suspended` is false.
+///
+/// The suspension time is stamped by the first call and kept by later ones.
+/// Returns whether the account has a row.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn set_suspended<'e, E>(executor: E, user_id: Uuid, suspended: bool) -> AppResult<bool>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let updated = sqlx::query(SET_SUSPENDED_SQL)
+        .bind(user_id)
+        .bind(suspended)
         .execute(executor)
         .await?
         .rows_affected();
@@ -249,6 +305,55 @@ mod tests {
         );
         assert!(still.erased, "erasing never goes back");
         assert!(!missing.expect("deactivate"), "no row, nothing updated");
+    }
+
+    /// Suspending stamps the time once, and clearing the mark removes it.
+    #[tokio::test]
+    async fn set_suspended_stamps_once_and_clears() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let user = local_user(db.pool(), "matrix_model_suspend").await;
+        let wrote = insert_new(db.pool(), user.id, "suspend").await;
+        assert!(wrote.expect("insert"), "the row was written");
+
+        let first = set_suspended(db.pool(), user.id, true).await;
+        let stamped = get(db.pool(), user.id).await.expect("read").expect("row");
+        let again = set_suspended(db.pool(), user.id, true).await;
+        let kept = get(db.pool(), user.id).await.expect("read").expect("row");
+        let cleared = set_suspended(db.pool(), user.id, false).await;
+        let after = get(db.pool(), user.id).await.expect("read").expect("row");
+        let missing = set_suspended(db.pool(), Uuid::now_v7(), true).await;
+
+        assert!(first.expect("suspend"), "the row was updated");
+        assert!(stamped.suspended_at.is_some(), "suspended");
+        assert!(again.expect("suspend"), "the row was updated again");
+        assert_eq!(kept.suspended_at, stamped.suspended_at, "the time is kept");
+        assert!(cleared.expect("unsuspend"), "the row was updated");
+        assert_eq!(after.suspended_at, None, "unsuspended");
+        assert!(!missing.expect("suspend"), "no row, nothing updated");
+    }
+
+    /// Reactivating clears the deactivation, but not of an erased account.
+    #[tokio::test]
+    async fn reactivate_clears_unless_erased() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let user = local_user(db.pool(), "matrix_model_react").await;
+        let erased = local_user(db.pool(), "matrix_model_react_erased").await;
+        for (account, localpart, erase) in [(&user, "react", false), (&erased, "gone", true)] {
+            let wrote = insert_new(db.pool(), account.id, localpart).await;
+            assert!(wrote.expect("insert"), "the row was written");
+            let done = deactivate(db.pool(), account.id, erase).await;
+            assert!(done.expect("deactivate"), "deactivated");
+        }
+
+        let live = reactivate(db.pool(), user.id).await;
+        let dead = reactivate(db.pool(), erased.id).await;
+
+        assert!(live.expect("reactivate"), "the row was written");
+        assert!(!dead.expect("reactivate"), "an erased account stays");
+        let live_row = get(db.pool(), user.id).await.expect("read").expect("row");
+        let dead_row = get(db.pool(), erased.id).await.expect("read").expect("row");
+        assert_eq!(live_row.deactivated_at, None, "reactivated");
+        assert!(dead_row.deactivated_at.is_some(), "still deactivated");
     }
 
     /// Deleting the user removes the row.
