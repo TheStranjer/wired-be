@@ -94,6 +94,7 @@ fn outlier_room(ctx: &SyncContext<'_>, leave: &MatrixEvent) -> Result<Value, Mat
             transaction: None,
             previous_state: None,
             redaction: None,
+            bundled_aggregations: None,
         },
     );
     let events = finish(ctx, vec![event], |_event| true);
