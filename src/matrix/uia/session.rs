@@ -33,6 +33,22 @@ impl UiaSession {
     ///
     /// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
     pub async fn create(pool: &PgPool, params: &Value, now: DateTime<Utc>) -> AppResult<Self> {
+        Self::create_for(pool, params, None, now).await
+    }
+
+    /// Starts a session about `subject`, like [`create`](Self::create).
+    ///
+    /// [`latest_for`](Self::latest_for) finds the session by its subject.
+    ///
+    /// # Errors
+    ///
+    /// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+    pub async fn create_for(
+        pool: &PgPool,
+        params: &Value,
+        subject: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> AppResult<Self> {
         let purged = sqlx::query("DELETE FROM matrix_uia_sessions WHERE expires_at <= $1")
             .bind(now)
             .execute(pool)
@@ -40,13 +56,35 @@ impl UiaSession {
             .rows_affected();
         tracing::debug!(purged, "purged expired UIA sessions");
         let session = sqlx::query_as::<_, Self>(
-            "INSERT INTO matrix_uia_sessions (session_id, params, expires_at) \
-             VALUES ($1, $2, $3) RETURNING *",
+            "INSERT INTO matrix_uia_sessions (session_id, params, expires_at, subject) \
+             VALUES ($1, $2, $3, $4) RETURNING *",
         )
         .bind(random_token(SESSION_BYTES))
         .bind(params)
         .bind(now + SESSION_LIFETIME)
+        .bind(subject)
         .fetch_one(pool)
+        .await?;
+        Ok(session)
+    }
+
+    /// The newest session about `subject` that has not expired at `now`.
+    ///
+    /// # Errors
+    ///
+    /// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+    pub async fn latest_for(
+        pool: &PgPool,
+        subject: &str,
+        now: DateTime<Utc>,
+    ) -> AppResult<Option<Self>> {
+        let session = sqlx::query_as::<_, Self>(
+            "SELECT * FROM matrix_uia_sessions WHERE subject = $1 AND expires_at > $2 \
+             ORDER BY expires_at DESC LIMIT 1",
+        )
+        .bind(subject)
+        .bind(now)
+        .fetch_optional(pool)
         .await?;
         Ok(session)
     }

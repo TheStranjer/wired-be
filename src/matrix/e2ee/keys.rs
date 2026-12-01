@@ -6,7 +6,6 @@
 
 use std::collections::BTreeMap;
 
-use axum::http::StatusCode;
 use serde_json::Value;
 use sqlx::{Executor, PgConnection, Postgres};
 use uuid::Uuid;
@@ -141,8 +140,8 @@ pub async fn store_device_keys(
 ///
 /// # Errors
 ///
-/// The id already stored with different content is a 400 `M_UNKNOWN`, as in
-/// Synapse; any database failure arrives as a 500 `M_UNKNOWN`.
+/// The id already stored with different content is a 400 `M_INVALID_PARAM`
+/// worded as Synapse words it; any database failure arrives as a 500 `M_UNKNOWN`.
 pub async fn store_one_time_key(
     conn: &mut PgConnection,
     user_id: Uuid,
@@ -175,11 +174,9 @@ pub async fn store_one_time_key(
     if stored == *key {
         return Ok(());
     }
-    Err(MatrixError::new(
-        StatusCode::BAD_REQUEST,
-        "M_UNKNOWN",
-        &format!("One time key {algorithm}:{key_id} already exists with different content"),
-    ))
+    Err(MatrixError::invalid_param(&format!(
+        "One time key {algorithm}:{key_id} already exists. Old key: {stored}; new key: {key}"
+    )))
 }
 
 /// Makes `algorithm:key_id` the device's fallback key for `algorithm`, unused.

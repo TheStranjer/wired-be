@@ -133,6 +133,31 @@ async fn a_claim_takes_one_key() {
     assert!(counts.expect("counts").is_empty(), "both were removed");
 }
 
+/// Keys are claimed in the order they were uploaded, not in key id order.
+#[tokio::test]
+async fn keys_are_claimed_oldest_upload_first() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = app_state(db.pool());
+    let alice = sign_in(db.pool(), &state, "c_order").await;
+    let bob = sign_in(db.pool(), &state, "c_order_bob").await;
+    let late_id = object(vec![one_time("1", "uploaded-first")]);
+    upload_done(&state, &alice, &json!({"one_time_keys": late_id})).await;
+    let early_id = object(vec![one_time("0", "uploaded-second")]);
+    upload_done(&state, &alice, &json!({"one_time_keys": early_id})).await;
+
+    let first = claim_ok(&state, &bob, &alice, "signed_curve25519").await;
+    let second = claim_ok(&state, &bob, &alice, "signed_curve25519").await;
+
+    assert_eq!(
+        claimed(&first, &alice),
+        json!({"signed_curve25519:1": {"key": "uploaded-first", "signatures": {}}})
+    );
+    assert_eq!(
+        claimed(&second, &alice),
+        json!({"signed_curve25519:0": {"key": "uploaded-second", "signatures": {}}})
+    );
+}
+
 /// Two concurrent claims of a single key: exactly one of them gets it.
 #[tokio::test]
 async fn a_key_is_claimed_exactly_once() {

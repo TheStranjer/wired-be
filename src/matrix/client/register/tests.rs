@@ -272,6 +272,38 @@ async fn a_dummy_flow_completes_in_one_request() {
     assert!(stored(db.pool(), "oneshot").await.is_some(), "registered");
 }
 
+/// After a challenge, an `auth` without its `session` is challenged again, not completed.
+#[tokio::test]
+async fn a_session_is_required_once_issued() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = state_for(db.pool(), MatrixRegistration::Open);
+    let body = json!({"username": "sessionless", "password": PASSWORD});
+    let (status, challenge) = post_register(&state, &body).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "challenged: {challenge}");
+
+    let dummy = with_auth(&body, &json!({"type": "m.login.dummy"}));
+    let (again_status, again) = post_register(&state, &dummy).await;
+
+    assert_eq!(again_status, StatusCode::UNAUTHORIZED, "{again}");
+    assert!(again["flows"].is_array(), "a challenge: {again}");
+    assert_eq!(session_of(&again), session_of(&challenge), "{again}");
+    assert!(
+        stored(db.pool(), "sessionless").await.is_none(),
+        "no account"
+    );
+
+    let with_session = with_auth(
+        &body,
+        &json!({"type": "m.login.dummy", "session": session_of(&challenge)}),
+    );
+    let (done_status, done) = post_register(&state, &with_session).await;
+    assert_eq!(
+        done_status,
+        StatusCode::OK,
+        "the session still works: {done}"
+    );
+}
+
 /// A request without a username gets a generated one.
 #[tokio::test]
 async fn a_missing_username_is_generated() {

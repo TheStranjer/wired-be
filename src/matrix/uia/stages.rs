@@ -29,6 +29,8 @@ pub(super) enum Verdict {
     Passed,
     /// The stage is not passed, for the reason the client is told.
     Failed(String),
+    /// The attempt is for another user than the one signed in: no retry helps.
+    Forbidden,
 }
 
 impl Verdict {
@@ -72,7 +74,8 @@ fn named_user(attempt: &Map<String, Value>) -> Option<&str> {
 
 /// `m.login.password`: the signed-in user's own password.
 ///
-/// A user the attempt names has to be the signed-in one.
+/// A user the attempt names has to be the signed-in one; another user is
+/// [`Verdict::Forbidden`], whatever password comes with the name.
 async fn password(
     ctx: &UiaContext<'_>,
     attempt: &Map<String, Value>,
@@ -91,7 +94,7 @@ async fn password(
             localpart_of(&ctx.state.config.matrix, named).as_deref() == Some(own.localpart.as_str())
         });
         if !is_owner {
-            return Ok(Verdict::failed(INVALID_PASSWORD));
+            return Ok(Verdict::Forbidden);
         }
     }
     let matches = owner

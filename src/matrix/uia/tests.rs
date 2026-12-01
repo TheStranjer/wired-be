@@ -442,22 +442,6 @@ async fn the_password_stage_refuses_what_is_not_the_users_password() {
             "no password",
         ),
         (
-            &signed_in,
-            json!({"auth": {
-                "type": PASSWORD_STAGE, "password": ACCOUNT_PASSWORD,
-                "identifier": {"type": "m.id.user", "user": "bob"},
-            }}),
-            "another user's name",
-        ),
-        (
-            &signed_in,
-            json!({"auth": {
-                "type": PASSWORD_STAGE, "password": ACCOUNT_PASSWORD,
-                "identifier": {"type": "m.id.user", "user": "@alice:other.example"},
-            }}),
-            "another server's id",
-        ),
-        (
             &anonymous,
             json!({"auth": {"type": PASSWORD_STAGE, "password": ACCOUNT_PASSWORD}}),
             "nobody signed in",
@@ -475,6 +459,35 @@ async fn the_password_stage_refuses_what_is_not_the_users_password() {
             json!([]),
             "{why}: nothing completed"
         );
+    }
+}
+
+/// A password stage naming another user is a 403 `M_FORBIDDEN`, even with that user's password.
+#[tokio::test]
+async fn the_password_stage_forbids_another_users_name() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = app_state(db.pool());
+    let alice = account(db.pool(), "alice").await;
+    let _bob = account(db.pool(), "bob").await;
+    let ctx = context(&state, Some(&alice), Utc::now());
+    let cases = [
+        ("bob", "another user's name"),
+        ("@bob:localhost", "another user's id"),
+        ("@alice:other.example", "another server's id"),
+    ];
+
+    for (named, why) in cases {
+        let body = json!({"auth": {
+            "type": PASSWORD_STAGE, "password": ACCOUNT_PASSWORD,
+            "identifier": {"type": "m.id.user", "user": named},
+        }});
+        let error = require_uia(&ctx, &PASSWORD_FLOWS, &body)
+            .await
+            .expect_err(why);
+        assert_eq!(error.status, StatusCode::FORBIDDEN, "{why}: status");
+        assert_eq!(error.errcode, "M_FORBIDDEN", "{why}: errcode");
+        assert_eq!(error.error, "Invalid auth", "{why}: message");
+        assert!(!error.extra.contains_key("flows"), "{why}: no challenge");
     }
 }
 

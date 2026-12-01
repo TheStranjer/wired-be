@@ -115,7 +115,7 @@ fn check_device_keys(keys: &Value, uploader: &Uploader<'_>) -> Result<(), Matrix
 ///
 /// Device keys naming another user or device, or a key id that is not
 /// `algorithm:key_id`, are 400 `M_INVALID_PARAM`; a one-time key id already
-/// stored with other content is 400 `M_UNKNOWN`; a database failure is a 500.
+/// stored with other content is 400 `M_INVALID_PARAM`; a database failure is a 500.
 pub async fn upload_keys(
     state: &AppState,
     uploader: &Uploader<'_>,

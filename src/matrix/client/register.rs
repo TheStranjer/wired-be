@@ -34,7 +34,7 @@ use crate::{
         json::MatrixJson,
         rate_limit::{MATRIX_REGISTRATION, matrix_rate_limit},
         uia::{
-            Completed, DUMMY, Flow, REGISTRATION_TOKEN, UiaContext, UiaSession, require_uia,
+            Completed, DUMMY, Flow, REGISTRATION_TOKEN, UiaContext, UiaSession, require_uia_about,
             valid_invite,
         },
     },
@@ -96,7 +96,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         )
 }
 
-/// The body of `POST /v3/register`, but for the `auth` member [`require_uia`] reads.
+/// The body of `POST /v3/register`, but for the `auth` member [`require_uia_about`] reads.
 ///
 /// It holds the password, so it has no `Debug`.
 #[derive(Deserialize)]
@@ -303,7 +303,7 @@ async fn register(
         user: None,
         now: Utc::now(),
     };
-    let done = require_uia(&ctx, flows, &body).await?;
+    let done = require_uia_about(&ctx, flows, &body, wanted.as_deref()).await?;
     let password = request
         .password
         .as_deref()

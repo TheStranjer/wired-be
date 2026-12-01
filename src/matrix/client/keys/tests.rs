@@ -373,7 +373,16 @@ async fn a_conflicting_key_id_is_refused() {
         "device_keys": device_keys(&who, "curve-1"),
         "one_time_keys": object(vec![changed, fresh]),
     });
-    upload_refused(&state, &who, &body, "M_UNKNOWN").await;
+    let (status, refused) = post_upload(&state, Some(&who.token), &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "status of {refused}");
+    assert_eq!(refused["errcode"], "M_INVALID_PARAM", "errcode");
+    let message = refused["error"].as_str().expect("an error message");
+    assert!(
+        message.starts_with("One time key signed_curve25519:AAAAAA already exists. Old key: "),
+        "message: {message}"
+    );
+    assert!(message.contains("; new key: "), "message: {message}");
+    assert!(message.contains("changed"), "names the new key: {message}");
 
     let counts = one_time_key_counts(db.pool(), who.user, &who.device).await;
     assert_eq!(counts.expect("counts").get("signed_curve25519"), Some(&1));

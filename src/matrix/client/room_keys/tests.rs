@@ -13,7 +13,7 @@ use sqlx::PgPool;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use super::{SUPPORTED_ALGORITHM, router};
+use super::router;
 use crate::{
     models::{
         matrix_account, matrix_device,
@@ -24,6 +24,9 @@ use crate::{
     test_fixtures::local_user,
     test_support::app_state,
 };
+
+/// The algorithm the spec defines, used by most tests.
+const SUPPORTED_ALGORITHM: &str = "m.megolm_backup.v1.curve25519-aes-sha2";
 
 /// The collection path of the version endpoints.
 pub(super) const VERSIONS: &str = "/v3/room_keys/version";
@@ -315,22 +318,34 @@ async fn update_without_a_body_version_succeeds() {
     assert_eq!(reread.1["auth_data"], json!({"k": 2}), "updated");
 }
 
-/// Creating needs a supported algorithm and both fields.
+/// Any non-empty algorithm string is stored with its opaque `auth_data`.
+#[tokio::test]
+async fn create_accepts_any_algorithm() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = app_state(db.pool());
+    let who = account(db.pool(), "backup_any_algorithm").await;
+
+    let body = json!({"algorithm": "m.megolm_backup.v1", "auth_data": {"foo": "bar"}});
+    let created = send(&state, Method::POST, VERSIONS, &who.token, Some(&body)).await;
+    assert_eq!(created.0, StatusCode::OK, "{}", created.1);
+    let version = created.1["version"].as_str().expect("a version");
+
+    let uri = format!("{VERSIONS}/{version}");
+    let read = send(&state, Method::GET, &uri, &who.token, None).await;
+    assert_eq!(read.0, StatusCode::OK, "{}", read.1);
+    assert_eq!(read.1["algorithm"], "m.megolm_backup.v1");
+    assert_eq!(read.1["auth_data"], json!({"foo": "bar"}));
+}
+
+/// Creating needs a non-empty algorithm and both fields.
 #[tokio::test]
 async fn create_rejects_bad_bodies() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = app_state(db.pool());
     let who = account(db.pool(), "backup_bad_create").await;
 
-    let unsupported = json!({"algorithm": "m.nope", "auth_data": {}});
-    let rejected = send(
-        &state,
-        Method::POST,
-        VERSIONS,
-        &who.token,
-        Some(&unsupported),
-    )
-    .await;
+    let unnamed = json!({"algorithm": "", "auth_data": {}});
+    let rejected = send(&state, Method::POST, VERSIONS, &who.token, Some(&unnamed)).await;
     assert_error(&rejected, StatusCode::BAD_REQUEST, "M_INVALID_PARAM");
 
     let missing = json!({"algorithm": SUPPORTED_ALGORITHM});

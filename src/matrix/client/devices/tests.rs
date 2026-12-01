@@ -698,3 +698,43 @@ async fn deleting_the_current_device_revokes_the_callers_token() {
     assert_eq!(after, StatusCode::UNAUTHORIZED, "{answer}");
     assert_eq!(answer["errcode"], "M_UNKNOWN_TOKEN", "{answer}");
 }
+
+/// A password attempt naming another user is 403 `M_FORBIDDEN` and deletes nothing.
+#[tokio::test]
+async fn deleting_with_another_users_name_is_forbidden() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = app_state(db.pool());
+    let alice = account(db.pool(), &state, "alice", true).await;
+    let _bob = account(db.pool(), &state, "bob", true).await;
+    let phone = sign_device(db.pool(), &alice, "PHONE", None).await;
+    let _laptop = sign_device(db.pool(), &alice, "LAPTOP", None).await;
+    let (status, challenge) =
+        call(&state, Method::DELETE, "/v3/devices/LAPTOP", &phone, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{challenge}");
+    let session = challenge["session"].as_str().expect("a session");
+
+    let attempt = password_auth("bob", PASSWORD, session);
+    let (refused, body) = call(
+        &state,
+        Method::DELETE,
+        "/v3/devices/LAPTOP",
+        &phone,
+        Some(&attempt),
+    )
+    .await;
+
+    assert_eq!(refused, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["errcode"], "M_FORBIDDEN", "{body}");
+    assert!(body.get("flows").is_none(), "not a challenge: {body}");
+    assert_eq!(listed_ids(&state, &phone).await, ["LAPTOP", "PHONE"]);
+    let own = password_auth("alice", PASSWORD, session);
+    let (deleted, answer) = call(
+        &state,
+        Method::DELETE,
+        "/v3/devices/LAPTOP",
+        &phone,
+        Some(&own),
+    )
+    .await;
+    assert_eq!(deleted, StatusCode::OK, "{answer}");
+}

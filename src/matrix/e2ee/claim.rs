@@ -21,14 +21,14 @@ use super::{
 };
 use crate::{matrix::error::MatrixError, models::matrix_account};
 
-/// Deletes one unclaimed one-time key of the algorithm and returns it.
+/// Deletes the oldest-uploaded unclaimed one-time key of the algorithm and returns it.
 ///
 /// `FOR UPDATE SKIP LOCKED` makes a concurrent claim take another key, or none.
 const CLAIM_ONE_TIME_KEY_SQL: &str = "DELETE FROM matrix_one_time_keys
  WHERE (user_id, device_id, algorithm, key_id) = (
         SELECT user_id, device_id, algorithm, key_id FROM matrix_one_time_keys
          WHERE user_id = $1 AND device_id = $2 AND algorithm = $3
-         ORDER BY key_id LIMIT 1
+         ORDER BY upload_seq LIMIT 1
            FOR UPDATE SKIP LOCKED)
 RETURNING key_id, key_json";
 
