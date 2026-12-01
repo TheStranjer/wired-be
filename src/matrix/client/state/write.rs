@@ -6,7 +6,7 @@ use axum::{
 };
 use serde_json::{Map, Value, json};
 
-use super::{MEMBER, NOT_IN_ROOM_MESSAGE, Slot};
+use super::{MEMBER, NOT_IN_ROOM_MESSAGE, Slot, member};
 use crate::{
     matrix::{
         auth::{MatrixUser, deny_if_suspended},
@@ -23,9 +23,6 @@ use crate::{
     state::AppState,
 };
 
-/// The message of the 403 for a membership change this endpoint does not do.
-const MEMBER_MESSAGE: &str = "m.room.member can only be set here to change your own profile; \
-                              use the membership endpoints for other changes";
 /// The member content fields that make up a profile.
 const PROFILE_FIELDS: [&str; 2] = ["displayname", "avatar_url"];
 
@@ -78,15 +75,17 @@ async fn send_state(
 ) -> Result<Json<Value>, MatrixError> {
     deny_if_suspended(caller)?;
     let sender = caller.user_id.as_str();
-    if !matrix_room_state::is_joined(&state.db, slot.room_id, sender).await? {
-        return Err(MatrixError::forbidden(NOT_IN_ROOM_MESSAGE));
-    }
     let content = Value::Object(content);
     let current =
         matrix_room_state::current_state_event(&state.db, slot.room_id, slot.kind, slot.state_key)
             .await?;
     if slot.kind == MEMBER && !is_own_profile_change(sender, slot, &content, current.as_ref()) {
-        return Err(MatrixError::forbidden(MEMBER_MESSAGE));
+        let body = content.as_object().cloned().unwrap_or_default();
+        let event_id = member::change_membership(state, caller, slot, &body).await?;
+        return Ok(answer(&event_id));
+    }
+    if !matrix_room_state::is_joined(&state.db, slot.room_id, sender).await? {
+        return Err(MatrixError::forbidden(NOT_IN_ROOM_MESSAGE));
     }
     let unchanged = current
         .as_ref()

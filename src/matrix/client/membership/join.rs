@@ -71,18 +71,36 @@ use crate::{
 
 /// The message of the 403 for a restricted room where no local user can authorise a join.
 const NO_AUTHORISER_MESSAGE: &str = "no local user can authorise this join";
+/// The message of the 403 for a join of a room this server is not in.
+const NOT_IN_ROOM_MESSAGE: &str = "This server is not in the room";
 
 /// The body of the join endpoints, which may be empty.
 ///
 /// Like Synapse, every key of the body goes into the join event's content,
 /// except the ones the server decides, see [`join_fields`].
 #[derive(Debug, Default, Deserialize)]
-pub(super) struct JoinBody {
+pub(in crate::matrix::client) struct JoinBody {
     /// Why the user joins, copied into the event.
     reason: Option<String>,
     /// Every other key of the body.
     #[serde(flatten)]
     extra: Map<String, Value>,
+}
+
+impl JoinBody {
+    /// The join body made of the `content` of a member event.
+    ///
+    /// # Errors
+    ///
+    /// 400 `M_BAD_JSON` when `reason` is not a string.
+    pub(in crate::matrix::client) fn from_content(
+        content: &Map<String, Value>,
+    ) -> Result<Self, MatrixError> {
+        let mut body = content.clone();
+        let _membership = body.remove("membership");
+        serde_json::from_value(Value::Object(body))
+            .map_err(|error| MatrixError::bad_json(&format!("Invalid join content: {error}")))
+    }
 }
 
 /// The content keys of a join that the client cannot set.
@@ -297,18 +315,80 @@ async fn join(
         copy_after_join(state, user_id, &joined).await;
         return Ok(Json(json!({ "room_id": joined })));
     }
-    if body.extra.is_empty()
-        && existing
-            .as_ref()
-            .is_some_and(|row| profile_unchanged(row, &profile))
-    {
-        return Ok(Json(json!({ "room_id": room_id })));
-    }
-    let authoriser = authoriser_for(state, &room_id, caller, existing.as_ref()).await?;
-    let content = with_authoriser(join_content(profile, body.reason, body.extra), authoriser);
-    send_membership(state, &room_id, user_id, &content).await?;
-    copy_after_join(state, user_id, &room_id).await;
+    let local = LocalJoin {
+        caller,
+        room_id: &room_id,
+        existing: existing.as_ref(),
+        profile,
+    };
+    join_in_room(state, local, body).await?;
     Ok(Json(json!({ "room_id": room_id })))
+}
+
+/// A join of a room this server is in.
+struct LocalJoin<'a> {
+    /// The user who joins.
+    caller: &'a MatrixUser,
+    /// The room.
+    room_id: &'a str,
+    /// The caller's membership of the room now, if any.
+    existing: Option<&'a MatrixMembership>,
+    /// The caller's profile.
+    profile: LocalProfile,
+}
+
+/// Sends the caller's join event for a room this server is in.
+///
+/// Nothing is sent for a caller who is joined with the same profile already.
+async fn join_in_room(
+    state: &AppState,
+    join: LocalJoin<'_>,
+    body: JoinBody,
+) -> Result<(), MatrixError> {
+    let LocalJoin {
+        caller,
+        room_id,
+        existing,
+        profile,
+    } = join;
+    if body.extra.is_empty() && existing.is_some_and(|row| profile_unchanged(row, &profile)) {
+        return Ok(());
+    }
+    let authoriser = authoriser_for(state, room_id, caller, existing).await?;
+    let content = with_authoriser(join_content(profile, body.reason, body.extra), authoriser);
+    let user_id = caller.user_id.as_str();
+    send_membership(state, room_id, user_id, &content).await?;
+    copy_after_join(state, user_id, room_id).await;
+    Ok(())
+}
+
+/// Joins the caller to `room_id`, a room this server is in already.
+///
+/// A room this server is not in is not joined here.
+///
+/// # Errors
+///
+/// 403 `M_FORBIDDEN` when this server is not in the room, or the room's rules
+/// refuse the join; see [`join_in_room`].
+pub(in crate::matrix::client) async fn join_here(
+    state: &AppState,
+    caller: &MatrixUser,
+    room_id: &str,
+    body: JoinBody,
+) -> Result<(), MatrixError> {
+    let existing =
+        matrix_room_state::membership_of(&state.db, room_id, caller.user_id.as_str()).await?;
+    if !server_is_in(state, room_id, existing.as_ref()).await? {
+        return Err(MatrixError::forbidden(NOT_IN_ROOM_MESSAGE));
+    }
+    let profile = local_profile(state, caller.user_id.as_str()).await?;
+    let local = LocalJoin {
+        caller,
+        room_id,
+        existing: existing.as_ref(),
+        profile,
+    };
+    join_in_room(state, local, body).await
 }
 
 /// The local user who vouches for the caller's join of a restricted room, if one is needed.

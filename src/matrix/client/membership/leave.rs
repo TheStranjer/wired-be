@@ -14,6 +14,7 @@ use axum::{
 };
 use serde_json::{Map, Value, json};
 
+use super::reason_of;
 use crate::{
     matrix::{
         auth::MatrixUser,
@@ -34,17 +35,6 @@ use crate::{
 /// The `m.room.member` event type.
 const MEMBER: &str = "m.room.member";
 
-/// The optional `reason` of a leave request body.
-///
-/// An empty body is a leave without a reason.
-fn reason_of(body: &Map<String, Value>) -> Result<Option<String>, MatrixError> {
-    match body.get("reason") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(MatrixError::bad_json("`reason` must be a string")),
-    }
-}
-
 /// `POST /v3/rooms/{roomId}/leave`: the caller leaves the room or rejects its invite.
 ///
 /// # Errors
@@ -58,19 +48,51 @@ pub(super) async fn leave(
     MatrixJsonOrEmpty(body): MatrixJsonOrEmpty<Map<String, Value>>,
 ) -> Result<Json<Value>, MatrixError> {
     let reason = reason_of(&body)?;
-    let user_id = caller.user_id.as_str();
-    if local_room_version(&state.db, &room_id).await?.is_some() {
-        leave_known_room(&state, &room_id, user_id, reason.as_deref()).await?;
-    } else if let Some(invite) = matrix_invite_room_state::get(&state.db, &room_id, user_id).await?
-    {
-        reject_remote_invite(&state, &invite).await?;
+    leave_room(
+        &state,
+        &room_id,
+        caller.user_id.as_str(),
+        reason.as_deref(),
+        Map::new(),
+    )
+    .await?;
+    Ok(Json(json!({})))
+}
+
+/// Has `user_id` leave `room_id`, or reject its invite.
+///
+/// The `extra` fields go into the leave event's content.
+///
+/// # Errors
+///
+/// As [`leave`].
+pub(in crate::matrix::client) async fn leave_room(
+    state: &AppState,
+    room_id: &str,
+    user_id: &str,
+    reason: Option<&str>,
+    extra: Map<String, Value>,
+) -> Result<(), MatrixError> {
+    if local_room_version(&state.db, room_id).await?.is_some() {
+        leave_known_room(state, room_id, user_id, reason, extra).await?;
+    } else if let Some(invite) = matrix_invite_room_state::get(&state.db, room_id, user_id).await? {
+        reject_remote_invite(state, &invite).await?;
     } else {
-        let membership = matrix_room_state::membership_of(&state.db, &room_id, user_id).await?;
+        let membership = matrix_room_state::membership_of(&state.db, room_id, user_id).await?;
         if membership.is_none_or(|row| row.membership != "leave") {
             return Err(MatrixError::not_found("Not a known room"));
         }
     }
-    Ok(Json(json!({})))
+    Ok(())
+}
+
+/// The content of a leave event: the `extra` fields, the membership and the reason.
+fn leave_content(reason: Option<&str>, mut extra: Map<String, Value>) -> Value {
+    let _membership = extra.insert("membership".to_owned(), json!("leave"));
+    if let Some(text) = reason {
+        let _reason = extra.insert("reason".to_owned(), json!(text));
+    }
+    Value::Object(extra)
 }
 
 /// Leaves a room this server holds, with a leave event of its own.
@@ -79,6 +101,7 @@ async fn leave_known_room(
     room_id: &str,
     user_id: &str,
     reason: Option<&str>,
+    extra: Map<String, Value>,
 ) -> Result<(), MatrixError> {
     let membership = matrix_room_state::membership_of(&state.db, room_id, user_id).await?;
     match membership.as_ref().map(|row| row.membership.as_str()) {
@@ -87,10 +110,7 @@ async fn leave_known_room(
         Some(_) => return Err(MatrixError::forbidden("You are banned from this room")),
         None => return Err(MatrixError::not_found("You are not in this room")),
     }
-    let content = reason.map_or_else(
-        || json!({"membership": "leave"}),
-        |text| json!({"membership": "leave", "reason": text}),
-    );
+    let content = leave_content(reason, extra);
     let pdu = build_event(
         state,
         &SystemEventClock,

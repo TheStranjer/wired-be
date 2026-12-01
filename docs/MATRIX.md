@@ -216,6 +216,22 @@ name changed since `since`, carries a `summary`: the joined and invited counts
 and, while the room has no name or canonical alias, up to five `m.heroes`
 (joined or invited first, oldest membership first).
 
+### Membership through the state API
+
+`PUT /v3/rooms/{roomId}/state/m.room.member/{userId}` acts as the membership
+endpoints (`client/state/member.rs` calls into `client/membership.rs`), picked
+by the body's `membership`: `invite` invites (a remote user's invite is
+countersigned first), `ban` bans, `leave` of the caller leaves, `leave` of
+another user kicks (or unbans a banned user), `join` of the caller joins a
+room this server is in. The answer is `{event_id}`. `reason` and the other body
+keys go into the event content. A `membership` that is missing, not a string or
+not one of the five is 400 `M_BAD_JSON`; a state key that is no user ID is 400
+`M_INVALID_PARAM`. `join` for another user, `knock` and a `join` of a room this
+server is not in are 403 `M_FORBIDDEN`; so is whatever the auth rules or the
+membership endpoints refuse. A caller's own join with only `displayname` and
+`avatar_url` changed is still written as given. Suspension (`deny_if_suspended`)
+applies; the join rate limit does not (the route has none).
+
 ### End-to-end encryption
 
 The server stores and relays keys and never decrypts. It holds device keys,

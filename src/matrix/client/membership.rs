@@ -41,6 +41,10 @@
 //! Spec: client-server API, "Joining rooms", "Leaving rooms", "Inviting to a
 //! room", "Kicking", "Banning" and "Listing joined rooms".
 //!
+//! The same changes are reachable as `PUT /v3/rooms/{roomId}/state/m.room.member/{userId}`
+//! (see the `state` module), which calls `invite_with`, `ban`, `remove`,
+//! `leave_room` and `join_here`.
+//!
 //! Not here yet: `knock`.
 
 mod join;
@@ -48,6 +52,9 @@ mod leave;
 pub(in crate::matrix::client) mod remote_invite;
 #[cfg(test)]
 mod tests;
+
+pub(in crate::matrix::client) use join::{JoinBody, join_here};
+pub(in crate::matrix::client) use leave::leave_room;
 
 use axum::{
     Json, Router,
@@ -392,13 +399,91 @@ async fn invite(
     change: &Change<'_>,
     target: &OwnedUserId,
 ) -> Result<(), MatrixError> {
+    invite_with(state, clock, change, target, Map::new()).await
+}
+
+/// Invites `target` with the `extra` fields in the event content.
+///
+/// As [`invite`]; for a local target the profile's `displayname` and
+/// `avatar_url` fill in only where `extra` sets none.
+///
+/// # Errors
+///
+/// As [`invite`].
+pub(in crate::matrix::client) async fn invite_with(
+    state: &AppState,
+    clock: &dyn EventClock,
+    change: &Change<'_>,
+    target: &OwnedUserId,
+    extra: Map<String, Value>,
+) -> Result<(), MatrixError> {
     if is_local(state, target) {
-        let fields = profile_fields(state, change.target).await?;
-        let _event = send(state, clock, Action::Invite, change, fields).await?;
+        let mut content = extra;
+        for (key, value) in profile_fields(state, change.target).await? {
+            if !content.contains_key(&key) {
+                content.extend([(key, value)]);
+            }
+        }
+        let _event = send(state, clock, Action::Invite, change, content).await?;
     } else {
-        invite_remote(state, clock, change, target, Map::new()).await?;
+        invite_remote(state, clock, change, target, extra).await?;
     }
     Ok(())
+}
+
+/// Bans `change.target`, with the `extra` fields in the event content.
+///
+/// # Errors
+///
+/// 403 `M_FORBIDDEN` when the auth rules refuse the ban.
+pub(in crate::matrix::client) async fn ban(
+    state: &AppState,
+    change: &Change<'_>,
+    extra: Map<String, Value>,
+) -> Result<(), MatrixError> {
+    send(state, &SystemEventClock, Action::Ban, change, extra)
+        .await
+        .map(drop)
+}
+
+/// Removes `change.target` from the room, with the `extra` fields in the event content.
+///
+/// A banned target is unbanned, anyone else kicked.
+///
+/// # Errors
+///
+/// 403 `M_FORBIDDEN` when the target is not in the room (and not banned) or
+/// the auth rules refuse the change.
+pub(in crate::matrix::client) async fn remove(
+    state: &AppState,
+    change: &Change<'_>,
+    extra: Map<String, Value>,
+) -> Result<(), MatrixError> {
+    let current =
+        matrix_room_state::membership_of(&state.db, change.room_id, change.target).await?;
+    let action = if current.is_some_and(|row| row.membership == "ban") {
+        Action::Unban
+    } else {
+        Action::Kick
+    };
+    send(state, &SystemEventClock, action, change, extra)
+        .await
+        .map(drop)
+}
+
+/// The optional `reason` of a request body.
+///
+/// # Errors
+///
+/// 400 `M_BAD_JSON` when it is not a string.
+pub(in crate::matrix::client) fn reason_of(
+    body: &Map<String, Value>,
+) -> Result<Option<String>, MatrixError> {
+    match body.get("reason") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(MatrixError::bad_json("`reason` must be a string")),
+    }
 }
 
 /// Parses the target of a request.
