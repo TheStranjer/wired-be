@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use sqlx::PgExecutor;
 
-use super::matrix_event::MatrixEvent;
+use super::matrix_event::{Direction, MatrixEvent};
 use crate::error::AppResult;
 
 /// [`page`] towards older events by topological order.
@@ -51,6 +51,18 @@ const ROOM_VERSIONS_SQL: &str = "SELECT room_id, room_version
        FROM matrix_rooms
       WHERE room_id = ANY($1::text[])";
 
+/// [`has_gap_from`]: whether a visible event stamped at or after `$2` lacks a prev event.
+const GAP_FROM_SQL: &str = "SELECT EXISTS (
+    SELECT 1 FROM matrix_events e
+     WHERE e.room_id = $1 AND NOT e.outlier AND e.rejected_reason IS NULL
+       AND e.origin_server_ts >= $2
+       AND EXISTS (
+           SELECT 1 FROM matrix_event_edges g
+            WHERE g.event_id = e.event_id
+              AND NOT EXISTS (SELECT 1 FROM matrix_events p WHERE p.event_id = g.prev_event_id)
+       )
+)";
+
 /// The order a timeline is read in, and the way along it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
@@ -65,6 +77,34 @@ pub enum Order {
 }
 
 impl Order {
+    /// The timestamp order that walks the way `direction` names.
+    #[must_use]
+    pub const fn by_timestamp(direction: Direction) -> Self {
+        match direction {
+            Direction::Forwards => Self::TimestampAfter,
+            Direction::Backwards => Self::TimestampBefore,
+        }
+    }
+
+    /// The position just before (towards newer) or after (towards older) every event stamped `ts`.
+    ///
+    /// Reads are strictly beyond a position, so a read towards newer events
+    /// from here starts with the events stamped `ts`, and one towards older
+    /// events ends with them.
+    #[must_use]
+    pub const fn start_at(self, ts: i64) -> Position {
+        match self {
+            Self::TimestampAfter | Self::TopologicalAfter => Position {
+                key: ts.saturating_sub(1),
+                stream: i64::MAX,
+            },
+            Self::TimestampBefore | Self::TopologicalBefore => Position {
+                key: ts.saturating_add(1),
+                stream: i64::MIN,
+            },
+        }
+    }
+
     /// The page query of this order.
     const fn sql(self) -> &'static str {
         match self {
@@ -118,6 +158,27 @@ pub async fn page<'e, E: PgExecutor<'e>>(
         .fetch_all(executor)
         .await?;
     Ok(events)
+}
+
+/// Whether an event of `room_id` stamped at or after `ts` has a prev event this server lacks.
+///
+/// Such an event sits next to a gap in the history: events that belong
+/// before it may be missing. Outliers and rejected events do not count.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn has_gap_from<'e, E: PgExecutor<'e>>(
+    executor: E,
+    room_id: &str,
+    ts: i64,
+) -> AppResult<bool> {
+    let found = sqlx::query_scalar::<_, bool>(GAP_FROM_SQL)
+        .bind(room_id)
+        .bind(ts)
+        .fetch_one(executor)
+        .await?;
+    Ok(found)
 }
 
 /// The version string of each of `room_ids` that is stored, by room ID.
@@ -345,6 +406,97 @@ mod tests {
             "only the accepted event"
         );
         assert_eq!(names(&by_ts.expect("reads")), ["$ok"], "in both orders");
+    }
+
+    /// Stores `$id` stamped `ts`, naming `prevs` as its prev events.
+    async fn put_after(pool: &PgPool, id: &str, ts: i64, prevs: &[String]) {
+        let pdu = json!({"type": "m.room.message", "content": {}});
+        let new = NewMatrixEvent {
+            event_id: id,
+            room_id: ROOM,
+            kind: "m.room.message",
+            state_key: None,
+            sender: "@alice:example.test",
+            origin_server_ts: ts,
+            depth: ts,
+            topological_ordering: ts,
+            json: &pdu,
+            outlier: false,
+            rejected_reason: None,
+            soft_failed: false,
+            prev_events: prevs,
+            auth_events: &[],
+        };
+        let mut conn = pool.acquire().await.expect("a connection");
+        let stored = matrix_event::insert(&mut conn, &new)
+            .await
+            .expect("the event inserts");
+        assert!(stored.is_some(), "{id} is new");
+    }
+
+    #[tokio::test]
+    async fn a_gap_is_an_event_missing_a_prev_at_or_after_the_timestamp() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        put_after(pool, "$old", 10, &["$lost".to_owned()]).await;
+        put_after(pool, "$next", 20, &["$old".to_owned()]).await;
+
+        let from_start = has_gap_from(pool, ROOM, 0).await.expect("reads");
+        let at_the_gap = has_gap_from(pool, ROOM, 10).await.expect("reads");
+        let past_the_gap = has_gap_from(pool, ROOM, 11).await.expect("reads");
+        let other_room = has_gap_from(pool, "!other:example.test", 0)
+            .await
+            .expect("reads");
+
+        assert!(from_start, "the first event lacks its prev");
+        assert!(at_the_gap, "the bound is inclusive");
+        assert!(!past_the_gap, "the later event has its prev");
+        assert!(!other_room, "another room has no gap");
+    }
+
+    #[tokio::test]
+    async fn a_prev_that_is_stored_is_no_gap() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        put_after(pool, "$first", 10, &[]).await;
+        put_after(pool, "$second", 20, &["$first".to_owned()]).await;
+
+        let gap = has_gap_from(pool, ROOM, 0).await.expect("reads");
+
+        assert!(!gap, "every prev is stored");
+    }
+
+    #[test]
+    fn a_timestamp_start_excludes_events_before_it() {
+        let forward = Order::by_timestamp(Direction::Forwards);
+        let backward = Order::by_timestamp(Direction::Backwards);
+
+        assert_eq!(
+            forward,
+            Order::TimestampAfter,
+            "forwards reads newer events"
+        );
+        assert_eq!(
+            backward,
+            Order::TimestampBefore,
+            "backwards reads older events"
+        );
+        assert_eq!(
+            forward.start_at(5),
+            Position {
+                key: 4,
+                stream: i64::MAX
+            },
+            "just before every event stamped 5"
+        );
+        assert_eq!(
+            backward.start_at(5),
+            Position {
+                key: 6,
+                stream: i64::MIN
+            },
+            "just after every event stamped 5"
+        );
     }
 
     #[tokio::test]

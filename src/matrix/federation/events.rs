@@ -18,7 +18,7 @@
 //!
 //! Spec: Server-Server API, "Retrieving events" and "Room state".
 
-mod access;
+pub(in crate::matrix::federation) mod access;
 mod missing;
 pub(in crate::matrix::federation) mod stream;
 #[cfg(test)]

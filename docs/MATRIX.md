@@ -295,6 +295,27 @@ Large rooms are a normal case:
 - State resolution and backfill run as jobs with limited concurrency, never
   inside a request or a persist transaction.
 
+### Jump to date
+
+`GET /_matrix/client/v1/rooms/{roomId}/timestamp_to_event?ts=&dir=f|b` answers
+`{event_id, origin_server_ts}` of the event nearest `ts` that the caller may see
+(`dir=f`: the first at or after it; `dir=b`: the last at or before it). The
+caller must be joined, have been joined, or the room must be world-readable
+(403 `M_FORBIDDEN` otherwise); no such event is 404 `M_NOT_FOUND`. The lookup
+is local first. It also asks the room's other servers (at most three, 20 s) when
+there is no local answer, or when an event stamped at or after `ts` (`dir=f`) or
+after the answer (`dir=b`) is missing a prev event, so that the history in the
+gap may hold a nearer one. The event the first server names is fetched, verified
+and stored as a backfilled event (`federation/backfill/lookup.rs`), so that
+`/context` and `/messages` work from it, and the local lookup is run again, so
+history visibility and ignored users apply to it. With federation off it is a
+local lookup.
+
+`GET /_matrix/federation/v1/timestamp_to_event/{roomId}?ts=&dir=` answers the
+same pair for a server with a member in the room, or any server when the room is
+world-readable (403 otherwise, or for an ACL-denied server). An event the server
+may only see redacted is skipped, so the answer is always one it can fetch.
+
 ## 3. Module map
 
 `src/protocols/matrix.rs` is the adapter façade (decision 18): the
@@ -362,6 +383,10 @@ tests/api/
   the invite as an outlier, sets the invitee's membership to `invite`, keeps
   the stripped `invite_room_state` in `matrix_invite_room_state` for `/sync`,
   wakes the invitee and answers `{event}`.
+- **`federation/backfill.rs`.** Inbound `GET /v1/backfill/{roomId}` and
+  `GET /v1/timestamp_to_event/{roomId}`. Outbound `backfill_room` (older events
+  from the room's other servers, persisted as backfilled) and
+  `pull_event_for_timestamp` (the one event a server names for a timestamp).
 - **`federation/hierarchy.rs`.** Space trees across servers. Inbound
   `GET /v1/hierarchy/{roomId}?suggested_only=` answers `{room, children,
   inaccessible_children}` for one room, with the summaries of the client

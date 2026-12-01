@@ -356,6 +356,26 @@ pub async fn current_state_event<'e, E: PgExecutor<'e>>(
     Ok(found)
 }
 
+/// Whether the room's current history visibility is `world_readable`.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn is_world_readable<'e, E: PgExecutor<'e>>(
+    executor: E,
+    room_id: &str,
+) -> AppResult<bool> {
+    let event = current_state_event(executor, room_id, "m.room.history_visibility", "").await?;
+    Ok(event.is_some_and(|stored| {
+        stored
+            .json
+            .pointer("/content/history_visibility")
+            .and_then(serde_json::Value::as_str)
+            == Some("world_readable")
+    }))
+}
+
 /// One slot of a room's current state: `(type, state key, event ID)`.
 pub type CurrentStateEntry = (String, String, String);
 

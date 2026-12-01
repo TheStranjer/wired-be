@@ -9,3 +9,4 @@ mod paging;
 mod paging_support;
 pub(in crate::matrix::client) mod support;
 mod timestamp;
+mod timestamp_remote;

@@ -25,9 +25,9 @@
 //! not leaked.
 //!
 //! `timestamp_to_event` answers with the visible event nearest to `ts` by
-//! `origin_server_ts` at or after it (`dir=f`) or at or before it (`dir=b`).
-//! Asking remote servers is not done: an event this server does not hold is a
-//! 404.
+//! `origin_server_ts` at or after it (`dir=f`) or at or before it (`dir=b`); see
+//! the `timestamp` module. When the room has gaps around the local answer, the
+//! room's other servers are asked too.
 
 mod context;
 mod lazy;
@@ -35,8 +35,9 @@ mod page;
 mod scan;
 #[cfg(test)]
 pub(in crate::matrix::client) mod tests;
+mod timestamp;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 
 use axum::{
     Json, Router,
@@ -45,15 +46,12 @@ use axum::{
 };
 use chrono::Utc;
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use sqlx::PgConnection;
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
-use self::{
-    page::{Page, Request},
-    scan::Walk,
-};
+use self::page::{Page, Request};
 use crate::{
     error::{AppError, AppResult},
     matrix::{
@@ -71,15 +69,12 @@ use crate::{
     models::{
         matrix_event::{self, Direction, MatrixEvent},
         matrix_room_state,
-        matrix_timeline::{Order, Position},
     },
     state::AppState,
 };
 
 /// The message of the 404 for an event the caller cannot read.
 const EVENT_NOT_FOUND: &str = "Event not found.";
-/// The message of the 404 when no visible event is near the timestamp.
-const NO_EVENT_FOR_TIMESTAMP: &str = "Unable to find event from the given timestamp";
 /// The message of the 403 for a caller who is not in the room.
 const NOT_IN_ROOM_MESSAGE: &str = "You aren't a member of the room";
 /// The first character of an inline filter, which tells it apart from an id.
@@ -98,7 +93,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/v1/rooms/{room_id}/timestamp_to_event",
-            get(timestamp_to_event),
+            get(timestamp::timestamp_to_event),
         )
 }
 
@@ -169,75 +164,6 @@ async fn get_event(
         .next()
         .map(Json)
         .ok_or_else(event_not_found)
-}
-
-/// The value of the query parameter `key`, or `M_MISSING_PARAM`.
-fn required<'a>(params: &'a BTreeMap<String, String>, key: &str) -> Result<&'a str, MatrixError> {
-    params
-        .get(key)
-        .map(String::as_str)
-        .ok_or_else(|| MatrixError::missing_param(&format!("Missing required parameter {key}")))
-}
-
-/// The order `dir` names: `f` is towards newer events, `b` towards older ones.
-fn order_of(dir: &str) -> Result<Order, MatrixError> {
-    match dir {
-        "f" => Ok(Order::TimestampAfter),
-        "b" => Ok(Order::TimestampBefore),
-        other => Err(MatrixError::invalid_param(&format!(
-            "Unknown direction '{other}': expected 'f' or 'b'"
-        ))),
-    }
-}
-
-/// The position just before (`f`) or after (`b`) every event stamped `ts`.
-///
-/// Reads are strictly beyond a position, so a forward read from here starts
-/// with the events stamped `ts`, and a backward read ends with them.
-const fn start_of(order: Order, ts: i64) -> Position {
-    match order {
-        Order::TimestampAfter | Order::TopologicalAfter => Position {
-            key: ts.saturating_sub(1),
-            stream: i64::MAX,
-        },
-        Order::TimestampBefore | Order::TopologicalBefore => Position {
-            key: ts.saturating_add(1),
-            stream: i64::MIN,
-        },
-    }
-}
-
-/// `GET /v1/rooms/{roomId}/timestamp_to_event`: the visible event nearest to `ts`.
-async fn timestamp_to_event(
-    State(state): State<AppState>,
-    caller: MatrixUser,
-    Path(room_id): Path<String>,
-    Query(params): Query<BTreeMap<String, String>>,
-) -> Result<Json<Value>, MatrixError> {
-    let raw_ts = required(&params, "ts")?;
-    let ts = raw_ts
-        .parse::<i64>()
-        .map_err(|_err| MatrixError::invalid_param(&format!("ts '{raw_ts}' is not an integer")))?;
-    let order = order_of(required(&params, "dir")?)?;
-    let mut conn = connection(&state).await?;
-    let user_id = caller.user_id.as_str();
-    let ignored = ignored_users(&mut *conn, user_id).await?;
-    let walk = Walk {
-        room_id: &room_id,
-        order,
-        from: start_of(order, ts),
-        want: 1,
-        ignored: &ignored,
-    };
-    let found = scan::collect(&mut conn, user_id, walk, |_event| true).await?;
-    let event = found
-        .events
-        .first()
-        .ok_or_else(|| MatrixError::not_found(NO_EVENT_FOR_TIMESTAMP))?;
-    Ok(Json(json!({
-        "event_id": event.event_id,
-        "origin_server_ts": event.origin_server_ts,
-    })))
 }
 
 /// The query string of `GET /rooms/{roomId}/messages`.

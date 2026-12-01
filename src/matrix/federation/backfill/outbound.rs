@@ -81,13 +81,13 @@ pub struct Outcome {
 type StateSlot = ((StateEventType, String), OwnedEventId);
 
 /// What persisting a batch needs besides the events.
-struct Batch<'a> {
+pub(super) struct Batch<'a> {
     /// The Matrix components.
-    matrix: &'a MatrixState,
+    pub(super) matrix: &'a MatrixState,
     /// The room version.
-    version: SupportedRoomVersion,
+    pub(super) version: SupportedRoomVersion,
     /// The servers to ask for state, in order.
-    destinations: &'a [String],
+    pub(super) destinations: &'a [String],
 }
 
 /// The IDs of the room's backward extremities, oldest first.
@@ -101,7 +101,7 @@ async fn backward_extremities(db: &PgPool, room_id: &str) -> AppResult<Vec<Strin
 }
 
 /// The servers of the room other than `own`, the first to join first.
-async fn other_servers(db: &PgPool, room_id: &str, own: &str) -> AppResult<Vec<String>> {
+pub(super) async fn other_servers(db: &PgPool, room_id: &str, own: &str) -> AppResult<Vec<String>> {
     let servers = sqlx::query_scalar::<_, String>(SERVERS_SQL)
         .bind(room_id)
         .fetch_all(db)
@@ -110,7 +110,10 @@ async fn other_servers(db: &PgPool, room_id: &str, own: &str) -> AppResult<Vec<S
 }
 
 /// The version of the room, or `None` for a room this server does not know.
-async fn room_version(db: &PgPool, room_id: &str) -> AppResult<Option<SupportedRoomVersion>> {
+pub(super) async fn room_version(
+    db: &PgPool,
+    room_id: &str,
+) -> AppResult<Option<SupportedRoomVersion>> {
     let Some(text) = matrix_room_state::room_version(db, room_id).await? else {
         return Ok(None);
     };
@@ -194,7 +197,7 @@ async fn context_from_servers(
 ///
 /// An event whose prevs have no stored state is persisted with the state
 /// the servers give for it.
-async fn persist_one(state: &AppState, batch: &Batch<'_>, pdu: &Pdu) -> AppResult<bool> {
+pub(super) async fn persist_one(state: &AppState, batch: &Batch<'_>, pdu: &Pdu) -> AppResult<bool> {
     let opts = PersistOptions {
         outlier: false,
         backfilled: true,

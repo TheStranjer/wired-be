@@ -57,6 +57,11 @@ fn calls(room: &FakeRoom) -> Vec<Call> {
         ),
         (
             "GET",
+            fed(&format!("/v1/timestamp_to_event/{room_id}?ts=0&dir=f")),
+            None,
+        ),
+        (
+            "GET",
             fed(&format!("/v1/make_join/{room_id}/{BOB}?ver=10")),
             None,
         ),
