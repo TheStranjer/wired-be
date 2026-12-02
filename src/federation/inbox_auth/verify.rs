@@ -173,6 +173,7 @@ mod tests {
     use crate::{
         federation::inbox_auth::{
             ACTOR_MISMATCH, INVALID_SIGNATURE, REJECTED,
+            signer::reset_key_refetch,
             test_support::{
                 LOOPBACK_HOST, ROTATED_PRIVATE_PEM, ROTATED_PUBLIC_PEM, STALE_KEY_PEM, activity,
                 bind, block_domain, deliver, inbox_app, origin, peer, peer_app, seed_remote_user,
@@ -194,6 +195,7 @@ mod tests {
         let listener = bind().await;
         let base = origin(&listener);
         let ap_id = format!("{base}/users/alice");
+        reset_key_refetch(&ap_id);
         // The peer serves the NEW key; the database still holds the old.
         let peer = peer(base.clone(), ROTATED_PUBLIC_PEM.to_owned());
         let hits = Arc::clone(&peer.hits);
@@ -281,6 +283,7 @@ mod tests {
         let listener = bind().await;
         let base = origin(&listener);
         let ap_id = format!("{base}/users/alice");
+        reset_key_refetch(&ap_id);
         // The peer keeps serving the fixture key; the request is signed
         // with the unrelated generated pair, so neither key ever fits.
         let peer = peer(base.clone(), FIXTURE_PUBLIC_PKCS1_PEM.to_owned());

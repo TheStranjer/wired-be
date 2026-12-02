@@ -144,6 +144,15 @@ pub(super) fn key_refetch_allowed(ap_id: &str) -> bool {
     true
 }
 
+/// Forgets the refetch stamp of `ap_id`, so a test that counts refetches starts with an open window.
+///
+/// Tests name actors by a loopback port, and a port reused within the window
+/// would otherwise inherit an earlier test's stamp.
+#[cfg(test)]
+pub(super) fn reset_key_refetch(ap_id: &str) {
+    let _removed: Option<Instant> = refetch_stamps().remove(ap_id);
+}
+
 /// The shared refetch-stamp map; a poisoned lock keeps its intact entries
 /// (plain owned data, never half-updated).
 fn refetch_stamps() -> MutexGuard<'static, BTreeMap<String, Instant>> {

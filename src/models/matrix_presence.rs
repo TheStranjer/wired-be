@@ -60,6 +60,18 @@ const SINCE_SQL: &str = "SELECT p.* FROM matrix_presence p
                AND theirs.user_id = p.user_id AND theirs.membership = 'join'))
   ORDER BY p.stream_id";
 
+/// [`newly_shared`]: the rows of the users who began to share a joined room with `$1`
+/// in `($2, $3]`, whoever joined: `$1` or the other user.
+const NEWLY_SHARED_SQL: &str = "SELECT p.* FROM matrix_presence p
+     WHERE p.user_id IN (
+            SELECT theirs.user_id FROM matrix_memberships mine
+              JOIN matrix_memberships theirs ON theirs.room_id = mine.room_id
+             WHERE mine.user_id = $1 AND mine.membership = 'join'
+               AND theirs.user_id <> $1 AND theirs.membership = 'join'
+               AND ((mine.stream_ordering > $2 AND mine.stream_ordering <= $3)
+                    OR (theirs.stream_ordering > $2 AND theirs.stream_ordering <= $3)))
+  ORDER BY p.stream_id";
+
 /// [`peers`]: the users of server `$2` who share a joined room with `$1`.
 const PEERS_SQL: &str = "SELECT DISTINCT theirs.user_id
        FROM matrix_memberships mine
@@ -219,6 +231,30 @@ pub async fn changes_since<'e, E: PgExecutor<'e>>(
     let rows = sqlx::query_as::<_, MatrixPresence>(SINCE_SQL)
         .bind(user_id)
         .bind(since)
+        .fetch_all(executor)
+        .await?;
+    Ok(rows)
+}
+
+/// The rows of the users who began to share a joined room with `user_id` in `(after, up_to]`.
+///
+/// Either `user_id` joined a room in the range, which gives them its other
+/// joined members, or another user joined a room `user_id` is in. A user
+/// with no presence row has none here.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn newly_shared<'e, E: PgExecutor<'e>>(
+    executor: E,
+    user_id: &str,
+    after: i64,
+    up_to: i64,
+) -> AppResult<Vec<MatrixPresence>> {
+    let rows = sqlx::query_as::<_, MatrixPresence>(NEWLY_SHARED_SQL)
+        .bind(user_id)
+        .bind(after)
+        .bind(up_to)
         .fetch_all(executor)
         .await?;
     Ok(rows)

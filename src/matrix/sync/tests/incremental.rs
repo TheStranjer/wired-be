@@ -301,6 +301,46 @@ async fn a_gap_in_the_range_limits_the_timeline_to_what_follows_it() {
     );
 }
 
+/// A filter whose timeline lets only messages through, `limit` of them, and sends no state.
+fn messages_only(limit: u32) -> String {
+    filter_query(&json!({"room": {
+        "timeline": {"limit": limit, "types": ["m.room.message"]},
+        "state": {"types": []},
+    }}))
+}
+
+#[tokio::test]
+async fn a_newly_joined_room_is_limited_when_the_filter_left_earlier_events_out() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let alice = world.alice.mxid.clone();
+    let bob = world.bob.mxid.clone();
+    let room = world.room().await;
+    let filter = messages_only(10);
+    let mut messages = Vec::new();
+    for index in 0..4 {
+        messages.push(world.message(&room, &alice, &format!("one {index}")).await);
+    }
+    let since = next_batch(&ok_sync(&world.state, &world.bob, None, &filter).await);
+    for index in 0..4 {
+        messages.push(world.message(&room, &alice, &format!("two {index}")).await);
+    }
+    let _join = world.join(&room, &bob).await;
+
+    let body = ok_sync(&world.state, &world.bob, Some(&since), &filter).await;
+
+    assert_eq!(
+        timeline_ids(&body, &room),
+        messages,
+        "every message that passes the filter"
+    );
+    assert_eq!(
+        joined(&body, &room)["timeline"]["limited"],
+        json!(true),
+        "the room's setup events exist before the first message"
+    );
+}
+
 #[tokio::test]
 async fn a_gap_before_the_client_position_is_not_reported_again() {
     let db = crate::test_db::test_db().await.expect("test database slot");
@@ -319,5 +359,59 @@ async fn a_gap_before_the_client_position_is_not_reported_again() {
         joined(&body, &room)["timeline"]["limited"],
         json!(false),
         "the client has seen past the gap"
+    );
+}
+
+#[tokio::test]
+async fn a_newly_joined_room_is_limited_when_the_filtered_timeline_is_cut() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let alice = world.alice.mxid.clone();
+    let bob = world.bob.mxid.clone();
+    let room = world.room().await;
+    let since = next_batch(&ok_sync(&world.state, &world.bob, None, "").await);
+    let mut messages = Vec::new();
+    for index in 0..5 {
+        messages.push(world.message(&room, &alice, &format!("m {index}")).await);
+        let _topic = world.topic(&room, &format!("topic {index}")).await;
+    }
+    let _join = world.join(&room, &bob).await;
+
+    let body = ok_sync(&world.state, &world.bob, Some(&since), &messages_only(3)).await;
+
+    assert_eq!(
+        timeline_ids(&body, &room),
+        messages.split_off(2),
+        "the newest three messages, not the newest three events"
+    );
+    assert_eq!(
+        joined(&body, &room)["timeline"]["limited"],
+        json!(true),
+        "two earlier messages were left out"
+    );
+}
+
+#[tokio::test]
+async fn a_newly_joined_room_that_fits_whole_is_not_limited() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let bob = world.bob.mxid.clone();
+    let since = next_batch(&ok_sync(&world.state, &world.bob, None, "").await);
+    let room = world.room().await;
+    let join = world.join(&room, &bob).await;
+
+    let body = ok_sync(&world.state, &world.bob, Some(&since), "").await;
+
+    let mut expected = room.setup.clone();
+    expected.push(join);
+    assert_eq!(
+        timeline_ids(&body, &room),
+        expected,
+        "the room from its first event"
+    );
+    assert_eq!(
+        joined(&body, &room)["timeline"]["limited"],
+        json!(false),
+        "nothing is left out"
     );
 }
