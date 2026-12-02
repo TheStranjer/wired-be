@@ -22,6 +22,19 @@
 //!    job runs next; a failure that is not the destination's fault (a `4xx`
 //!    answer) is retried by the job queue's own back-off.
 //!
+//! The send of step 3 tries again within the job when the destination is
+//! down or unreachable (a refused connection, a timeout, a `5xx`), pausing
+//! [`SEND_RETRY_DELAYS`](super::client::backoff::SEND_RETRY_DELAYS) between
+//! attempts, and only the last failure puts the destination into back-off. A
+//! destination that restarts for seconds is therefore sent to again as soon
+//! as it is up. The queued EDUs wait through all this, and expire after
+//! [`EDU_MAX_AGE_MS`].
+//!
+//! A destination that backs off is also woken early: [`Sender::destination_is_up`]
+//! ends its back-off and makes its job due when it sends this server an
+//! authenticated request, and [`resume_pending`] schedules the destinations
+//! that still hold rows when the server starts (see `wake`).
+//!
 //! A transaction whose answer is lost is sent again under a new ID: PDUs are
 //! idempotent, and EDUs are ephemeral.
 //!
@@ -35,6 +48,9 @@
 
 mod catch_up;
 mod transaction;
+mod wake;
+
+pub use self::wake::{note_origin_is_up, resume_pending};
 
 #[cfg(test)]
 mod tests;
@@ -194,6 +210,30 @@ impl<'a> Sender<'a> {
         self.client.can_send_to(destination)
     }
 
+    /// Ends the back-off of `destination`, which just contacted this server, and wakes its job.
+    ///
+    /// Says whether it was backing off; when it was not, nothing changes. A
+    /// destination in catch-up mode stays in it, and is woken to catch up.
+    ///
+    /// # Errors
+    ///
+    /// Any database failure.
+    pub async fn destination_is_up(&self, destination: &str) -> AppResult<bool> {
+        wake::destination_is_up(self, destination).await
+    }
+
+    /// Schedules a send job for each destination that has rows queued, and says how many.
+    ///
+    /// Releases the send jobs a stopped process left `executing` first. Call
+    /// it before the job worker starts.
+    ///
+    /// # Errors
+    ///
+    /// Any database failure.
+    pub async fn resume(&self) -> AppResult<usize> {
+        wake::resume(self).await
+    }
+
     /// Queues the event `event_id` for each of `destinations`, and a send job for each.
     ///
     /// A destination that cannot be sent to (this server, or any while
@@ -257,7 +297,7 @@ impl<'a> Sender<'a> {
             .await
             .and_then(|wait| TimeDelta::from_std(wait).ok())
             .map(|wait| Utc::now() + wait);
-        let key = format!("{KIND_SEND}:{destination}");
+        let key = send_key(destination);
         let job = NewJob {
             queue: QUEUE_MATRIX_FEDERATION_OUT,
             kind: KIND_SEND,
@@ -320,7 +360,11 @@ impl<'a> Sender<'a> {
             return Ok(None);
         }
         let path = format!("{SEND_PATH}{}", transaction_id(now_ms));
-        match self.client.put_json(destination, &path, &txn.body).await {
+        match self
+            .client
+            .put_json_retrying(destination, &path, &txn.body)
+            .await
+        {
             Ok(answer) => {
                 transaction::log_pdu_errors(destination, &answer);
                 matrix_destination_room::record_sent(self.pool, destination, &txn.event_ids)
@@ -348,6 +392,11 @@ impl<'a> Sender<'a> {
         let _catching_up = self.catch_up_if_behind(destination).await?;
         Ok(Outcome::Failed { retry_in, error })
     }
+}
+
+/// The unique key of `destination`'s send job.
+fn send_key(destination: &str) -> String {
+    format!("{KIND_SEND}:{destination}")
 }
 
 /// A transaction ID unique to a send: `<ms>-<random>`.

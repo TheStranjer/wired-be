@@ -49,6 +49,10 @@ const DELETE_PRESENCE_SQL: &str = "DELETE FROM matrix_federation_outbox
  WHERE destination = $1 AND kind = 'edu' AND payload->>'edu_type' = 'm.presence'
    AND payload->'content'->'push'->0->>'user_id' = $2";
 
+/// [`destinations`]: every destination with a row.
+const DESTINATIONS_SQL: &str =
+    "SELECT DISTINCT destination FROM matrix_federation_outbox ORDER BY destination";
+
 /// [`count`]: how many rows wait for a destination.
 const COUNT_SQL: &str = "SELECT count(*) FROM matrix_federation_outbox WHERE destination = $1";
 
@@ -196,6 +200,18 @@ pub async fn delete_presence_edus(
         .await?
         .rows_affected();
     Ok(deleted)
+}
+
+/// The destinations that have rows waiting, sorted.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn destinations(pool: &PgPool) -> AppResult<Vec<String>> {
+    let found = sqlx::query_scalar::<_, String>(DESTINATIONS_SQL)
+        .fetch_all(pool)
+        .await?;
+    Ok(found)
 }
 
 /// How many rows wait for `destination`.

@@ -27,6 +27,7 @@ use crate::{
             backfill::Backfills,
             client::FederationClient,
             keyring::{KeyRing, KeyTransport, TransportError},
+            sender::Sender,
             transactions::FederationHandlers,
         },
         signing::{sign_json, to_canonical_object},
@@ -34,7 +35,10 @@ use crate::{
         state_handle::MatrixState,
         sync::notifier::MatrixNotifier,
     },
-    models::matrix_server_key::{self, NewServerKey},
+    models::{
+        matrix_destination::{self, Failure},
+        matrix_server_key::{self, NewServerKey},
+    },
     state::AppState,
     test_support::{app_state, lazy_state},
 };
@@ -451,4 +455,73 @@ async fn a_missing_matrix_state_is_a_server_error() {
     let auth = sign_request(&remote, "GET", WHOAMI, &our_name(&state), None).unwrap();
     let answer = send(&state, Method::GET, WHOAMI, Some(&auth), "").await;
     assert_rejected(&answer, StatusCode::INTERNAL_SERVER_ERROR, "M_UNKNOWN");
+}
+
+/// Backs `REMOTE` off for ten minutes and queues an EDU for it, which leaves a send job waiting.
+async fn back_off_remote(state: &AppState) {
+    let matrix = state.matrix.as_deref().expect("the Matrix state");
+    matrix_destination::record_failure(
+        &state.db,
+        REMOTE,
+        Failure {
+            at_ms: matrix.federation.now_ms(),
+            retry_interval_ms: 10 * 60 * 1000,
+        },
+    )
+    .await
+    .expect("a failure is recorded");
+    Sender::of(state)
+        .expect("a sender")
+        .queue_edu(REMOTE, &json!({"edu_type": "m.typing", "content": {}}))
+        .await
+        .expect("an EDU is queued");
+}
+
+/// Whether the send job of `REMOTE` is due within a minute.
+async fn remote_job_is_due(pool: &PgPool) -> bool {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT run_at < now() + interval '1 minute' FROM jobs WHERE unique_key = $1",
+    )
+    .bind(format!("matrix.federation_send:{REMOTE}"))
+    .fetch_one(pool)
+    .await
+    .expect("the send job")
+}
+
+/// A verified request from a destination that is backing off ends its back-off and wakes its job.
+#[tokio::test]
+async fn a_request_from_a_backed_off_server_wakes_its_queue() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let remote = key_of(REMOTE, 1);
+    let state = state_knowing(db.pool(), &remote).await;
+    back_off_remote(&state).await;
+    assert!(!remote_job_is_due(db.pool()).await, "the job waits");
+
+    let answer = signed_get(&state, &remote, WHOAMI, WHOAMI).await;
+
+    assert_eq!(answer.0, StatusCode::OK, "verified: {}", answer.1);
+    let federation = &state.matrix.as_deref().expect("matrix").federation;
+    assert!(
+        !federation.is_backing_off(REMOTE).await,
+        "its back-off ended"
+    );
+    assert!(remote_job_is_due(db.pool()).await, "its job is due now");
+}
+
+/// A request that fails verification proves nothing, and leaves the back-off alone.
+#[tokio::test]
+async fn a_rejected_request_leaves_the_backoff_alone() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let remote = key_of(REMOTE, 1);
+    let state = state_knowing(db.pool(), &remote).await;
+    back_off_remote(&state).await;
+
+    let signed = format!("{WHOAMI}?room=a");
+    let sent = format!("{WHOAMI}?room=b");
+    let answer = signed_get(&state, &remote, &signed, &sent).await;
+
+    assert_rejected(&answer, StatusCode::UNAUTHORIZED, "M_UNAUTHORIZED");
+    let federation = &state.matrix.as_deref().expect("matrix").federation;
+    assert!(federation.is_backing_off(REMOTE).await, "still backing off");
+    assert!(!remote_job_is_due(db.pool()).await, "the job still waits");
 }
