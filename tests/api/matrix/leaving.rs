@@ -326,6 +326,57 @@ async fn send_leave_persists_the_leave() {
     assert_eq!(again, StatusCode::OK, "sending it twice is harmless");
 }
 
+/// `v1` answers `[200, {}]` and persists the leave, and refuses a non-leave as `v2` does.
+#[tokio::test]
+async fn send_leave_v1_wraps_the_v2_answer() {
+    let world = world().await;
+    let room_id = room_inviting_bob(&world).await;
+    let (_status, template) = make_leave(&world, &world.remote, &room_id, BOB).await;
+    let leave = signed_leave(&world.remote, &room_id, BOB, &template);
+    let path = format!(
+        "/_matrix/federation/v1/send_leave/{room_id}/{}",
+        leave.event_id
+    );
+    let body = serde_json::to_value(&leave.json).expect("a PDU is JSON");
+
+    let (status, answer) = world
+        .remote
+        .request(&world.fed.app, "PUT", &path, Some(&body))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "answered {answer}");
+    assert_eq!(answer, json!([200, {}]), "the v2 answer, wrapped");
+    assert_eq!(
+        membership(&world, &room_id, BOB).await.as_deref(),
+        Some("leave"),
+        "bob's invite is rejected"
+    );
+
+    let join = world.remote.pdu(
+        VERSION,
+        &PduSpec {
+            room_id: Some(room_id.as_str()),
+            sender: BOB,
+            event_type: "m.room.member",
+            state_key: Some(BOB),
+            content: json!({"membership": "join"}),
+            prev_events: strings(&template["event"]["prev_events"]),
+            auth_events: strings(&template["event"]["auth_events"]),
+            depth: 7,
+        },
+    );
+    let join_path = format!(
+        "/_matrix/federation/v1/send_leave/{room_id}/{}",
+        join.event_id
+    );
+    let join_body = serde_json::to_value(&join.json).expect("a PDU is JSON");
+    let refused = world
+        .remote
+        .request(&world.fed.app, "PUT", &join_path, Some(&join_body))
+        .await;
+    assert_errcode(&refused, StatusCode::BAD_REQUEST, "M_INVALID_PARAM");
+}
+
 /// The event IDs queued for `destination`, oldest first.
 async fn queued_for(world: &World, destination: &str) -> Vec<String> {
     outbox::next_batch(&world.fed.app.pool, destination, 100, 100)

@@ -25,6 +25,7 @@ pub mod remote_join;
 pub mod resolve;
 pub mod sender;
 pub mod transactions;
+mod v1_wrap;
 pub mod version;
 
 use axum::Router;

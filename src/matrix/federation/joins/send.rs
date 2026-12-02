@@ -27,6 +27,7 @@ use crate::{
             acl,
             auth::FederationRequest,
             events::stream::{PAGE_SIZE, object_body_with},
+            v1_wrap::wrap_v1,
         },
         room_version::SupportedRoomVersion,
         state::StateMap,
@@ -175,6 +176,19 @@ pub(super) async fn send_join(
         before: &before,
     };
     respond(&state, &join, &servers, query.omit_members.unwrap_or(false)).await
+}
+
+/// `PUT /v1/send_join/{roomId}/{eventId}`: the `v2` answer wrapped as `[200, {...}]`.
+///
+/// Same checks and errors as `v2`; the answer always holds the whole state,
+/// as `v1` has no `omit_members`.
+pub(super) async fn send_join_v1(
+    state: State<AppState>,
+    path: Path<(String, String)>,
+    request: FederationRequest<Value>,
+) -> Result<Response, MatrixError> {
+    let query = Ok(Query(SendJoinQuery { omit_members: None }));
+    send_join(state, path, query, request).await.map(wrap_v1)
 }
 
 #[cfg(test)]

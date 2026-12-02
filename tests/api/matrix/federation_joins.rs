@@ -800,3 +800,71 @@ async fn send_join_forwards_the_join_to_the_other_servers_but_not_the_origin() {
         "nor is our own server"
     );
 }
+
+/// `PUT /v1/send_join/{room}/{eventId}` with `pdu`, as `fake`.
+async fn send_join_v1(
+    world: &World,
+    fake: &FakeServer,
+    room_id: &str,
+    pdu: &Pdu,
+) -> (StatusCode, Value) {
+    let path = format!(
+        "/_matrix/federation/v1/send_join/{room_id}/{}",
+        pdu.event_id
+    );
+    fake.request(&world.fed.app, "PUT", &path, Some(&pdu_json(pdu)))
+        .await
+}
+
+/// `v1` answers the `v2` body wrapped as `[200, {...}]`, and persists the join.
+#[tokio::test]
+async fn send_join_v1_wraps_the_v2_answer() {
+    let world = world().await;
+    let room = public_room(&world).await;
+    let template = template_for(&world, &room, BOB).await;
+    let join = signed_join(&world.remote, room.version, &template);
+
+    let (status, body) = send_join_v1(&world, &world.remote, &room.id, &join).await;
+
+    assert_eq!(status, StatusCode::OK, "answered {body}");
+    let pair = body.as_array().expect("a two-element array");
+    assert_eq!(pair.len(), 2, "two elements: {body}");
+    assert_eq!(pair[0], json!(200), "the status first");
+    assert_eq!(
+        ids_in(&pair[1]["state"], room.version),
+        room.all_ids(),
+        "the state before the join"
+    );
+    assert_eq!(pair[1]["event"], pdu_json(&join), "the stored event");
+    assert_eq!(pair[1]["origin"], json!(OURS), "the resident server");
+    let member = matrix_room_state::membership_of(&world.fed.app.pool, &room.id, BOB)
+        .await
+        .expect("the membership reads")
+        .expect("Bob has a membership");
+    assert_eq!(member.membership, "join", "Bob is in the room");
+}
+
+/// `v1` refuses an event that is not a join, and a room it is not in, as `v2` does.
+#[tokio::test]
+async fn send_join_v1_refuses_a_non_join() {
+    let world = world().await;
+    let room = public_room(&world).await;
+    let mut template = template_for(&world, &room, BOB).await;
+    template["content"] = json!({"membership": "leave"});
+    let not_a_join = signed_join(&world.remote, room.version, &template);
+
+    let refused = send_join_v1(&world, &world.remote, &room.id, &not_a_join).await;
+
+    assert_errcode(&refused, StatusCode::BAD_REQUEST, "M_INVALID_PARAM");
+    let stored = matrix_event::get(&world.fed.app.pool, &not_a_join.event_id)
+        .await
+        .expect("the event reads");
+    assert!(stored.is_none(), "the refused event was not stored");
+    let join = signed_join(
+        &world.remote,
+        room.version,
+        &template_for(&world, &room, BOB).await,
+    );
+    let unknown = send_join_v1(&world, &world.remote, "!nothing:test.example", &join).await;
+    assert_errcode(&unknown, StatusCode::NOT_FOUND, "M_NOT_FOUND");
+}

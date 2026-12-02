@@ -474,7 +474,10 @@ tests/api/
   the leave of `PUT /v2/send_leave`) is sent on behalf of its origin, as
   Synapse's `send_on_behalf_of`: `persist_event` gets
   `Dispatch::OnBehalfOfSender`, and the fan-out queues it for every server in
-  the room except the origin and this server. Our own join made through a
+  the room except the origin and this server. `PUT /v1/send_join` and
+  `PUT /v1/send_leave` run the same handlers and wrap the 200 body as
+  `[200, {...}]` (`federation/v1_wrap.rs`; Synapse still serves them, and the
+  `v1` join never omits members). Our own join made through a
   remote resident server (`remote_join`) is persisted with `Dispatch::Withheld`
   and not queued: the resident server sends it. A leave made through a remote
   `make_leave` to reject an invite is an outlier and is not sent either.
@@ -717,9 +720,11 @@ through `MatrixError`. They never use `AppError`'s shape. A handler under
 `/_matrix` returns `Result<T, MatrixError>`, and anything that fails inside it
 is converted to a `MatrixError` with the spec's errcode (`M_FORBIDDEN`,
 `M_NOT_FOUND`, `M_UNKNOWN`, `M_LIMIT_EXCEEDED` with `retry_after_ms`, and so
-on). An unknown path under `/_matrix` answers 404 `M_UNRECOGNIZED` and a wrong
-method 405 `M_UNRECOGNIZED`; both are the Matrix router's fallbacks, not the
-app's. `From<AppError>` turns database and internal failures into a 500
+on). An unknown path under `/_matrix`, in a known family or not, answers 404
+`M_UNRECOGNIZED` and a wrong method 405 `M_UNRECOGNIZED`; both are the Matrix
+router's answers, not the app's (`src/matrix/aliases.rs` holds the catch-all).
+`/_matrix/client/r0/...` is an alias of `/_matrix/client/v3/...`: the same
+handlers, reached by rewriting the path; `v1` has no alias. `From<AppError>` turns database and internal failures into a 500
 `M_UNKNOWN` that never carries the cause.
 
 ### CORS

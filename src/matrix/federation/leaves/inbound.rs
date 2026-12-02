@@ -11,13 +11,15 @@
 //!   signed by the user's server. It is checked (400 `M_INVALID_PARAM` when it
 //!   is not a leave of a user of the origin server, or its signatures or its
 //!   event ID are wrong), persisted, and the answer is `{}`. An event the
-//!   auth rules reject is 403.
+//!   auth rules reject is 403;
+//! - `PUT /v1/send_leave/{roomId}/{eventId}`: the same, answered `[200, {}]`.
 //!
 //! Spec: Server-Server API, "Leaving Rooms (Rejecting Invites)".
 
 use axum::{
     Json, Router,
     extract::{Path, State},
+    response::{IntoResponse as _, Response},
     routing::{get, put},
 };
 use serde_json::{Map, Value, json};
@@ -36,6 +38,7 @@ use crate::{
             acl,
             auth::{FederationOrigin, FederationRequest},
             fetch::verify_pdu,
+            v1_wrap::wrap_v1,
         },
         room_version::SupportedRoomVersion,
         state_handle::MatrixState,
@@ -55,6 +58,7 @@ const LEAVABLE: [&str; 2] = ["invite", "join"];
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/v1/make_leave/{room_id}/{user_id}", get(make_leave))
+        .route("/v1/send_leave/{room_id}/{event_id}", put(send_leave_v1))
         .route("/v2/send_leave/{room_id}/{event_id}", put(send_leave))
 }
 
@@ -214,4 +218,14 @@ async fn send_leave(
         } => Err(MatrixError::forbidden(&reason)),
         PersistOutcome::Persisted { .. } | PersistOutcome::AlreadyKnown => Ok(Json(json!({}))),
     }
+}
+
+/// `PUT /v1/send_leave/{roomId}/{eventId}`: the `v2` answer wrapped as `[200, {...}]`.
+async fn send_leave_v1(
+    state: State<AppState>,
+    path: Path<(String, String)>,
+    request: FederationRequest<Value>,
+) -> Result<Response, MatrixError> {
+    let answer = send_leave(state, path, request).await?;
+    Ok(wrap_v1(answer.into_response()))
 }

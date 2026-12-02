@@ -16,6 +16,9 @@
 //!   and its auth chain, streamed a page of events at a time. With
 //!   `omit_members=true` the member events the joiner does not need are left
 //!   out.
+//! - `PUT /v1/send_join/{roomId}/{eventId}`: the same, as older servers (and
+//!   Synapse) still call it; the answer is the `v2` body wrapped as
+//!   `[200, {...}]`, always with the full state.
 //!
 //! A room whose state is still partial here (this server joined it with
 //! `omit_members=true` and the resync has not finished, see
@@ -63,6 +66,10 @@ const NOT_RESIDENT_MESSAGE: &str = "Not an active room on this server";
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/v1/make_join/{room_id}/{user_id}", get(make::make_join))
+        .route(
+            "/v1/send_join/{room_id}/{event_id}",
+            put(send::send_join_v1),
+        )
         .route("/v2/send_join/{room_id}/{event_id}", put(send::send_join))
 }
 
