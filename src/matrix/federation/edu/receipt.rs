@@ -19,7 +19,10 @@ use tracing::debug;
 use super::{EduHandler, applies_to, queue_to_room};
 use crate::{
     error::AppResult,
-    matrix::ephemeral::{receipts::ReceiptRequest, typing::wake_rooms},
+    matrix::{
+        appservice::ephemeral::{ReadReceipt, receipt_changed},
+        ephemeral::{receipts::ReceiptRequest, typing::wake_rooms},
+    },
     models::matrix_receipt::{self, NewReceipt, READ},
     state::AppState,
 };
@@ -142,6 +145,7 @@ async fn apply_user(
         return Ok(false);
     };
     let thread_id = receipt.data.thread_id.unwrap_or_default();
+    let ts = receipt.data.ts;
     let mut changed = false;
     for event_id in &receipt.event_ids {
         let new = NewReceipt {
@@ -150,12 +154,22 @@ async fn apply_user(
             receipt_type: READ,
             thread_id: &thread_id,
             event_id,
-            ts: receipt.data.ts,
+            ts,
         };
         let moved = matrix_receipt::advance(&state.db, &new)
             .await
             .map_err(|error| error.to_string())?;
-        changed |= moved.is_some();
+        if moved.is_some() {
+            let pushed = ReadReceipt {
+                room_id,
+                user_id,
+                event_id,
+                thread_id: Some(&thread_id),
+                ts,
+            };
+            receipt_changed(state, pushed).await;
+            changed = true;
+        }
     }
     Ok(changed)
 }

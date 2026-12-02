@@ -112,6 +112,22 @@ async fn bundles_of(
     bundled_for(conn, viewer, &ids, now_ms).await
 }
 
+/// The `ClientEvent` of every event of `events` as nobody in particular sees it.
+///
+/// For a push to an application service: no `unsigned.membership`,
+/// `transaction_id` or bundled aggregations.
+///
+/// # Errors
+///
+/// As [`render_events`].
+pub async fn render_unviewed(
+    conn: &mut PgConnection,
+    events: &[MatrixEvent],
+    now_ms: i64,
+) -> AppResult<Vec<Value>> {
+    assemble(conn, None, &Extras::default(), events, now_ms).await
+}
+
 /// The `ClientEvent` of every event of `events`, given what to add to them.
 ///
 /// # Errors
@@ -120,6 +136,17 @@ async fn bundles_of(
 pub(super) async fn render_with(
     conn: &mut PgConnection,
     viewer: Viewer<'_>,
+    extras: &Extras,
+    events: &[MatrixEvent],
+    now_ms: i64,
+) -> AppResult<Vec<Value>> {
+    assemble(conn, Some(viewer), extras, events, now_ms).await
+}
+
+/// Reads what the events need in batches and serializes them, for `viewer` if there is one.
+async fn assemble(
+    conn: &mut PgConnection,
+    viewer: Option<Viewer<'_>>,
     extras: &Extras,
     events: &[MatrixEvent],
     now_ms: i64,
@@ -146,16 +173,18 @@ pub(super) async fn render_with(
             .map(|event| (event.event_id.clone(), event))
             .collect()
     };
-    let state = StateContext::load(&mut *conn, Some(viewer.user_id), events).await?;
+    let user_id = viewer.map(|viewer| viewer.user_id);
+    let state = StateContext::load(&mut *conn, user_id, events).await?;
     let lookups = Lookups {
         versions: &versions,
         redactions: &redactions,
         state: &state,
         extras,
     };
+    let device_id = viewer.and_then(|viewer| viewer.device_id);
     events
         .iter()
-        .map(|event| render_one(event, &lookups, viewer.device_id, now_ms))
+        .map(|event| render_one(event, &lookups, device_id, now_ms))
         .collect()
 }
 

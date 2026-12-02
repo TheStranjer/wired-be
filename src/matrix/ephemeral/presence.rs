@@ -38,6 +38,10 @@ use crate::{
         scheduler::PeriodicJob,
     },
     matrix::{
+        appservice::{
+            AppServiceRegistry,
+            ephemeral::{presence_changed, wanted},
+        },
         federation::sender::Sender,
         sync::notifier::{MatrixNotifier, Wakeup},
     },
@@ -103,6 +107,8 @@ pub struct Presence<'a> {
     pub config: &'a MatrixConfig,
     /// Queues a change for the other servers; `None` sends nothing to them.
     pub sender: Option<Sender<'a>>,
+    /// The application services pushed a change; `None` pushes nothing.
+    pub app_services: Option<&'a AppServiceRegistry>,
 }
 
 impl<'a> Presence<'a> {
@@ -118,7 +124,15 @@ impl<'a> Presence<'a> {
             notifier,
             config,
             sender: None,
+            app_services: None,
         }
+    }
+
+    /// This component pushing its changes to the application services of `registry`.
+    #[must_use]
+    pub const fn with_app_services(mut self, registry: &'a AppServiceRegistry) -> Self {
+        self.app_services = Some(registry);
+        self
     }
 
     /// This component sending its changes to other servers through `sender`.
@@ -132,11 +146,13 @@ impl<'a> Presence<'a> {
     #[must_use]
     pub fn from_state(state: &'a AppState) -> Option<Self> {
         state.matrix.as_deref().map(|matrix| {
-            Self::new(&state.db, &matrix.notifier, &state.config.matrix).with_sender(Sender::new(
-                &state.db,
-                &matrix.federation,
-                &matrix.federation_permits,
-            ))
+            Self::new(&state.db, &matrix.notifier, &state.config.matrix)
+                .with_sender(Sender::new(
+                    &state.db,
+                    &matrix.federation,
+                    &matrix.federation_permits,
+                ))
+                .with_app_services(&matrix.app_services)
         })
     }
 
@@ -229,6 +245,17 @@ impl<'a> Presence<'a> {
         Ok(())
     }
 
+    /// Queues `user`'s presence, as of `now`, for the application services that want it.
+    async fn push_to_app_services(&self, user: &str, now: DateTime<Utc>) -> AppResult<()> {
+        if let Some(registry) = self.app_services
+            && wanted(registry)
+        {
+            let content = self.content_of(user, now).await?;
+            presence_changed(self.db, registry, user, &content).await;
+        }
+        Ok(())
+    }
+
     /// Tells the users who can see `user`'s presence, and other servers, that it changed at `now`.
     async fn announce(&self, user: &str, now: DateTime<Utc>, urgency: Urgency) -> AppResult<()> {
         let mut users = matrix_presence::peers(self.db, user, &self.config.server_name).await?;
@@ -237,6 +264,7 @@ impl<'a> Presence<'a> {
             users,
             rooms: Vec::new(),
         });
+        self.push_to_app_services(user, now).await?;
         self.on_presence_changed(user, now, urgency).await
     }
 

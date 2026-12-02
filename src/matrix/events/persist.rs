@@ -26,6 +26,9 @@
 //!    through `send_join` or `send_leave` ([`Dispatch::OnBehalfOfSender`]), to
 //!    every server but its sender's. An event with [`Dispatch::Withheld`] is
 //!    not queued.
+//!    A live event, local or remote, is also queued for the application
+//!    services interested in it
+//!    ([`appservice::push`](crate::matrix::appservice::push)).
 //! 6. A live event that makes a user join the room updates the device lists
 //!    (the `devices` submodule): the servers the join brings in learn a local
 //!    joiner's devices, and a remote user who newly shares a room with a
@@ -69,6 +72,7 @@ use super::{
 use crate::{
     error::{AppError, AppResult},
     matrix::{
+        appservice::push::{Subject, event_committed},
         push::actions::schedule as schedule_push,
         room_version::SupportedRoomVersion,
         state::StateMap,
@@ -434,6 +438,12 @@ pub async fn persist_with_context(
     notify(&job).await;
     if job.live() {
         schedule_push(state, &pdu.event_id).await;
+        let subject = Subject {
+            room_id: &pdu.room_id,
+            event_id: &pdu.event_id,
+            json: &json,
+        };
+        event_committed(state, &matrix.app_services, subject).await;
     }
     fanout::fan_out(&job).await;
     devices::after_join(&job).await;

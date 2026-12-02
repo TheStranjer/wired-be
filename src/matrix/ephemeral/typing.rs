@@ -40,6 +40,7 @@ use crate::{
         scheduler::PeriodicJob,
     },
     matrix::{
+        appservice::ephemeral::typing_changed,
         federation::edu::typing::send as send_typing,
         sync::notifier::{MatrixNotifier, Wakeup},
     },
@@ -220,6 +221,18 @@ pub const fn sweep_job() -> PeriodicJob {
     }
 }
 
+/// Tells the application services and the sleeping syncs that typists of `rooms` timed out.
+async fn announce_expired(state: &AppState, rooms: Vec<String>) {
+    for room_id in &rooms {
+        typing_changed(state, room_id).await;
+    }
+    if let Some(matrix) = state.matrix.as_deref()
+        && !rooms.is_empty()
+    {
+        wake_rooms(&matrix.notifier, rooms);
+    }
+}
+
 /// The job handler of [`KIND_SWEEP`]: runs [`sweep`] and wakes the rooms it changed.
 ///
 /// A failed pass is retried; the next minute's pass runs regardless, and
@@ -234,11 +247,7 @@ pub fn handle_sweep(state: AppState, _attempt: AttemptInfo, _args: Value) -> Han
             pruned = swept.pruned,
             "matrix typing sweep"
         );
-        if let Some(matrix) = state.matrix.as_deref()
-            && !swept.rooms.is_empty()
-        {
-            wake_rooms(&matrix.notifier, swept.rooms);
-        }
+        announce_expired(&state, swept.rooms).await;
         Ok(())
     })
 }

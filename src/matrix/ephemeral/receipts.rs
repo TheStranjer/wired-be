@@ -24,6 +24,7 @@ use tracing::warn;
 use crate::{
     error::{AppError, AppResult},
     matrix::{
+        appservice::ephemeral::{ReadReceipt, receipt_changed},
         error::MatrixError,
         federation::edu::receipt::send as send_receipt,
         sync::{
@@ -83,14 +84,23 @@ pub struct ReadMarkers {
     pub read_private: Option<String>,
 }
 
-/// Federation hook: a local user's public read receipt changed, at `ts`.
+/// Outbound hook: a local user's public read receipt changed, at `ts`.
 ///
 /// Sends an `m.receipt` EDU to the room's other servers (see
-/// [`federation::edu::receipt`](crate::matrix::federation::edu::receipt)). It
-/// is not called for private receipts or the fully-read marker, which never
-/// leave this server. A failure is logged, never returned: the receipt is
-/// stored and the client's request succeeds regardless.
+/// [`federation::edu::receipt`](crate::matrix::federation::edu::receipt)) and
+/// queues it for the application services that follow the room. It is not
+/// called for private receipts or the fully-read marker, which are never sent
+/// on. A failure is logged, never returned: the receipt is stored and the
+/// client's request succeeds regardless.
 pub async fn on_receipt(state: &AppState, request: &ReceiptRequest<'_>, ts: i64) {
+    let pushed = ReadReceipt {
+        room_id: request.room_id,
+        user_id: request.user_id,
+        event_id: request.event_id,
+        thread_id: request.thread_id,
+        ts,
+    };
+    receipt_changed(state, pushed).await;
     if let Err(error) = send_receipt(state, request, ts).await {
         warn!(
             room_id = request.room_id,

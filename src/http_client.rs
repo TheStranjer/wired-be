@@ -112,6 +112,17 @@ impl HttpClient {
         Self::configured(Some(user_agent), true, TOTAL_TIMEOUT, MAX_REDIRECTS)
     }
 
+    /// Builds a client for one endpoint the operator configured, wherever it is.
+    ///
+    /// The SSRF guard is off, so the endpoint may be on loopback or a private
+    /// network, and no redirect is followed, so only the host of the URL asked
+    /// for is ever reached. Never give it a URL from a user or a peer.
+    #[cfg(feature = "matrix")]
+    #[must_use]
+    pub(crate) fn for_operator_endpoint(user_agent: &str) -> Self {
+        Self::configured(Some(user_agent), true, TOTAL_TIMEOUT, 0)
+    }
+
     /// Builds the client a federation object fetch runs on: the same
     /// outbound rules as [`new`] (or [`new_for_tests`](Self::new_for_tests)
     /// when `allow_private` disables the SSRF guard), except that at most
@@ -525,6 +536,29 @@ mod tests {
             matches!(result, Err(HttpError::InvalidUrl)),
             "URL validation precedes the missing-client error, got {result:?}"
         );
+    }
+
+    #[cfg(feature = "matrix")]
+    #[tokio::test]
+    async fn an_operator_endpoint_client_reaches_loopback_but_follows_no_redirect() {
+        let listener = bind().await;
+        let url = url_for(&listener, "/ua");
+        let moved = url_for(&listener, "/moved");
+        let router = Router::new().route("/ua", get(echo_user_agent)).route(
+            "/moved",
+            get(async || axum::response::Redirect::temporary("/ua")),
+        );
+        let server = spawn_server(listener, router);
+        let client = HttpClient::for_operator_endpoint(TEST_UA);
+
+        let direct = client.get_limited(&url, &[], 1024).await.unwrap();
+        assert_eq!(direct.status, 200, "loopback is reachable");
+        let redirected = client.get_limited(&moved, &[], 1024).await;
+        assert!(
+            !matches!(&redirected, Ok(response) if response.status == 200),
+            "the redirect is not followed: {redirected:?}"
+        );
+        server.abort();
     }
 
     #[tokio::test]

@@ -8,7 +8,10 @@ use serde_json::Value;
 
 use crate::{
     error::{AppError, AppResult},
-    matrix::{events::builder::Pdu, state_handle::MatrixState, sync::notifier::Wakeup},
+    matrix::{
+        appservice::push::invite_received, events::builder::Pdu, state_handle::MatrixState,
+        sync::notifier::Wakeup,
+    },
     models::{
         matrix_event::{self, NewMatrixEvent},
         matrix_invite_room_state::{self, RemoteInvite},
@@ -99,5 +102,6 @@ pub(super) async fn record(
         users: vec![invite.invitee.to_owned()],
         rooms: Vec::new(),
     });
+    invite_received(state, &matrix.app_services, pdu, invite.room_state).await;
     Ok(())
 }

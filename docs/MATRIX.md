@@ -163,76 +163,23 @@ invited again, one who is joined or still invited just gets the event.
 
 ### Application services
 
-`WiredBE` loads the registration files of application services (bridges and
-bots), which may then use the client API and own their namespaces (below).
+`WiredBE` loads the registration files named by
+`MATRIX_APP_SERVICE_CONFIG_FILES` (bridges and bots), which may then use the
+client API, own their namespaces and are pushed what they follow.
+Registration, authentication, accounts, namespaces and what is pushed are in
+[`MATRIX_APPSERVICES.md`](MATRIX_APPSERVICES.md).
 
-`MATRIX_APP_SERVICE_CONFIG_FILES` is a comma-separated list of file paths (so a
-path cannot hold a comma); unset or empty means no application services. The
-files are read once, at startup, and a change needs a restart. They are the
-files Synapse loads through `app_service_config_files`, in YAML or JSON, with
-the fields of the "Registration" section of
-`../matrix-spec/content/application-service-api.md`:
-
-| Field | Notes |
-|---|---|
-| `id`, `as_token`, `hs_token` | required, non-empty strings, each unique across the files; the two tokens must differ |
-| `url` | required: an `http`/`https` URL, or `null` for no pushes |
-| `sender_localpart` | required: ASCII letters (either case), digits and `. _ = - / + ~` |
-| `namespaces` | required mapping; `users`, `aliases` and `rooms` are optional lists of `{exclusive, regex}` |
-| `rate_limited` | default `true` |
-| `protocols` | optional list of strings |
-| `receive_ephemeral`, `de.sorunome.msc2409.push_ephemeral`, `org.matrix.msc3202`, `io.element.msc4190` | optional booleans, default `false`; the two ephemeral flags are kept apart |
-
-Other keys are ignored. A namespace regex must match the whole identifier
-(Synapse only anchors the start), and is compiled by Rust's `regex` crate, which
-has no look-around or backreferences. The service's own user,
-`@sender_localpart:server_name`, is always in its user namespace, exclusively.
-Where several entries of one list match, the first decides exclusivity.
-
-A file that cannot be read or breaks a rule above stops the server with an
-error naming the file. Tokens are never logged, and error messages do not quote
-them.
-
-To point a bridge at `WiredBE`:
-
-1. Generate the registration with the bridge's own tool, giving the bridge
-   `WiredBE`'s public URL as the homeserver address and `MATRIX_SERVER_NAME` as
-   the homeserver domain.
-2. Put the file where the `WiredBE` process can read it and nobody else
-   unneeded can: it holds both tokens.
-3. Add its path to `MATRIX_APP_SERVICE_CONFIG_FILES` (with `matrix` in
-   `PROTOCOLS`) where the bridge's instructions say
-   `app_service_config_files` in `homeserver.yaml`, and restart.
-
-The registry is `MatrixState::app_services` (`src/matrix/appservice.rs`).
-
-**Authentication.** A service's `as_token` works on every client endpoint that
-takes an access token. It acts as the sender user (created on first use), or as
-`?user_id=`, which must be the sender or in its user namespaces and must exist
-(403 `M_FORBIDDEN` otherwise). `?device_id=` selects an existing device of that
-user (400 `M_UNKNOWN_DEVICE` otherwise). Without it there is no device: key
-upload and pushers answer 400 `M_MISSING_PARAM`, and `whoami` has no
-`device_id`. `MatrixUser::app_service` marks such a request.
-
-**Registration and login.** `POST /register` and `POST /login` take
-`"type": "m.login.application_service"` with the `as_token`: no user-interactive
-auth, no password or second factor, and registration works while closed.
-`inhibit_login` is honoured. Names outside the service's namespaces, or
-exclusive to another service, answer 400 `M_EXCLUSIVE`.
-
-**Its accounts** are internal `Application` accounts with the nickname
-`as.<service>.<digest>`, no password or email, only a Matrix identity, and
-`matrix_accounts.appservice_id` set. Like the instance actor they are left out
-of WebFinger, `/users/{nick}`, search, directories and admin listings, and
-nothing about them federates over `ActivityPub`.
-
-**Exclusive namespaces.** Everyone else gets 400 `M_EXCLUSIVE` from `/register`,
-`/register/available`, shared-secret registration, `PUT /directory/room/{alias}`
-and `createRoom`'s `room_alias_name`. Fedi registration of a nickname whose
-Matrix localpart is reserved fails as already taken.
-
-Not yet: events are not pushed to services, their requests are rate limited like
-anyone's, and timestamp massaging (`?ts=`) is ignored.
+**Delivery, retries, queue.** Events (and, when a registration asks,
+ephemeral data) for a service with a `url` wait in `matrix_appservice_outbox`.
+One `matrix.appservice_send` job per service, on `matrix_federation_out` (so it
+must be in `JOB_QUEUES`), sends them in order as
+`PUT {url}/_matrix/app/v1/transactions/{txnId}`, at most 100 events and 100
+ephemeral items per transaction and one transaction at a time. Transaction IDs
+increase per service (`matrix_appservice_streams`). A 2xx answer deletes the
+rows; otherwise the same rows are sent under the same ID after 2^n seconds
+(n up to 9), without limit: nothing is dropped. Startup and the minutely
+`matrix.appservice_sweep` schedule any queue without a job. Rows of a service
+that is no longer registered stay in the table.
 
 ### Libraries and room versions
 
@@ -554,6 +501,7 @@ src/
     synapse_admin.rs      # /_synapse/admin/v1/register: shared-secret registration (matrix_register_nonces); send_server_notice
     server_notices.rs     # server notices: the system account, per-user notice rooms (matrix_server_notice_rooms)
     appservice.rs         # application services: registration files, the registry, namespace checks
+    appservice/           # their accounts; interest, event and ephemeral queueing, transaction delivery (matrix_appservice_outbox)
     filter.rs             # client filters: parse (id or inline), match, limit, event_fields
     client.rs             # composes the client routers
     client/<area>.rs      # one router per client-API area
