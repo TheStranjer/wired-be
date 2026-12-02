@@ -132,6 +132,7 @@ below.
 | `MATRIX_SIGNING_KEY` | no | unset | The Matrix signing key in Synapse's `signing.key` format, `ed25519 <key_id> <base64 seed>`. When unset a key is generated and stored once. A secret |
 | `MATRIX_REGISTRATION` | no | follows the instance: `open` with `REGISTRATIONS_OPEN`, `token` with only `INVITES_ENABLED`, else `closed` | Policy for the Matrix `/register` endpoint: `open`, `token` or `closed` |
 | `MATRIX_REGISTRATION_SHARED_SECRET` | no | unset | Enables shared-secret admin registration when set. A secret, redacted in `Debug` |
+| `MATRIX_APP_SERVICE_CONFIG_FILES` | no | empty | Comma-separated paths of Matrix application service registration files (the ones Synapse lists in `app_service_config_files`). Read at startup; a missing or invalid file refuses startup. See "Application services" in `docs/MATRIX.md` |
 | `MATRIX_SERVER_NOTICES_LOCALPART` | no | unset | The localpart of the Matrix account server notices come from (lowercase letters, digits and `. _ = - / +`). Unset leaves server notices off; set, a WiredBE admin can send them with `POST /_synapse/admin/v1/send_server_notice` |
 | `MATRIX_SERVER_NOTICES_DISPLAY_NAME` | no | `Server Notices` | The display name of the server-notices account |
 | `MATRIX_SERVER_NOTICES_ROOM_NAME` | no | `Server Notices` | The name of each user's server-notices room |

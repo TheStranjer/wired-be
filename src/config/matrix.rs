@@ -4,7 +4,7 @@
 //! ignored, so a stray value is not an error and the config holds the
 //! defaults.
 
-use std::fmt;
+use std::{fmt, path::PathBuf};
 
 use crate::protocols::ProtocolId;
 
@@ -23,10 +23,11 @@ use super::{
     parse::{boolean, comma_list, number, trimmed},
     protocols::enabled_protocols,
     vars::{
-        MATRIX_FEDERATION_CONCURRENCY_VAR, MATRIX_FEDERATION_VAR, MATRIX_MAX_JOIN_MEMBERS_VAR,
-        MATRIX_PRESENCE_VAR, MATRIX_REGISTRATION_SHARED_SECRET_VAR, MATRIX_REGISTRATION_VAR,
-        MATRIX_SERVER_NAME_VAR, MATRIX_SIGNING_KEY_VAR, MATRIX_STATE_RES_CONCURRENCY_VAR,
-        MATRIX_TRUSTED_KEY_SERVERS_VAR, MATRIX_URL_PREVIEWS_VAR,
+        MATRIX_APP_SERVICE_CONFIG_FILES_VAR, MATRIX_FEDERATION_CONCURRENCY_VAR,
+        MATRIX_FEDERATION_VAR, MATRIX_MAX_JOIN_MEMBERS_VAR, MATRIX_PRESENCE_VAR,
+        MATRIX_REGISTRATION_SHARED_SECRET_VAR, MATRIX_REGISTRATION_VAR, MATRIX_SERVER_NAME_VAR,
+        MATRIX_SIGNING_KEY_VAR, MATRIX_STATE_RES_CONCURRENCY_VAR, MATRIX_TRUSTED_KEY_SERVERS_VAR,
+        MATRIX_URL_PREVIEWS_VAR,
     },
 };
 
@@ -113,6 +114,10 @@ pub struct MatrixConfig {
     /// The server-notices account and rooms, from the
     /// `MATRIX_SERVER_NOTICES_*` variables; `None` leaves server notices off.
     pub server_notices: Option<ServerNoticesConfig>,
+    /// The application service registration files, from
+    /// `MATRIX_APP_SERVICE_CONFIG_FILES`; empty when unset. They are read at
+    /// startup, not here.
+    pub app_service_config_files: Vec<PathBuf>,
 }
 
 impl MatrixConfig {
@@ -133,6 +138,7 @@ impl MatrixConfig {
             federation_concurrency: DEFAULT_MATRIX_FEDERATION_CONCURRENCY,
             state_res_concurrency: DEFAULT_MATRIX_STATE_RES_CONCURRENCY,
             server_notices: None,
+            app_service_config_files: Vec::new(),
         }
     }
 }
@@ -158,6 +164,7 @@ impl fmt::Debug for MatrixConfig {
             .field("federation_concurrency", &self.federation_concurrency)
             .field("state_res_concurrency", &self.state_res_concurrency)
             .field("server_notices", &self.server_notices)
+            .field("app_service_config_files", &self.app_service_config_files)
             .finish()
     }
 }
@@ -241,7 +248,17 @@ where
             DEFAULT_MATRIX_STATE_RES_CONCURRENCY,
         )?,
         server_notices: server_notices::read(lookup)?,
+        app_service_config_files: app_service_config_files(lookup),
     })
+}
+
+/// Reads `MATRIX_APP_SERVICE_CONFIG_FILES`, a comma list of file paths.
+fn app_service_config_files<F>(lookup: &F) -> Vec<PathBuf>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let raw = lookup(MATRIX_APP_SERVICE_CONFIG_FILES_VAR).unwrap_or_default();
+    comma_list(&raw).into_iter().map(PathBuf::from).collect()
 }
 
 /// The error for a bad value of `var`.
@@ -559,6 +576,30 @@ mod tests {
     }
 
     #[test]
+    fn app_service_config_files_are_a_comma_list_of_paths() {
+        let files = |value: &str| {
+            read(
+                &[(MATRIX_APP_SERVICE_CONFIG_FILES_VAR, value)],
+                Registration::Open,
+            )
+            .unwrap()
+            .app_service_config_files
+        };
+        let unset = read(&[], Registration::Open).unwrap();
+        assert!(unset.app_service_config_files.is_empty(), "unset");
+        assert!(files("").is_empty(), "empty");
+        assert!(files(" , ").is_empty(), "only separators");
+        assert_eq!(
+            files("/etc/wired/irc.yaml"),
+            [PathBuf::from("/etc/wired/irc.yaml")]
+        );
+        assert_eq!(
+            files(" /etc/wired/irc.yaml, telegram.yaml ,,hooks.json "),
+            ["/etc/wired/irc.yaml", "telegram.yaml", "hooks.json"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
     fn debug_hides_the_secrets() {
         let seed = STANDARD_NO_PAD.encode([7_u8; 32]);
         let key = format!("ed25519 a_x {seed}");
@@ -596,6 +637,7 @@ mod tests {
             (MATRIX_FEDERATION_CONCURRENCY_VAR, "0"),
             (MATRIX_STATE_RES_CONCURRENCY_VAR, "0"),
             (MATRIX_REGISTRATION_SHARED_SECRET_VAR, "hunter2"),
+            (MATRIX_APP_SERVICE_CONFIG_FILES_VAR, "bridge.yaml"),
         ]);
         assert_eq!(
             config.matrix,

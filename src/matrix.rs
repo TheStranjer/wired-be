@@ -13,6 +13,7 @@
 
 pub mod account_events;
 pub mod aliases;
+pub mod appservice;
 pub mod auth;
 pub mod avatar_sync;
 pub mod client;

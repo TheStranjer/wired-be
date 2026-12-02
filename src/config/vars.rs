@@ -369,6 +369,9 @@ pub const MATRIX_FEDERATION_CONCURRENCY_VAR: &str = "MATRIX_FEDERATION_CONCURREN
 /// Environment variable holding how many Matrix state-resolution or
 /// backfill jobs run at once.
 pub const MATRIX_STATE_RES_CONCURRENCY_VAR: &str = "MATRIX_STATE_RES_CONCURRENCY";
+/// Environment variable holding the comma-separated paths of the Matrix
+/// application service registration files.
+pub const MATRIX_APP_SERVICE_CONFIG_FILES_VAR: &str = "MATRIX_APP_SERVICE_CONFIG_FILES";
 /// Environment variable holding the localpart of the Matrix server-notices
 /// account; server notices are off while it is unset.
 pub const MATRIX_SERVER_NOTICES_LOCALPART_VAR: &str = "MATRIX_SERVER_NOTICES_LOCALPART";

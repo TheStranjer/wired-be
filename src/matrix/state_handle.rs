@@ -15,6 +15,7 @@ use crate::{
     error::{AppError, AppResult},
     http_client::HttpClient,
     matrix::{
+        appservice::AppServiceRegistry,
         federation::{
             acl::ServerAcls,
             backfill::Backfills,
@@ -63,18 +64,26 @@ pub struct MatrixState {
     pub backfills: Backfills,
     /// The rooms' server ACLs, read from their state and kept until they change.
     pub acls: ServerAcls,
+    /// The application services of `MATRIX_APP_SERVICE_CONFIG_FILES`.
+    pub app_services: AppServiceRegistry,
 }
 
 impl MatrixState {
     /// Builds the state for `config`, loading or creating the signing key.
     ///
-    /// Outbound federation requests go through `http`.
+    /// Outbound federation requests go through `http`. The application service
+    /// registration files are read first.
     ///
     /// # Errors
     ///
     /// As [`ServerSigningKey::load_or_create`]; [`AppError::Internal`] when
-    /// the DNS client cannot be built.
+    /// the DNS client cannot be built, or a registration file is refused (the
+    /// message names it, see [`AppServiceRegistry::load`]).
     pub async fn load(pool: &PgPool, config: &MatrixConfig, http: &HttpClient) -> AppResult<Self> {
+        let app_services =
+            AppServiceRegistry::load(&config.app_service_config_files, &config.server_name)
+                .await
+                .map_err(|err| AppError::Internal(err.to_string()))?;
         let signing_key = Arc::new(
             ServerSigningKey::load_or_create(
                 pool,
@@ -115,6 +124,7 @@ impl MatrixState {
             inbound,
             backfills: Backfills::new(config.state_res_concurrency),
             acls: ServerAcls::default(),
+            app_services,
         })
     }
 
@@ -157,6 +167,45 @@ mod tests {
             .expect("the state loads");
         assert_eq!(state.signing_key.server_name, config.server_name);
         assert!(state.signing_key.key_id.starts_with("ed25519:a_"));
+    }
+
+    /// `load` puts the configured registration files in the registry.
+    #[tokio::test]
+    async fn load_reads_the_app_service_files() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let mut config = crate::config::Config::for_tests().matrix;
+        let http = HttpClient::from(&crate::config::Config::for_tests());
+        let dir = tempfile::TempDir::new().expect("a temp dir");
+        let path = dir.path().join("bridge.yaml");
+        let registration = serde_json::json!({
+            "id": "bridge",
+            "url": null,
+            "as_token": "a",
+            "hs_token": "h",
+            "sender_localpart": "bot",
+            "namespaces": {},
+        });
+        std::fs::write(&path, registration.to_string()).expect("the registration is written");
+        config.app_service_config_files = vec![path];
+        let state = MatrixState::load(db.pool(), &config, &http)
+            .await
+            .expect("the state loads");
+        let service = state.app_services.by_id("bridge").expect("registered");
+        assert_eq!(service.sender, format!("@bot:{}", config.server_name));
+    }
+
+    /// `load` refuses a registration file it cannot use, naming it.
+    #[tokio::test]
+    async fn load_refuses_a_bad_app_service_file() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let mut config = crate::config::Config::for_tests().matrix;
+        let http = HttpClient::from(&crate::config::Config::for_tests());
+        let dir = tempfile::TempDir::new().expect("a temp dir");
+        config.app_service_config_files = vec![dir.path().join("absent.yaml")];
+        let err = MatrixState::load(db.pool(), &config, &http)
+            .await
+            .expect_err("the file is missing");
+        assert!(err.to_string().contains("absent.yaml"), "{err}");
     }
 
     /// `load` sizes the resolution permits by the configured concurrency, at least one.

@@ -161,6 +161,52 @@ invited again, one who is joined or still invited just gets the event.
 `POST /rooms/{roomId}/leave` while invited to a notices room is 403
 `M_CANNOT_LEAVE_SERVER_NOTICE_ROOM`; after joining, leaving is allowed.
 
+### Application services
+
+`WiredBE` loads the registration files of application services (bridges and
+bots), but nothing uses them yet: no endpoint accepts an `as_token`, no events
+are pushed and no namespace is reserved.
+
+`MATRIX_APP_SERVICE_CONFIG_FILES` is a comma-separated list of file paths (so a
+path cannot hold a comma); unset or empty means no application services. The
+files are read once, at startup, and a change needs a restart. They are the
+files Synapse loads through `app_service_config_files`, in YAML or JSON, with
+the fields of the "Registration" section of
+`../matrix-spec/content/application-service-api.md`:
+
+| Field | Notes |
+|---|---|
+| `id`, `as_token`, `hs_token` | required, non-empty strings, each unique across the files; the two tokens must differ |
+| `url` | required: an `http`/`https` URL, or `null` for no pushes |
+| `sender_localpart` | required: ASCII letters (either case), digits and `. _ = - / + ~` |
+| `namespaces` | required mapping; `users`, `aliases` and `rooms` are optional lists of `{exclusive, regex}` |
+| `rate_limited` | default `true` |
+| `protocols` | optional list of strings |
+| `receive_ephemeral`, `de.sorunome.msc2409.push_ephemeral`, `org.matrix.msc3202`, `io.element.msc4190` | optional booleans, default `false`; the two ephemeral flags are kept apart |
+
+Other keys are ignored. A namespace regex must match the whole identifier
+(Synapse only anchors the start), and is compiled by Rust's `regex` crate, which
+has no look-around or backreferences. The service's own user,
+`@sender_localpart:server_name`, is always in its user namespace, exclusively.
+Where several entries of one list match, the first decides exclusivity.
+
+A file that cannot be read or breaks a rule above stops the server with an
+error naming the file. Tokens are never logged, and error messages do not quote
+them.
+
+To point a bridge at `WiredBE`:
+
+1. Generate the registration with the bridge's own tool, giving the bridge
+   `WiredBE`'s public URL as the homeserver address and `MATRIX_SERVER_NAME` as
+   the homeserver domain.
+2. Put the file where the `WiredBE` process can read it and nobody else
+   unneeded can: it holds both tokens.
+3. Add its path to `MATRIX_APP_SERVICE_CONFIG_FILES` (with `matrix` in
+   `PROTOCOLS`) where the bridge's instructions say
+   `app_service_config_files` in `homeserver.yaml`, and restart.
+
+The registry is `MatrixState::app_services` (`src/matrix/appservice.rs`).
+
 ### Libraries and room versions
 
 `ruma` supplies IDs, event types, canonical JSON, signatures and state
@@ -480,6 +526,7 @@ src/
     uia.rs                # user-interactive auth sessions (matrix_uia_sessions) and stages
     synapse_admin.rs      # /_synapse/admin/v1/register: shared-secret registration (matrix_register_nonces); send_server_notice
     server_notices.rs     # server notices: the system account, per-user notice rooms (matrix_server_notice_rooms)
+    appservice.rs         # application services: registration files, the registry, namespace checks
     filter.rs             # client filters: parse (id or inline), match, limit, event_fields
     client.rs             # composes the client routers
     client/<area>.rs      # one router per client-API area

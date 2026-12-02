@@ -152,6 +152,7 @@ async fn state_knowing(pool: &PgPool, known: &ServerSigningKey) -> AppState {
         inbound: FederationHandlers::default(),
         acls: crate::matrix::federation::acl::ServerAcls::default(),
         backfills: Backfills::new(1),
+        app_services: crate::matrix::appservice::AppServiceRegistry::default(),
     }));
     state
 }
