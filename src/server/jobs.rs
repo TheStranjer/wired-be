@@ -119,9 +119,10 @@ mod tests {
     }
 
     /// The kinds `ActivityPub` owns, which only its adapter registers.
-    const ACTIVITYPUB_KINDS: [&str; 12] = [
+    const ACTIVITYPUB_KINDS: [&str; 13] = [
         crate::federation::delivery::KIND_DELIVER,
         crate::federation::dispatch::KIND_INCOMING,
+        crate::federation::forwarded::KIND_INCOMING_FORWARDED,
         crate::federation::dispatch::KIND_CLEANUP_RECEIVED,
         crate::federation::publisher::KIND_PUBLISH,
         services::federation_out::KIND_PUBLISH_UPDATE,

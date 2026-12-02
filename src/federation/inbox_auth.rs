@@ -45,11 +45,14 @@
 //!    the same window on `created`); on failure the actor is
 //!    refetched at most once per 60 s and the check retried, then 401
 //!    `Invalid signature`;
-//! 7. the activity's `actor` must equal the signer's `ap_id` — forwarded
-//!    activities authenticated by an `LD` signature are not supported and
-//!    are rejected the same way (401 `Signature actor does not match
-//!    activity actor`). A `Delete` of an actor that answers `410 Gone` and
-//!    is about itself is answered `202 Accepted` and dropped.
+//! 7. the activity's `actor` must equal the signer's `ap_id`, except that a
+//!    `Create`, `Update` or `Delete` naming another `http(s)` actor is
+//!    accepted as *forwarded* ([`SignedActivity::forwarded`]): its body is
+//!    unproven, and [`crate::federation::forwarded`] checks it against the
+//!    object's origin before acting (no `LD` signature is read). Every
+//!    other mismatch is 401 `Signature actor does not match activity
+//!    actor`. A `Delete` of an actor that answers `410 Gone` and is about
+//!    itself is answered `202 Accepted` and dropped.
 //!
 //! Every failure is an [`AppError`], rendered by [`InboxAuthError`]; the
 //! request body is never logged.
@@ -93,7 +96,7 @@ pub use error::InboxAuthError;
 
 use body::{declares_json_type, parse_json_body, read_limited};
 use signer::resolve_signer;
-use verify::{require_containment, require_unblocked, verify_signature};
+use verify::{Containment, require_containment, require_unblocked, verify_signature};
 
 /// 413 body when the inbox body passes the `INBOX_MAX_BYTES` cap.
 const PAYLOAD_TOO_LARGE: &str = "Payload too large";
@@ -112,8 +115,8 @@ const UNKNOWN_KEY: &str = "Unknown key";
 /// 401 body when the cryptographic check fails against the stored and the
 /// refetched key alike.
 const INVALID_SIGNATURE: &str = "Invalid signature";
-/// 401 body when the activity's `actor` is not the authenticated signer:
-/// `LD`-signature forwarding is not supported yet.
+/// 401 body when the activity's `actor` is not the authenticated signer and
+/// the activity is not one a peer may forward.
 const ACTOR_MISMATCH: &str = "Signature actor does not match activity actor";
 /// 403 body when the signer's host is on a reject list — the instance's
 /// own table or the [`mrf`](crate::federation::mrf) domain lists.
@@ -150,6 +153,10 @@ pub struct SignedActivity {
     /// The `users` row of the actor whose key signed the request: a local
     /// row, or a mirror this request fetched or refreshed.
     pub signer: User,
+    /// Whether the signer passed on another actor's activity (step 7).
+    ///
+    /// [`json`](Self::json) is then only a claim to check at its origin.
+    pub forwarded: bool,
 }
 
 /// The parts of the received request the signature steps read, grouped to
@@ -220,7 +227,14 @@ async fn authenticate(
             json: &json,
         };
         match authenticate_with(state, &inbound, &body).await {
-            Ok(signer) => return Ok(SignedActivity { body, json, signer }),
+            Ok((signer, containment)) => {
+                return Ok(SignedActivity {
+                    body,
+                    json,
+                    signer,
+                    forwarded: containment == Containment::Forwarded,
+                });
+            }
             Err(InboxAuthError::Discarded) => return Err(InboxAuthError::Discarded),
             // The first failure is the one reported: it belongs to the
             // signature a peer presents first (cavage before RFC 9421).
@@ -240,7 +254,7 @@ async fn authenticate_with(
     state: &AppState,
     inbound: &Inbound<'_>,
     body: &Bytes,
-) -> Result<User, InboxAuthError> {
+) -> Result<(User, Containment), InboxAuthError> {
     let key_id = inbound.parsed.key_id();
     require_unblocked(state, key_id).await?;
     inbound
@@ -249,8 +263,8 @@ async fn authenticate_with(
         .map_err(|_err| InboxAuthError::invalid_digest())?;
     let signer = resolve_signer(state, key_id, inbound.json).await?;
     let signer = verify_signature(state, inbound, signer).await?;
-    require_containment(inbound.json, &signer)?;
-    Ok(signer)
+    let containment = require_containment(inbound.json, &signer)?;
+    Ok((signer, containment))
 }
 
 #[cfg(test)]
@@ -318,6 +332,52 @@ mod tests {
         .await;
         assert_eq!(mirror_reply.status, StatusCode::OK, "the second delivery");
         assert_eq!(hits.load(Ordering::SeqCst), 1, "answered from the mirror");
+        server.abort();
+    }
+
+    /// Another actor's `Delete`, validly signed by the forwarder, comes out
+    /// flagged as forwarded with the forwarder as the signer.
+    #[tokio::test]
+    async fn a_forwarded_delete_is_flagged_with_the_forwarder_as_signer() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let listener = bind().await;
+        let base = origin(&listener);
+        let ap_id = format!("{base}/users/alice");
+        let server = spawn(
+            listener,
+            peer_app(peer(base.clone(), FIXTURE_PUBLIC_PKCS1_PEM.to_owned())),
+        );
+        let app = inbox_app(test_state(pool.clone()));
+
+        let body = serde_json::json!({
+            "id": "https://origin.example/objects/1#delete",
+            "type": "Delete",
+            "actor": "https://origin.example/users/xena",
+            "object": "https://origin.example/objects/1",
+        })
+        .to_string()
+        .into_bytes();
+        let answer = send(
+            &app,
+            &deliver(
+                &format!("{ap_id}#main-key"),
+                FIXTURE_PRIVATE_PKCS1_PEM,
+                &body,
+            ),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "accepted: {}", answer.error);
+        assert_eq!(
+            answer.json.get("forwarded"),
+            Some(&Value::Bool(true)),
+            "flagged as forwarded"
+        );
+        assert_eq!(
+            answer.json.get("signer").and_then(Value::as_str),
+            Some(format!("alice@{}", base.strip_prefix("http://").expect("http base")).as_str()),
+            "the forwarder is the signer"
+        );
         server.abort();
     }
 

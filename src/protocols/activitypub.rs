@@ -21,6 +21,7 @@
 //!
 //! - `federator.deliver` ([`federation::delivery::KIND_DELIVER`])
 //! - `federator.incoming` ([`federation::dispatch::KIND_INCOMING`])
+//! - `federator.incoming_forwarded` ([`federation::forwarded::KIND_INCOMING_FORWARDED`])
 //! - `federation.cleanup_received` ([`federation::dispatch::KIND_CLEANUP_RECEIVED`])
 //! - `federator.publish` ([`federation::publisher::KIND_PUBLISH`])
 //! - `polls.publish_update` ([`services::federation_out::KIND_PUBLISH_UPDATE`])
@@ -106,6 +107,10 @@ const ACTIVITYPUB_JOB_HANDLERS: &[(&str, HandlerFn)] = &[
     (
         federation::dispatch::KIND_INCOMING,
         federation::dispatch::handle,
+    ),
+    (
+        federation::forwarded::KIND_INCOMING_FORWARDED,
+        federation::forwarded::handle,
     ),
     (
         federation::publisher::KIND_PUBLISH,

@@ -10,13 +10,13 @@ use serde_json::Value;
 use tracing::debug;
 
 use super::{
-    Inbound, InboxAuthError,
+    DELETE_TYPE, Inbound, InboxAuthError,
     signer::{is_self_delete, key_refetch_allowed},
 };
 use crate::{
     federation::{
         fetch_actor::{FetchError, refresh_user},
-        json::value_or_id,
+        json::{first_type, http_host, value_or_id},
         policy::{host_refused, signer_host},
         signature::verify::SignedRequestParts,
     },
@@ -125,15 +125,49 @@ fn verifies(inbound: &Inbound<'_>, request: &SignedRequestParts<'_>, public_pem:
         .is_ok()
 }
 
-/// Step 7 of the [module docs](super): the activity's `actor` (string or
-/// object id) must name the authenticated signer's `ap_id`. An absent
-/// `actor` names nobody and fails the same way; forwarding authenticated
-/// by an `LD` signature is not supported yet, so a different server's
-/// activity cannot pass either.
-pub(super) fn require_containment(json: &Value, signer: &User) -> Result<(), InboxAuthError> {
+/// Whose activity a validly signed delivery carries (step 7).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Containment {
+    /// The activity's `actor` is the signer.
+    Own,
+    /// Another actor's `Create`, `Update` or `Delete`, passed on by the
+    /// signer: nothing in its body is proven.
+    Forwarded,
+}
+
+/// The activity types a peer forwards, each checkable by refetching its object.
+const FORWARDED_TYPES: [&str; 3] = ["Create", "Update", DELETE_TYPE];
+
+/// Step 7 of the [module docs](super): whose activity the signer delivered.
+///
+/// An `actor` (string or object id) naming the signer's `ap_id` is
+/// [`Containment::Own`]. A `Create`, `Update` or `Delete` naming another
+/// `http(s)` actor is [`Containment::Forwarded`]: the signature vouches for
+/// the forwarder only, so the claim must be checked against the object's
+/// origin before it is acted on (see [`crate::federation::forwarded`]).
+///
+/// # Errors
+///
+/// 401 for every other mismatch, an absent `actor` included.
+pub(super) fn require_containment(
+    json: &Value,
+    signer: &User,
+) -> Result<Containment, InboxAuthError> {
     let claimed_actor = json.get("actor").and_then(value_or_id);
     if claimed_actor.as_deref() == Some(signer.ap_id.as_str()) {
-        return Ok(());
+        return Ok(Containment::Own);
+    }
+    let forwardable = json
+        .get("type")
+        .and_then(first_type)
+        .is_some_and(|kind| FORWARDED_TYPES.contains(&kind.as_str()));
+    if forwardable && claimed_actor.as_deref().and_then(http_host).is_some() {
+        debug!(
+            signer = %signer.ap_id,
+            claimed = %claimed_actor.as_deref().unwrap_or_default(),
+            "inbox activity was forwarded; its origin has to confirm it"
+        );
+        return Ok(Containment::Forwarded);
     }
     debug!(
         signer = %signer.ap_id,
@@ -170,9 +204,11 @@ mod tests {
     use axum::http::StatusCode;
     use serde_json::json;
 
+    use super::{Containment, require_containment};
     use crate::{
+        error::AppError,
         federation::inbox_auth::{
-            ACTOR_MISMATCH, INVALID_SIGNATURE, REJECTED,
+            ACTOR_MISMATCH, INVALID_SIGNATURE, InboxAuthError, REJECTED,
             test_support::{
                 LOOPBACK_HOST, ROTATED_PRIVATE_PEM, ROTATED_PUBLIC_PEM, STALE_KEY_PEM, activity,
                 bind, block_domain, deliver, inbox_app, origin, peer, peer_app, seed_remote_user,
@@ -314,8 +350,49 @@ mod tests {
         server.abort();
     }
 
-    /// A signature that authenticates alice cannot post as anyone else:
-    /// `LD`-signature forwarding is not supported yet.
+    /// The signer's own activity is `Own`; another actor's `Create`,
+    /// `Update` or `Delete` is `Forwarded`; any other mismatch stays the 401.
+    #[tokio::test]
+    async fn containment_tells_own_forwarded_and_refused_apart() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let ap_id = "https://remote.example/users/alice";
+        seed_remote_user(&pool, ap_id, STALE_KEY_PEM).await;
+        let signer = get_by_ap_id(&pool, ap_id).await.unwrap().unwrap();
+        let other = "https://elsewhere.example/users/mallory";
+
+        let own = require_containment(&json!({"type": "Follow", "actor": ap_id}), &signer);
+        assert!(matches!(own, Ok(Containment::Own)), "the signer's own");
+        for (kind, actor) in [
+            ("Create", json!(other)),
+            ("Update", json!(other)),
+            ("Delete", json!({"id": other})),
+        ] {
+            let outcome = require_containment(&json!({"type": kind, "actor": actor}), &signer);
+            assert!(
+                matches!(outcome, Ok(Containment::Forwarded)),
+                "a {kind} by {actor} is forwarded"
+            );
+        }
+        for refused in [
+            json!({"type": "Follow", "actor": other}),
+            json!({"type": "Delete", "actor": "urn:uuid:1234"}),
+            json!({"type": "Delete"}),
+        ] {
+            let error =
+                require_containment(&refused, &signer).expect_err("not a forwardable mismatch");
+            assert!(
+                matches!(
+                    &error,
+                    InboxAuthError::Rejected(AppError::Unauthorized(message))
+                        if message == ACTOR_MISMATCH
+                ),
+                "{refused} is the 401: {error}"
+            );
+        }
+    }
+
+    /// A signature that authenticates alice cannot follow as anyone else.
     #[tokio::test]
     async fn an_activity_by_another_actor_is_rejected() {
         let db = crate::test_db::test_db().await.expect("test database slot");

@@ -145,7 +145,13 @@
 //! synchronously: the [`SignedActivity`] extractor authenticates the
 //! delivery, the handler enqueues exactly one `federator.incoming` job —
 //! deduplicated on the activity's id, so redelivery queues it once — and
-//! answers `202` with an empty body. A personal inbox belongs to a live
+//! answers `202` with an empty body. A `Create`, `Update` or `Delete`
+//! naming another actor than the signer was forwarded: it is queued as a
+//! `federator.incoming_forwarded` job instead, which confirms it at its
+//! origin before processing it ([`crate::federation::forwarded`]); any
+//! other type naming another actor is the 401.
+//!
+//! A personal inbox belongs to a live
 //! local account or the delivery is the plain 404; an activity without a
 //! string `id`, a string `type` and an `actor` is the ticket's 400. While
 //! `FEDERATION_ENABLED` is off all three routes refuse every delivery with
