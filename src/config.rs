@@ -78,7 +78,7 @@ pub use self::{
     federation_types::*,
     frontend::*,
     integrations::*,
-    matrix::{MatrixConfig, MatrixRegistration, MatrixSigningKey},
+    matrix::{MatrixConfig, MatrixRegistration, MatrixSigningKey, ServerNoticesConfig},
     model::*,
     protocols::EnabledProtocols,
     token_ttl::{TokenTier, TokenTtls, ttl_secs_valid},

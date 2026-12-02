@@ -78,7 +78,7 @@ pub(super) async fn change_membership(
         "ban" => membership::ban(state, &change, extra).await?,
         "leave" if own => {
             let room = slot.room_id;
-            membership::leave_room(state, room, change.sender, change.reason, extra).await?;
+            membership::leave_room(state, caller, room, change.reason, extra).await?;
         }
         "leave" => membership::remove(state, &change, extra).await?,
         "join" if own => {

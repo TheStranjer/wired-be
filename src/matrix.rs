@@ -30,6 +30,7 @@ pub mod oauth_register;
 pub mod push;
 pub mod rate_limit;
 pub mod room_version;
+pub mod server_notices;
 pub mod signing;
 pub mod signing_key;
 pub mod state;

@@ -34,6 +34,8 @@ mod federation_public_rooms;
 mod federation_transactions;
 /// Leaving rooms and rejecting invites, through the client and federation endpoints.
 mod leaving;
+/// Server notices: the admin send endpoint, the notices room and the leave rule.
+mod server_notices;
 
 /// The test configuration with `PROTOCOLS` set to `protocols`.
 ///

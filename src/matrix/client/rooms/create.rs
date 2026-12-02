@@ -97,6 +97,26 @@ async fn create_room(
     Ok(Json(json!({ "room_id": room_id })))
 }
 
+/// Creates the room `body` describes, a `POST /createRoom` body, with `creator` as its creator.
+///
+/// The caller is the server itself (server notices), so no request is
+/// checked and no rate limit counted. Returns the new room's ID.
+///
+/// # Errors
+///
+/// 400 `M_BAD_JSON` for a body that is no `createRoom` body, otherwise as
+/// `POST /createRoom`.
+pub(in crate::matrix) async fn create_room_as(
+    state: &AppState,
+    creator: &str,
+    body: Value,
+) -> Result<String, MatrixError> {
+    let parsed = serde_json::from_value::<CreateRoomBody>(body)
+        .map_err(|err| MatrixError::bad_json(&format!("Invalid createRoom body: {err}")))?;
+    let layout = plan::plan(&parsed, creator, None)?;
+    make_room(state, &SystemEventClock, creator, &layout).await
+}
+
 /// The full alias the request's `room_alias_name` asks for, once it is valid and free.
 ///
 /// # Errors

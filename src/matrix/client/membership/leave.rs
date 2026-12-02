@@ -27,13 +27,37 @@ use crate::{
         },
         federation::leaves::reject::reject_remote_invite,
         json::MatrixJsonOrEmpty,
+        server_notices::cannot_leave,
     },
-    models::{matrix_invite_room_state, matrix_room_state},
+    models::{matrix_invite_room_state, matrix_room_state, matrix_server_notice_room},
     state::AppState,
 };
 
 /// The `m.room.member` event type.
 const MEMBER: &str = "m.room.member";
+
+/// Refuses the rejection of an invite to the caller's server-notices room.
+///
+/// Leaving that room after joining it is allowed, and so is leaving any other.
+///
+/// # Errors
+///
+/// 403 `M_CANNOT_LEAVE_SERVER_NOTICE_ROOM` while the caller is invited to their notices room.
+async fn refuse_notice_invite_reject(
+    state: &AppState,
+    caller: &MatrixUser,
+    room_id: &str,
+) -> Result<(), MatrixError> {
+    if !matrix_server_notice_room::is_notice_room(&state.db, caller.user.id, room_id).await? {
+        return Ok(());
+    }
+    let membership =
+        matrix_room_state::membership_of(&state.db, room_id, caller.user_id.as_str()).await?;
+    if membership.is_some_and(|row| row.membership == "invite") {
+        return Err(cannot_leave());
+    }
+    Ok(())
+}
 
 /// `POST /v3/rooms/{roomId}/leave`: the caller leaves the room or rejects its invite.
 ///
@@ -48,14 +72,7 @@ pub(super) async fn leave(
     MatrixJsonOrEmpty(body): MatrixJsonOrEmpty<Map<String, Value>>,
 ) -> Result<Json<Value>, MatrixError> {
     let reason = reason_of(&body)?;
-    leave_room(
-        &state,
-        &room_id,
-        caller.user_id.as_str(),
-        reason.as_deref(),
-        Map::new(),
-    )
-    .await?;
+    leave_room(&state, &caller, &room_id, reason.as_deref(), Map::new()).await?;
     Ok(Json(json!({})))
 }
 
@@ -68,12 +85,14 @@ pub(super) async fn leave(
 /// As [`leave`].
 pub(in crate::matrix::client) async fn leave_room(
     state: &AppState,
+    caller: &MatrixUser,
     room_id: &str,
-    user_id: &str,
     reason: Option<&str>,
     extra: Map<String, Value>,
 ) -> Result<(), MatrixError> {
+    let user_id = caller.user_id.as_str();
     if local_room_version(&state.db, room_id).await?.is_some() {
+        refuse_notice_invite_reject(state, caller, room_id).await?;
         leave_known_room(state, room_id, user_id, reason, extra).await?;
     } else if let Some(invite) = matrix_invite_room_state::get(&state.db, room_id, user_id).await? {
         reject_remote_invite(state, &invite).await?;
