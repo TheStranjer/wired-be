@@ -90,5 +90,36 @@ so it may be on loopback or a private network; redirects are not followed.
   service follows, and `m.presence` of users who share a room with a user of
   its namespaces. A waiting typing or presence item is replaced by a newer one.
 
-Not yet: service requests are rate limited like anyone's, and timestamp
-massaging (`?ts=`) is ignored.
+**User and alias queries** let a service create things lazily. Looking up a
+local user that does not exist but is in a service's user namespaces (profile
+`GET`s, federation `query/profile`, invites, local or federated) first calls
+`GET {url}/_matrix/app/v1/users/{userId}`. Resolving a missing local alias in
+its alias namespaces (`GET /directory/room/{alias}`, joins by alias, federation
+`query/directory`) calls `GET {url}/_matrix/app/v1/rooms/{alias}`. On a 200 the
+lookup is read again. Anything else, or no answer within 10 seconds, is "not
+found". Existing users and aliases, every service's sender, services without a
+`url` and `/register/available` cause no query.
+
+**Ping.** `POST /_matrix/client/v1/appservice/{appserviceId}/ping` with that
+service's `as_token` and an optional `transaction_id` posts it to
+`{url}/_matrix/app/v1/ping` and answers `{"duration_ms": N}`. Any other caller
+gets 403. Errors: 400 `M_URL_NOT_SET`, 502 `M_CONNECTION_FAILED`, 504
+`M_CONNECTION_TIMEOUT` (30 seconds), and 502 `M_BAD_STATUS` with `status` and
+`body`.
+
+**Timestamps.** On a service's `PUT /rooms/{roomId}/send/…` and `…/state/…`,
+`?ts=<milliseconds>` becomes the event's `origin_server_ts`; a value that is not
+an integer from 0 to 2^53-1 is 400 `M_INVALID_PARAM`. Other callers' `ts` is
+ignored.
+
+**Rate limits.** A service registered `rate_limited: false` skips the per-user
+`matrix_*` buckets when it authenticates with its `as_token`. The registration
+and login buckets count per client address and still apply. With `true`, or
+without the key, it is limited like a user.
+
+**Room directory.** `PUT
+/directory/list/appservice/{networkId}/{roomId}` with `{"visibility":
+"public"|"private"}` (services only) lists or unlists a room under the service's
+network (`matrix_appservice_room_list`). `/publicRooms` shows these rooms for
+`third_party_instance_id` `<appserviceId>|<networkId>`, or together with the
+main list for `include_all_networks: true`; giving both is 400.

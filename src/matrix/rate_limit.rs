@@ -15,6 +15,9 @@
 //! Registration and login are counted per client address, every other
 //! bucket per user (the user behind a valid bearer token, else the client
 //! address). Allowed responses carry no extra headers.
+//!
+//! A request with the `as_token` of an application service registered
+//! `rate_limited: false` is not counted in the per-user buckets.
 
 use std::{future::Future, pin::Pin};
 
@@ -89,9 +92,21 @@ fn limiter(ctx: State<MatrixLimited>, request: Request, next: Next) -> LimiterFu
     Box::pin(throttle(ctx.0, request, next))
 }
 
+/// Whether `bearer` is the `as_token` of a service that is not rate limited.
+fn is_unlimited_service(app: &AppState, bearer: Option<&str>) -> bool {
+    app.matrix
+        .as_deref()
+        .zip(bearer)
+        .and_then(|(matrix, token)| matrix.app_services.by_as_token(token))
+        .is_some_and(|service| !service.rate_limited.get())
+}
+
 /// Counts one request: run it when it fits or nothing limits it, else refuse it.
 async fn throttle(ctx: MatrixLimited, request: Request, next: Next) -> Response {
     let who = Who::of(&ctx.app, &request);
+    if ctx.keying == Keying::Subject && is_unlimited_service(&ctx.app, who.bearer()) {
+        return next.run(request).await;
+    }
     match count(&ctx.app, ctx.bucket, ctx.keying, who).await {
         Verdict::Refused(decision) => {
             MatrixError::limit_exceeded(LIMIT_MESSAGE, decision.reset_secs.saturating_mul(1000))

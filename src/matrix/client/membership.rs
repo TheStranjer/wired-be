@@ -279,7 +279,7 @@ async fn send(
     Ok(pdu)
 }
 
-/// Sends an `m.room.member` event for `user_id`, sent by `user_id`, and stores it.
+/// Sends an `m.room.member` event for `user_id`, sent by `user_id`, stamped by `clock`.
 ///
 /// # Errors
 ///
@@ -288,13 +288,14 @@ async fn send(
 /// `M_UNKNOWN` for a server fault.
 async fn send_membership(
     state: &AppState,
+    clock: &dyn EventClock,
     room_id: &str,
     user_id: &str,
     content: &Value,
 ) -> Result<(), MatrixError> {
     let pdu = build_event(
         state,
-        &SystemEventClock,
+        clock,
         &BuildRequest {
             room_id,
             sender: user_id,
@@ -445,10 +446,11 @@ pub(in crate::matrix::client) async fn invite_with(
 /// 403 `M_FORBIDDEN` when the auth rules refuse the ban.
 pub(in crate::matrix::client) async fn ban(
     state: &AppState,
+    clock: &dyn EventClock,
     change: &Change<'_>,
     extra: Map<String, Value>,
 ) -> Result<(), MatrixError> {
-    send(state, &SystemEventClock, Action::Ban, change, extra)
+    send(state, clock, Action::Ban, change, extra)
         .await
         .map(drop)
 }
@@ -463,6 +465,7 @@ pub(in crate::matrix::client) async fn ban(
 /// the auth rules refuse the change.
 pub(in crate::matrix::client) async fn remove(
     state: &AppState,
+    clock: &dyn EventClock,
     change: &Change<'_>,
     extra: Map<String, Value>,
 ) -> Result<(), MatrixError> {
@@ -473,9 +476,7 @@ pub(in crate::matrix::client) async fn remove(
     } else {
         Action::Kick
     };
-    send(state, &SystemEventClock, action, change, extra)
-        .await
-        .map(drop)
+    send(state, clock, action, change, extra).await.map(drop)
 }
 
 /// The optional `reason` of a request body.

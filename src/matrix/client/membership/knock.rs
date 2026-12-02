@@ -35,6 +35,7 @@ use crate::{
         auth::{MatrixUser, deny_if_suspended},
         client::profile::{LocalProfile, local_profile},
         error::MatrixError,
+        events::clock::{EventClock, SystemEventClock},
         federation::knocks::remote::{KnockRequest, knock_remote},
         json::MatrixJsonOrEmpty,
     },
@@ -90,12 +91,14 @@ async fn server_is_in(state: &AppState, room_id: &str) -> Result<bool, MatrixErr
 /// Sends the caller's knock event for a room this server is in.
 async fn knock_in_room(
     state: &AppState,
+    clock: &dyn EventClock,
     caller: &MatrixUser,
     room_id: &str,
     content: Map<String, Value>,
 ) -> Result<(), MatrixError> {
     send_membership(
         state,
+        clock,
         room_id,
         caller.user_id.as_str(),
         &Value::Object(content),
@@ -129,7 +132,7 @@ pub(super) async fn knock(
     let profile = local_profile(&state, user_id).await?;
     let content = knock_fields(profile, reason, Map::new());
     if server_is_in(&state, &room_id).await? {
-        knock_in_room(&state, &caller, &room_id, content).await?;
+        knock_in_room(&state, &SystemEventClock, &caller, &room_id, content).await?;
         return Ok(Json(json!({ "room_id": room_id })));
     }
     let request = KnockRequest {
@@ -154,6 +157,7 @@ pub(super) async fn knock(
 /// the room, or the room's rules refuse the knock.
 pub(in crate::matrix::client) async fn knock_here(
     state: &AppState,
+    clock: &dyn EventClock,
     caller: &MatrixUser,
     change: &Change<'_>,
     extra: Map<String, Value>,
@@ -167,7 +171,7 @@ pub(in crate::matrix::client) async fn knock_here(
     let profile = local_profile(state, change.target).await?;
     let reason = change.reason.map(str::to_owned);
     let content = knock_fields(profile, reason, extra);
-    knock_in_room(state, caller, change.room_id, content).await
+    knock_in_room(state, clock, caller, change.room_id, content).await
 }
 
 #[cfg(test)]

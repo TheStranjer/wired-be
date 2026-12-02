@@ -51,6 +51,7 @@ use url::form_urlencoded;
 use super::send_membership;
 use crate::{
     matrix::{
+        appservice::query,
         auth::{MatrixUser, deny_if_suspended},
         client::{
             directory::alias,
@@ -58,7 +59,10 @@ use crate::{
             upgrade_state::copy_after_join,
         },
         error::MatrixError,
-        events::builder::room_version_of,
+        events::{
+            builder::room_version_of,
+            clock::{EventClock, SystemEventClock},
+        },
         federation::{
             joins::restricted::{Joining, Voucher, room_is_restricted, voucher},
             partial_state::{MEMBERS_WAIT, wait_for_replay},
@@ -67,7 +71,7 @@ use crate::{
         json::MatrixJsonOrEmpty,
     },
     models::{
-        matrix_partial_state, matrix_room_alias,
+        matrix_partial_state,
         matrix_room_state::{self, MatrixMembership},
     },
     state::AppState,
@@ -162,8 +166,9 @@ fn unknown_alias(alias: &str) -> MatrixError {
 
 /// Resolves `target`, an alias, to a room and the servers it lists.
 ///
-/// This server's own aliases are in the database; another server's are asked
-/// of that server, which needs federation.
+/// This server's own aliases are in the database, and a missing one of an
+/// application service's namespace is asked of it ([`query::alias`]); another
+/// server's are asked of that server, which needs federation.
 ///
 /// # Errors
 ///
@@ -177,7 +182,7 @@ async fn resolve_alias(
     let parsed = alias::parse(target)?;
     let server = parsed.server.to_owned();
     if server == state.config.matrix.server_name {
-        let row = matrix_room_alias::get(&state.db, target)
+        let row = query::alias(state, target)
             .await?
             .ok_or_else(|| unknown_alias(target))?;
         return Ok(Destination {
@@ -320,6 +325,7 @@ async fn join(
         return Ok(Json(json!({ "room_id": joined })));
     }
     let local = LocalJoin {
+        clock: &SystemEventClock,
         caller,
         room_id: &room_id,
         existing: existing.as_ref(),
@@ -331,6 +337,8 @@ async fn join(
 
 /// A join of a room this server is in.
 struct LocalJoin<'a> {
+    /// What stamps the join event.
+    clock: &'a dyn EventClock,
     /// The user who joins.
     caller: &'a MatrixUser,
     /// The room.
@@ -350,6 +358,7 @@ async fn join_in_room(
     body: JoinBody,
 ) -> Result<(), MatrixError> {
     let LocalJoin {
+        clock,
         caller,
         room_id,
         existing,
@@ -361,7 +370,7 @@ async fn join_in_room(
     let authoriser = authoriser_for(state, room_id, caller, existing).await?;
     let content = with_authoriser(join_content(profile, body.reason, body.extra), authoriser);
     let user_id = caller.user_id.as_str();
-    send_membership(state, room_id, user_id, &content).await?;
+    send_membership(state, clock, room_id, user_id, &content).await?;
     copy_after_join(state, user_id, room_id).await;
     Ok(())
 }
@@ -376,6 +385,7 @@ async fn join_in_room(
 /// refuse the join; see [`join_in_room`].
 pub(in crate::matrix::client) async fn join_here(
     state: &AppState,
+    clock: &dyn EventClock,
     caller: &MatrixUser,
     room_id: &str,
     body: JoinBody,
@@ -387,6 +397,7 @@ pub(in crate::matrix::client) async fn join_here(
     }
     let profile = local_profile(state, caller.user_id.as_str()).await?;
     let local = LocalJoin {
+        clock,
         caller,
         room_id,
         existing: existing.as_ref(),

@@ -21,6 +21,18 @@ impl EventClock for SystemEventClock {
     }
 }
 
+/// The clock of one request: the instant it asked for, else the wall clock.
+///
+/// An application service sets the instant with `?ts=` ("timestamp massaging").
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RequestClock(pub Option<i64>);
+
+impl EventClock for RequestClock {
+    fn now_ms(&self) -> i64 {
+        self.0.unwrap_or_else(|| SystemEventClock.now_ms())
+    }
+}
+
 /// An [`EventClock`] that always reads the same instant.
 #[derive(Clone, Copy, Debug)]
 pub struct FixedEventClock(pub i64);
@@ -41,6 +53,15 @@ mod tests {
             FixedEventClock(1_700_000_000_000).now_ms(),
             1_700_000_000_000,
             "the fixed clock does not move"
+        );
+    }
+
+    #[test]
+    fn a_request_clock_reads_what_was_asked_else_the_wall_clock() {
+        assert_eq!(RequestClock(Some(5)).now_ms(), 5, "the asked instant");
+        assert!(
+            RequestClock::default().now_ms() > 1_700_000_000_000,
+            "the wall clock"
         );
     }
 

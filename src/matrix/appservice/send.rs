@@ -27,10 +27,12 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use tracing::warn;
 
-use super::AppService;
+use super::{
+    AppService,
+    request::{self, Call},
+};
 use crate::{
     error::{AppError, AppResult},
-    http_client::{DEFAULT_RESPONSE_BYTES, HttpClient, RequestSpec, user_agent},
     jobs::{
         AttemptInfo, HandlerFuture, JobError, JobErrorExt as _, QUEUE_MATRIX_BACKGROUND,
         QUEUE_MATRIX_FEDERATION_OUT, parse_args, scheduler::PeriodicJob,
@@ -171,28 +173,14 @@ async fn put(
     let Some(url) = &service.url else {
         return Err("the service has no url".to_owned());
     };
-    // The registered URL is the operator's choice, and bridges usually listen
-    // on loopback or a private network: only it is exempt from the SSRF guard.
-    let client = HttpClient::for_operator_endpoint(&user_agent(
-        &state.config.base_url,
-        state.config.contact_email.as_deref(),
-    ));
     let target = format!("{}{SEND_PATH}{txn_id}", url.as_str().trim_end_matches('/'));
-    let authorization = format!("Bearer {}", service.hs_token);
-    let headers = [
-        ("authorization", authorization.as_str()),
-        ("content-type", "application/json"),
-    ];
-    let request = RequestSpec {
-        method: Method::PUT,
+    let call = Call {
+        method: &Method::PUT,
         url: &target,
-        headers: &headers,
-        body: Some(body.to_string().into_bytes()),
-        max_bytes: DEFAULT_RESPONSE_BYTES,
-        timeout: Some(SEND_TIMEOUT),
+        body: Some(body),
+        timeout: SEND_TIMEOUT,
     };
-    let response = client
-        .execute(request)
+    let response = request::send(state, service, call)
         .await
         .map_err(|err| err.to_string())?;
     if (200..300).contains(&response.status) {

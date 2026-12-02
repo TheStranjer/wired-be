@@ -14,7 +14,7 @@ use axum::{
 };
 use serde_json::{Map, Value, json};
 
-use super::reason_of;
+use super::{Change, reason_of};
 use crate::{
     matrix::{
         auth::MatrixUser,
@@ -22,7 +22,7 @@ use crate::{
         events::{
             builder::{BuildRequest, build_event, local_room_version},
             check::Verdict,
-            clock::SystemEventClock,
+            clock::{EventClock, SystemEventClock},
             persist::{PersistOptions, PersistOutcome, persist_event},
         },
         federation::leaves::reject::{reject_remote_invite, rescind_remote_knock},
@@ -76,28 +76,36 @@ pub(super) async fn leave(
     MatrixJsonOrEmpty(body): MatrixJsonOrEmpty<Map<String, Value>>,
 ) -> Result<Json<Value>, MatrixError> {
     let reason = reason_of(&body)?;
-    leave_room(&state, &caller, &room_id, reason.as_deref(), Map::new()).await?;
+    let change = Change {
+        room_id: &room_id,
+        sender: caller.user_id.as_str(),
+        target: caller.user_id.as_str(),
+        reason: reason.as_deref(),
+    };
+    leave_room(&state, &SystemEventClock, &caller, &change, Map::new()).await?;
     Ok(Json(json!({})))
 }
 
-/// Has `user_id` leave `room_id`, or reject its invite.
+/// Has the caller leave `change.room_id`, or reject its invite.
 ///
-/// The `extra` fields go into the leave event's content.
+/// The `extra` fields go into the leave event's content, and `clock` stamps the
+/// event this server builds.
 ///
 /// # Errors
 ///
 /// As [`leave`].
 pub(in crate::matrix::client) async fn leave_room(
     state: &AppState,
+    clock: &dyn EventClock,
     caller: &MatrixUser,
-    room_id: &str,
-    reason: Option<&str>,
+    change: &Change<'_>,
     extra: Map<String, Value>,
 ) -> Result<(), MatrixError> {
     let user_id = caller.user_id.as_str();
+    let room_id = change.room_id;
     if local_room_version(&state.db, room_id).await?.is_some() {
         refuse_notice_invite_reject(state, caller, room_id).await?;
-        leave_known_room(state, room_id, user_id, reason, extra).await?;
+        leave_known_room(state, clock, change, extra).await?;
     } else if let Some(invite) = matrix_invite_room_state::get(&state.db, room_id, user_id).await? {
         reject_remote_invite(state, &invite).await?;
     } else if let Some(knock) = current_remote_knock(state, room_id, user_id).await? {
@@ -136,11 +144,11 @@ fn leave_content(reason: Option<&str>, mut extra: Map<String, Value>) -> Value {
 /// Leaves a room this server holds, with a leave event of its own.
 async fn leave_known_room(
     state: &AppState,
-    room_id: &str,
-    user_id: &str,
-    reason: Option<&str>,
+    clock: &dyn EventClock,
+    change: &Change<'_>,
     extra: Map<String, Value>,
 ) -> Result<(), MatrixError> {
+    let (room_id, user_id) = (change.room_id, change.sender);
     let membership = matrix_room_state::membership_of(&state.db, room_id, user_id).await?;
     match membership.as_ref().map(|row| row.membership.as_str()) {
         Some("join" | "invite" | "knock") => {}
@@ -148,10 +156,10 @@ async fn leave_known_room(
         Some(_) => return Err(MatrixError::forbidden("You are banned from this room")),
         None => return Err(MatrixError::not_found("You are not in this room")),
     }
-    let content = leave_content(reason, extra);
+    let content = leave_content(change.reason, extra);
     let pdu = build_event(
         state,
-        &SystemEventClock,
+        clock,
         &BuildRequest {
             room_id,
             sender: user_id,

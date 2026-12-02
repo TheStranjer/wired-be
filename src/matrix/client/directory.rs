@@ -25,6 +25,8 @@
 //!   with the power to send `m.room.canonical_alias`; others get 403.
 //!
 //! The room directory lists the rooms published in `matrix_rooms.is_public`.
+//! An application service also publishes rooms under its networks with
+//! `PUT /directory/list/appservice/{networkId}/{roomId}`.
 //!
 //! - `GET /directory/list/room/{roomId}` needs no token; `PUT` is for a
 //!   joined user with the power to send `m.room.canonical_alias`, or a
@@ -57,6 +59,7 @@ use serde_json::{Value, json};
 
 use crate::{
     matrix::{
+        appservice::query,
         auth::{MatrixUser, deny_if_suspended},
         error::MatrixError,
         events::clock::SystemEventClock,
@@ -81,6 +84,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/v3/directory/list/room/{room_id}",
             get(listing::get_visibility).put(listing::set_visibility),
+        )
+        .route(
+            "/v3/directory/list/appservice/{network_id}/{room_id}",
+            put(listing::set_appservice_visibility),
         )
         .route(
             "/v3/publicRooms",
@@ -136,6 +143,9 @@ async fn resolve_remote_alias(
 
 /// The room an alias of this server names, and the servers in it, ours first.
 ///
+/// An application service is first asked to create a missing alias of its
+/// namespace ([`query::alias`]).
+///
 /// # Errors
 ///
 /// 400 `M_INVALID_PARAM` for a string that is not an alias; 404
@@ -146,7 +156,7 @@ pub async fn local_target(state: &AppState, raw: &str) -> Result<AliasTarget, Ma
     if !is_ours(state, parsed.server) {
         return Err(unknown_alias(raw));
     }
-    let row = matrix_room_alias::get(&state.db, raw)
+    let row = query::alias(state, raw)
         .await?
         .ok_or_else(|| unknown_alias(raw))?;
     let joined = matrix_room_state::joined_servers(&state.db, &row.room_id).await?;

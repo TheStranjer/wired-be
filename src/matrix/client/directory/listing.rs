@@ -13,7 +13,11 @@ use serde_json::{Value, json};
 use super::alias;
 use crate::{
     matrix::{auth::MatrixUser, error::MatrixError, json::MatrixJson},
-    models::{matrix_room, user::admin::Role},
+    models::{
+        matrix_public_room::{self, Listing},
+        matrix_room,
+        user::admin::Role,
+    },
     state::AppState,
 };
 
@@ -77,6 +81,41 @@ pub(super) async fn set_visibility(
         ));
     }
     let _changed = matrix_room::set_public(&state.db, &room_id, public).await?;
+    Ok(Json(json!({})))
+}
+
+/// The body of `PUT /directory/list/appservice/{networkId}/{roomId}`.
+#[derive(Debug, Deserialize)]
+pub(super) struct AppServiceVisibilityBody {
+    /// `public` or `private`.
+    visibility: String,
+}
+
+/// `PUT /v3/directory/list/appservice/{networkId}/{roomId}`: lists a room under a network.
+///
+/// Only for an application service, which edits its own lists: anyone else is
+/// 403 `M_FORBIDDEN`. An unknown room is 404 `M_NOT_FOUND`.
+pub(super) async fn set_appservice_visibility(
+    State(state): State<AppState>,
+    caller: MatrixUser,
+    Path((network_id, room_id)): Path<(String, String)>,
+    MatrixJson(body): MatrixJson<AppServiceVisibilityBody>,
+) -> Result<Json<Value>, MatrixError> {
+    let Some(appservice_id) = caller.app_service.as_deref() else {
+        return Err(MatrixError::forbidden(
+            "Only appservices can edit the appservice published room list",
+        ));
+    };
+    let public = wants_public(Some(&body.visibility))?;
+    if matrix_room::is_public(&state.db, &room_id).await?.is_none() {
+        return Err(unknown_room(&room_id));
+    }
+    let listing = Listing {
+        appservice: appservice_id,
+        network: &network_id,
+        room: &room_id,
+    };
+    matrix_public_room::set_listed(&state.db, &listing, public).await?;
     Ok(Json(json!({})))
 }
 

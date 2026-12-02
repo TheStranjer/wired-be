@@ -16,7 +16,7 @@ use crate::{
         auth::MatrixUser,
         client::membership::{self, Change, JoinBody},
         error::MatrixError,
-        events::clock::SystemEventClock,
+        events::clock::EventClock,
     },
     models::matrix_room_state,
     state::AppState,
@@ -45,6 +45,9 @@ fn extra_keys(content: &Map<String, Value>) -> Map<String, Value> {
 
 /// Changes the membership of the slot's user as the caller, and returns the new event's ID.
 ///
+/// `clock` stamps the event this server builds; one that ends a remote invite
+/// or knock goes through the other server and keeps its own time.
+///
 /// # Errors
 ///
 /// 400 `M_BAD_JSON` for a `membership` that is missing or unknown, 400
@@ -52,6 +55,7 @@ fn extra_keys(content: &Map<String, Value>) -> Map<String, Value> {
 /// for a change the membership endpoints or the auth rules refuse.
 pub(super) async fn change_membership(
     state: &AppState,
+    clock: &dyn EventClock,
     caller: &MatrixUser,
     slot: &Slot<'_>,
     content: &Map<String, Value>,
@@ -70,21 +74,16 @@ pub(super) async fn change_membership(
     let own = change.sender == change.target;
     let extra = extra_keys(content);
     match kind {
-        "invite" => {
-            membership::invite_with(state, &SystemEventClock, &change, &target, extra).await?;
-        }
-        "ban" => membership::ban(state, &change, extra).await?,
-        "leave" if own => {
-            let room = slot.room_id;
-            membership::leave_room(state, caller, room, change.reason, extra).await?;
-        }
-        "leave" => membership::remove(state, &change, extra).await?,
+        "invite" => membership::invite_with(state, clock, &change, &target, extra).await?,
+        "ban" => membership::ban(state, clock, &change, extra).await?,
+        "leave" if own => membership::leave_room(state, clock, caller, &change, extra).await?,
+        "leave" => membership::remove(state, clock, &change, extra).await?,
         "join" if own => {
             let body = JoinBody::from_content(content)?;
-            membership::join_here(state, caller, slot.room_id, body).await?;
+            membership::join_here(state, clock, caller, slot.room_id, body).await?;
         }
         "join" => return Err(MatrixError::forbidden(JOIN_FOR_OTHER_MESSAGE)),
-        _ => membership::knock_here(state, caller, &change, extra).await?,
+        _ => membership::knock_here(state, clock, caller, &change, extra).await?,
     }
     matrix_room_state::current_state_event(&state.db, slot.room_id, slot.kind, slot.state_key)
         .await?
