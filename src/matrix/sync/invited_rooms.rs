@@ -57,7 +57,10 @@ fn stripped(event: &MatrixEvent) -> Result<Value, MatrixError> {
 }
 
 /// The stripped state of a room this server holds, as of the invite event `invite_id`.
-async fn local_state(ctx: &SyncContext<'_>, invite_id: &str) -> Result<Vec<Value>, MatrixError> {
+pub(super) async fn local_state(
+    ctx: &SyncContext<'_>,
+    invite_id: &str,
+) -> Result<Vec<Value>, MatrixError> {
     let mut conn = ctx.state.db.acquire().await.map_err(AppError::from)?;
     let state = matrix_state_group::state_for_event(&mut conn, invite_id, StateAt::After)
         .await?
@@ -80,20 +83,24 @@ async fn local_state(ctx: &SyncContext<'_>, invite_id: &str) -> Result<Vec<Value
 
 /// The stripped state an inviting server sent with `invite`.
 fn remote_state(invite: &RemoteInvite) -> Vec<Value> {
-    invite
-        .invite_room_state
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
+    stripped_list(&invite.invite_room_state)
 }
 
-/// The stripped invite event of `row`: the stored event, else one made from the row.
-async fn invite_event(ctx: &SyncContext<'_>, row: &MatrixMembership) -> Result<Value, MatrixError> {
+/// The events of a stored list of stripped state events; empty when it is not a list.
+pub(super) fn stripped_list(list: &Value) -> Vec<Value> {
+    list.as_array().cloned().unwrap_or_default()
+}
+
+/// The stripped member event of `row`: the stored event, else one made from the row.
+pub(super) async fn invite_event(
+    ctx: &SyncContext<'_>,
+    row: &MatrixMembership,
+) -> Result<Value, MatrixError> {
     if let Some(event) = matrix_event::get(&ctx.state.db, &row.event_id).await? {
         return stripped(&event);
     }
     let mut content = Map::new();
-    drop(content.insert("membership".to_owned(), json!("invite")));
+    drop(content.insert("membership".to_owned(), json!(row.membership)));
     for (key, value) in [
         ("displayname", &row.display_name),
         ("avatar_url", &row.avatar_url),
@@ -111,7 +118,7 @@ async fn invite_event(ctx: &SyncContext<'_>, row: &MatrixMembership) -> Result<V
 }
 
 /// Whether `events` already hold the member event of `user_id`.
-fn has_member_event(events: &[Value], user_id: &str) -> bool {
+pub(super) fn has_member_event(events: &[Value], user_id: &str) -> bool {
     events.iter().any(|event| {
         event.get("type").and_then(Value::as_str) == Some("m.room.member")
             && event.get("state_key").and_then(Value::as_str) == Some(user_id)

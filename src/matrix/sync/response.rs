@@ -99,7 +99,7 @@ pub async fn build_response(ctx: &SyncContext<'_>) -> Result<SyncResponse, Matri
         joined_rooms: build_joined_rooms(ctx).await?,
         invited_rooms: build_invited_rooms(ctx).await?,
         left_rooms: build_left_rooms(ctx).await?,
-        knocked_rooms: build_knocked_rooms(ctx),
+        knocked_rooms: build_knocked_rooms(ctx).await?,
         presence: build_presence_events(ctx).await?,
         account_data: build_global_account_data(ctx).await?,
         to_device: to_device.events,

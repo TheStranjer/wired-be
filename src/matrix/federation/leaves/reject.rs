@@ -1,12 +1,13 @@
-//! Rejecting a local user's invite to a room this server is not in.
+//! Rejecting a local user's invite to, or rescinding their knock on, a room this server is not in.
 //!
 //! This server has no state of such a room, so it cannot build a leave event
 //! itself. [`reject_remote_invite`] has the inviting server take the leave
-//! (`make_leave`, then `send_leave`, see [`remote`](super::remote)). When that
-//! server cannot be reached, or refuses, the invite is still rejected here
-//! alone, with a leave event signed by this server, which the spec allows; the
-//! failure is logged. Either way the user's membership becomes `leave` and
-//! the stored invite is dropped.
+//! (`make_leave`, then `send_leave`, see [`remote`](super::remote)), and
+//! [`rescind_remote_knock`] has the server that took the knock do the same.
+//! When that server cannot be reached, or refuses, the invite or knock is
+//! still ended here alone, with a leave event signed by this server, which
+//! the spec allows; the failure is logged. Either way the user's membership
+//! becomes `leave` and the stored invite or knock is dropped.
 
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,7 @@ use crate::{
     models::{
         matrix_event::{self, NewMatrixEvent},
         matrix_invite_room_state::{self, RemoteInvite},
+        matrix_knock_room_state::{self, RemoteKnock},
         matrix_room_state::{StateChange, apply_current_state_delta},
     },
     state::AppState,
@@ -29,13 +31,15 @@ use crate::{
 /// The `m.room.member` event type.
 const MEMBER: &str = "m.room.member";
 
-/// The leave of the invited user through the server that invited them.
+/// The leave of the invited user through `destination`, the server that invited them.
 ///
 /// The error is what went wrong, for the log.
-async fn through_inviter(matrix: &MatrixState, invite: &RemoteInvite) -> Result<Pdu, String> {
-    let destination = invite
-        .inviting_server()
-        .ok_or_else(|| "the sender of the invite has no server name".to_owned())?;
+async fn through(
+    matrix: &MatrixState,
+    destination: Option<&str>,
+    invite: &RemoteInvite,
+) -> Result<Pdu, String> {
+    let destination = destination.ok_or_else(|| "there is no server to ask".to_owned())?;
     leave_through(matrix, destination, &invite.room_id, &invite.user_id)
         .await
         .map_err(|error| error.to_string())
@@ -52,18 +56,48 @@ async fn through_inviter(matrix: &MatrixState, invite: &RemoteInvite) -> Result<
 /// [`AppError::Internal`] when Matrix is not enabled or the leave event
 /// cannot be built; any database failure arrives as [`AppError::Database`].
 pub async fn reject_remote_invite(state: &AppState, invite: &RemoteInvite) -> AppResult<()> {
+    reject_through(state, invite, invite.inviting_server()).await
+}
+
+/// Rescinds `knock`, a local user's knock on a room this server is not in.
+///
+/// The server that took the knock is asked to take the leave, as for a
+/// rejected invite; if that fails, the knock is rescinded here alone and the
+/// failure is logged. The user's waiting `/sync` is woken once the membership
+/// has changed.
+///
+/// # Errors
+///
+/// As [`reject_remote_invite`].
+pub async fn rescind_remote_knock(state: &AppState, knock: &RemoteKnock) -> AppResult<()> {
+    let stand_in = RemoteInvite {
+        room_id: knock.room_id.clone(),
+        user_id: knock.user_id.clone(),
+        sender: knock.user_id.clone(),
+        event_id: knock.event_id.clone(),
+        invite_room_state: knock.knock_room_state.clone(),
+    };
+    reject_through(state, &stand_in, Some(&knock.server)).await
+}
+
+/// Has `destination` take the leave of the user of `invite`, or leaves here alone.
+async fn reject_through(
+    state: &AppState,
+    invite: &RemoteInvite,
+    destination: Option<&str>,
+) -> AppResult<()> {
     let matrix = state
         .matrix
         .as_deref()
         .ok_or_else(|| AppError::Internal("Matrix is not enabled".to_owned()))?;
-    let pdu = match through_inviter(matrix, invite).await {
+    let pdu = match through(matrix, destination, invite).await {
         Ok(pdu) => pdu,
         Err(failure) => {
             warn!(
                 room_id = %invite.room_id,
                 user_id = %invite.user_id,
                 error = %failure,
-                "the inviting server could not take the leave; rejecting the invite locally"
+                "the resident server could not take the leave; leaving locally"
             );
             local_rejection(&matrix.signing_key, invite, matrix.federation.now_ms())
                 .map_err(|error| AppError::Internal(format!("no local leave event: {error}")))?
@@ -112,6 +146,9 @@ async fn record_rejection(state: &AppState, invite: &RemoteInvite, pdu: &Pdu) ->
     };
     apply_current_state_delta(&mut tx, &invite.room_id, &[slot]).await?;
     matrix_invite_room_state::delete(&mut *tx, &invite.room_id, &invite.user_id)
+        .await
+        .map(drop)?;
+    matrix_knock_room_state::delete(&mut *tx, &invite.room_id, &invite.user_id)
         .await
         .map(drop)?;
     tx.commit().await?;
