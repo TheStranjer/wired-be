@@ -1,7 +1,8 @@
 //! The inbox routes of the `ActivityPub` router: the three shared `POST`s
 //! (`/inbox`, `/internal/fetch/inbox`, `/relay/inbox`) and the personal
 //! `POST /users/{nickname}/inbox`, each answering an authenticated
-//! delivery with exactly one queued [`KIND_INCOMING`] job, beside the
+//! delivery with exactly one queued job ([`KIND_INCOMING`], or
+//! [`KIND_INCOMING_FORWARDED`] for a forwarded activity), beside the
 //! owner's C2S `GET /users/{nickname}/inbox` — Pleroma's `read_inbox`.
 
 use axum::{
@@ -19,6 +20,7 @@ use crate::{
     federation::{
         collections,
         dispatch::{KIND_INCOMING, dedupe_key, synthesize_id},
+        forwarded::KIND_INCOMING_FORWARDED,
         inbox_auth::{InboxAuthError, SignedActivity},
         json::first_type,
         note::{create_activity_json, load_note_context, note_json},
@@ -75,8 +77,9 @@ pub(super) async fn user_inbox(
 /// 400/401/403/413/415 answers, and the accepted-and-dropped `Delete` of a
 /// gone actor, live in [`crate::federation::inbox_auth`]), then the owner
 /// check of a personal inbox (`Some(nickname)`), then the activity's
-/// sanity, then exactly one [`KIND_INCOMING`] job and the 202. Nothing is
-/// ever processed here: the worker runs it.
+/// sanity, then exactly one job and the 202: [`KIND_INCOMING`], or
+/// [`KIND_INCOMING_FORWARDED`] for another actor's activity the signer
+/// passed on. Nothing is ever processed here: the worker runs it.
 async fn inbox_answer(
     state: &AppState,
     owner_nickname: Option<&str>,
@@ -90,7 +93,11 @@ async fn inbox_answer(
     let owner_id = inbox_owner_id(state, owner_nickname).await?;
     give_idless_activity_an_id(&mut activity);
     let activity_id = require_activity_fields(&activity.json)?;
-    enqueue_incoming(state, &activity, owner_id, activity_id).await?;
+    if activity.forwarded {
+        enqueue_forwarded(state, &activity, owner_id, activity_id).await?;
+    } else {
+        enqueue_incoming(state, &activity, owner_id, activity_id).await?;
+    }
     Ok(StatusCode::ACCEPTED.into_response())
 }
 
@@ -138,8 +145,9 @@ fn give_idless_activity_an_id(activity: &mut SignedActivity) {
 
 /// The quick sanity every authenticated activity must pass: a string
 /// `id`, a string `type` and an `actor`, or the ticket's 400. The
-/// [`SignedActivity`] extractor has already made `actor` a fact (it must
-/// name the signer), and the one id-less document the fediverse accepts —
+/// [`SignedActivity`] extractor has already settled `actor` (it names the
+/// signer, or the activity is flagged as forwarded), and the one id-less
+/// document the fediverse accepts —
 /// Mastodon's `Delete` of an actor this instance never saw — was answered
 /// `202` and dropped inside the extractor, so anything failing here
 /// describes no activity the dispatcher could fold. Returns the `id` for
@@ -173,19 +181,60 @@ async fn enqueue_incoming(
 ) -> AppResult<()> {
     let identity = dedupe_key(&activity.json).unwrap_or_else(|| activity_id.to_owned());
     let unique_key = format!("{INCOMING_UNIQUE_PREFIX}:{identity}");
+    let args = json!({
+        "activity": activity.json,
+        "signer_id": activity.signer.id,
+        "inbox_owner": owner_id,
+    });
+    enqueue_delivery(state, KIND_INCOMING, args, &unique_key, activity_id).await
+}
+
+/// Queues a forwarded `activity` to be checked at its origin.
+///
+/// One [`KIND_INCOMING_FORWARDED`] job carrying the activity's JSON, the
+/// forwarder's id and the local owner's id, on the same queue and budget as
+/// [`enqueue_incoming`], deduplicated on `incoming:forwarded:{id}`.
+async fn enqueue_forwarded(
+    state: &AppState,
+    activity: &SignedActivity,
+    owner_id: Option<Uuid>,
+    activity_id: &str,
+) -> AppResult<()> {
+    let unique_key = format!("{INCOMING_UNIQUE_PREFIX}:forwarded:{activity_id}");
+    let args = json!({
+        "activity": activity.json,
+        "forwarder_id": activity.signer.id,
+        "inbox_owner": owner_id,
+    });
+    enqueue_delivery(
+        state,
+        KIND_INCOMING_FORWARDED,
+        args,
+        &unique_key,
+        activity_id,
+    )
+    .await
+}
+
+/// Writes one delivery's job of `kind` on [`QUEUE_FEDERATOR_INCOMING`].
+///
+/// A duplicate of a still-live job is swallowed.
+async fn enqueue_delivery(
+    state: &AppState,
+    kind: &str,
+    args: Value,
+    unique_key: &str,
+    activity_id: &str,
+) -> AppResult<()> {
     let queued = enqueue(
         &state.db,
         NewJob {
             queue: QUEUE_FEDERATOR_INCOMING,
-            kind: KIND_INCOMING,
-            args: json!({
-                "activity": activity.json,
-                "signer_id": activity.signer.id,
-                "inbox_owner": owner_id,
-            }),
+            kind,
+            args,
             run_at: None,
             max_attempts: Some(INCOMING_MAX_ATTEMPTS),
-            unique_key: Some(&unique_key),
+            unique_key: Some(unique_key),
         },
     )
     .await?;

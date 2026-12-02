@@ -71,8 +71,10 @@ async fn relay_actor(State(peer): State<Peer>) -> Response {
 }
 
 /// `GET /objects/{name}`: whatever shaped document [`MockPeer::serve_note`]
-/// put at that name, and otherwise the peer's own public `Note` by `author`.
+/// put at that name, `410 Gone` after [`MockPeer::serve_gone`], and otherwise
+/// the peer's own public `Note` by `author`.
 async fn note(State(peer): State<Peer>, Path(name): Path<String>) -> Response {
+    let _earlier = peer.note_fetches.fetch_add(1, Ordering::SeqCst);
     let served = {
         let shelf = peer.notes.lock().expect("the notes lock");
         shelf
@@ -80,6 +82,9 @@ async fn note(State(peer): State<Peer>, Path(name): Path<String>) -> Response {
             .cloned()
             .unwrap_or_else(|| canned_note(&peer, &name))
     };
+    if served.is_null() {
+        return StatusCode::GONE.into_response();
+    }
     document_response(&served, AP_CONTENT_TYPE)
 }
 

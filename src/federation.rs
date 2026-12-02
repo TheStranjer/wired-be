@@ -28,7 +28,9 @@
 //! handlers, whose code lives beside it in [`handlers`]: [`handlers::actor`]
 //! folds the inbound `Update` and `Delete` of a remote account, and the
 //! create/note tickets add their files to that module's registry as they
-//! arrive. [`mrf`] is that handler's policy pipeline: the filter chain
+//! arrive. [`forwarded`] stands in front of it for the activities a peer
+//! passes on for another actor: it confirms them at their origin first.
+//! [`mrf`] is that handler's policy pipeline: the filter chain
 //! of [`MrfPolicy`](mrf::MrfPolicy) policies configured by the `mrf`
 //! instance setting — the no-op stage and [`mrf::simple`], the domain
 //! lists that reject, quarantine and strip by origin host — with further
@@ -68,6 +70,7 @@ pub mod featured_pins;
 pub mod featured_tags;
 pub mod fetch_actor;
 pub mod fetch_object;
+pub mod forwarded;
 pub mod handlers;
 pub mod inbox_auth;
 pub mod json;

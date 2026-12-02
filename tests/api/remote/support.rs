@@ -7,6 +7,7 @@ mod peer;
 mod routes;
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -128,8 +129,10 @@ struct Peer {
     /// under [`MockPeer::rotate_keys`] while the capture keeps recording.
     key: Arc<Mutex<Arc<KeyPair>>>,
     /// The shaped documents `GET /objects/{name}` answers by `name`, in
-    /// place of the canned public note.
+    /// place of the canned public note; a `null` one answers `410 Gone`.
     notes: NoteShelf,
+    /// How many `GET /objects/{name}` requests arrived.
+    note_fetches: Arc<AtomicUsize>,
     /// The activity ids each actor's outbox lists, by nickname, oldest
     /// first — paged by `GET /users/{nick}/outbox`.
     outbox: OutboxIds,

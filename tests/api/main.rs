@@ -340,6 +340,10 @@ mod federation_status;
 /// Filters over HTTP (`/api/v1/filters`).
 mod filters;
 
+/// Forwarded activities (`src/federation/forwarded.rs`): another actor's
+/// `Create`, `Update` or `Delete`, confirmed at its origin.
+mod forwarded_activities;
+
 /// Favourites (`/api/v1/statuses/{id}/favourite`, `…/favourited_by` and `/favourites`).
 mod favourites;
 

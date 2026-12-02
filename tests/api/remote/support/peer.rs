@@ -27,6 +27,7 @@ impl MockPeer {
             script: Arc::new(Mutex::new(VecDeque::new())),
             key: Arc::new(Mutex::new(Arc::new(peer_keys().clone()))),
             notes: Arc::new(Mutex::new(HashMap::new())),
+            note_fetches: Arc::new(AtomicUsize::new(0)),
             outbox: Arc::new(Mutex::new(HashMap::new())),
         };
         let app = router(peer.clone());
@@ -196,6 +197,26 @@ impl MockPeer {
     pub fn serve_note(&self, name: &str, document: Value) {
         let mut served = self.peer.notes.lock().expect("the notes lock");
         let _previous: Option<Value> = served.insert(name.to_owned(), document);
+    }
+
+    /// Asks `GET /objects/{name}` to answer `410 Gone` from now on.
+    ///
+    /// That is how this peer plays an object it has deleted.
+    ///
+    /// # Panics
+    ///
+    /// If the notes lock is poisoned, which only a panicking handler leaves
+    /// behind.
+    pub fn serve_gone(&self, name: &str) {
+        self.serve_note(name, Value::Null);
+    }
+
+    /// How many `GET /objects/{name}` requests this peer has answered.
+    ///
+    /// This is how a test says "and nothing was fetched".
+    #[must_use]
+    pub fn note_fetches(&self) -> usize {
+        self.peer.note_fetches.load(Ordering::SeqCst)
     }
 
     /// Script the next `times` inbox `POST`s — on either endpoint, in

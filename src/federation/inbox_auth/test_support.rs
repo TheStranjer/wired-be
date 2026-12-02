@@ -101,12 +101,13 @@ pub(super) fn inbox_app(state: AppState) -> Router {
 }
 
 /// The success arm: 200 JSON naming the signer and echoing the body,
-/// proving the extractor delivered all three fields.
+/// proving the extractor delivered all of its fields.
 async fn echo_activity(activity: SignedActivity) -> Response {
     (
         StatusCode::OK,
         Json(json!({
             "signer": activity.signer.nickname,
+            "forwarded": activity.forwarded,
             "actor": activity.json.get("actor"),
             "type": activity.json.get("type"),
             "bytes": activity.body.len(),
