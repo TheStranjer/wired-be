@@ -166,7 +166,7 @@ pub(super) struct Room {
 
 impl World {
     /// Persists `pdu` and returns its event ID, checking it was accepted.
-    async fn accept(&self, pdu: &Pdu) -> String {
+    pub(super) async fn accept(&self, pdu: &Pdu) -> String {
         let outcome = persist_event(
             &self.state,
             SupportedRoomVersion::V11,
@@ -185,15 +185,15 @@ impl World {
         event_id
     }
 
-    /// Sends an event as `sender`, built the way the server builds one, and returns its ID.
-    pub(super) async fn send(
+    /// Builds an event as `sender` on the room's current extremities, without persisting it.
+    pub(super) async fn build(
         &self,
         room: &Room,
         sender: &str,
         slot: Slot<'_>,
         content: &Value,
-    ) -> String {
-        let pdu = build_event(
+    ) -> Pdu {
+        build_event(
             &self.state,
             &CLOCK,
             &BuildRequest {
@@ -206,7 +206,18 @@ impl World {
             },
         )
         .await
-        .expect("the event builds");
+        .expect("the event builds")
+    }
+
+    /// Sends an event as `sender`, built the way the server builds one, and returns its ID.
+    pub(super) async fn send(
+        &self,
+        room: &Room,
+        sender: &str,
+        slot: Slot<'_>,
+        content: &Value,
+    ) -> String {
+        let pdu = self.build(room, sender, slot, content).await;
         self.accept(&pdu).await
     }
 

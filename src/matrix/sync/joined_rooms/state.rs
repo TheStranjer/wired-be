@@ -1,9 +1,12 @@
 //! The `state` of one joined room: what the client needs besides the timeline.
 //!
-//! It is the room's state at the start of the timeline minus the events the
+//! It is the room's state as of the end of the range minus the events the
 //! timeline carries: the whole state for a first sight of the room (initial
 //! sync, a room just joined, `full_state`), else only what changed since the
-//! client's position. With lazy loading of members, the `m.room.member`
+//! client's position. The state at the start of the timeline is the base, and
+//! the changes made by events the timeline filter skipped (or that the user
+//! may not see) after it are added to it, so no state change goes unreported.
+//! With lazy loading of members, the `m.room.member`
 //! events are those of the timeline's senders and of the requesting user,
 //! less the ones the device already has.
 
@@ -74,19 +77,38 @@ async fn start_state(
     }
 }
 
+/// The state at the start of the timeline, with the changes up to the end of the range.
+///
+/// Events the timeline leaves out (filtered by type or sender, hidden by
+/// history visibility, or on another fork of the DAG) can change state after
+/// the timeline's first event; their changes are in the state at the end of
+/// the range, which overrides the start state.
+async fn target_state(
+    ctx: &SyncContext<'_>,
+    request: &StateRequest<'_>,
+    start: &StateMap,
+) -> Result<StateMap, MatrixError> {
+    let mut target = start.clone();
+    if !request.timeline.events.is_empty() {
+        target.extend(state_at(ctx, request.room_id, request.up_to).await?);
+    }
+    Ok(target)
+}
+
 /// The state events to send with the room's timeline, oldest first.
 pub(in crate::matrix::sync) async fn state_events(
     ctx: &SyncContext<'_>,
     request: &StateRequest<'_>,
 ) -> Result<Vec<MatrixEvent>, MatrixError> {
     let start = start_state(ctx, request).await?;
+    let target = target_state(ctx, request, &start).await?;
     let mut entries = request
         .since_state
-        .map_or_else(|| start.clone(), |since| diff_maps(since, &start));
+        .map_or_else(|| target.clone(), |since| diff_maps(since, &target));
     if lazy::loads_members(ctx) {
         let lazy_request = LazyRequest {
             room_id: request.room_id,
-            start: &start,
+            start: &target,
             timeline: request.timeline,
             fresh: request.since_state.is_none(),
         };

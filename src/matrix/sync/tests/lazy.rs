@@ -40,6 +40,18 @@ fn summary<'a>(body: &'a Value, room: &Room) -> &'a Value {
     &joined(body, room)["summary"]
 }
 
+/// Has Alice name `room`, so it has no heroes; returns the name event's ID.
+async fn named(world: &World, room: &Room) -> String {
+    world
+        .send(
+            room,
+            &world.alice.mxid,
+            Slot::state("m.room.name", ""),
+            &json!({"name": "The Room"}),
+        )
+        .await
+}
+
 #[tokio::test]
 async fn a_large_room_returns_only_the_senders_members() {
     let db = crate::test_db::test_db().await.expect("test database slot");
@@ -52,12 +64,13 @@ async fn a_large_room_returns_only_the_senders_members() {
             .join(&room, &user(&world, &format!("extra{index}")))
             .await;
     }
+    let name = named(&world, &room).await;
     let _message = world.message(&room, &bob, "hi").await;
 
     let body = ok_sync(&world.state, &world.alice, None, &lazy_filter(&json!({}))).await;
 
     let mut expected = room.setup.clone();
-    expected.push(bob_join);
+    expected.extend([bob_join, name]);
     assert_eq!(
         state_ids(&body, &room),
         sorted(expected),
@@ -348,5 +361,119 @@ async fn the_summary_comes_back_only_when_it_changed() {
         summary(&body, &room)["m.joined_member_count"],
         json!(2),
         "a join changes it"
+    );
+}
+
+#[tokio::test]
+async fn an_unnamed_rooms_heroes_have_their_members_in_the_state() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let alice = world.alice.mxid.clone();
+    let room = world.room().await;
+    let bob_join = world.join(&room, &world.bob.mxid).await;
+    let _carol_join = world.join(&room, &user(&world, "carol")).await;
+    let _message = world.message(&room, &alice, "hi").await;
+
+    let body = ok_sync(&world.state, &world.alice, None, &lazy_filter(&json!({}))).await;
+
+    assert_eq!(
+        summary(&body, &room)["m.heroes"],
+        json!([world.bob.mxid, user(&world, "carol")]),
+        "the heroes are Bob and Carol"
+    );
+    assert_eq!(
+        member_keys(&body, &room),
+        sorted(vec![alice, world.bob.mxid.clone(), user(&world, "carol")]),
+        "Alice's own member and the heroes', though none of them sent the timeline"
+    );
+    assert!(
+        state_ids(&body, &room).contains(&bob_join),
+        "the hero's current member event"
+    );
+}
+
+#[tokio::test]
+async fn a_named_rooms_state_has_no_hero_members() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let alice = world.alice.mxid.clone();
+    let room = world.room().await;
+    let _bob_join = world.join(&room, &world.bob.mxid).await;
+    let _name = named(&world, &room).await;
+    let _message = world.message(&room, &alice, "hi").await;
+
+    let body = ok_sync(&world.state, &world.alice, None, &lazy_filter(&json!({}))).await;
+
+    assert_eq!(
+        member_keys(&body, &room),
+        vec![alice],
+        "no heroes without a summary naming them"
+    );
+}
+
+#[tokio::test]
+async fn a_hero_the_device_has_is_not_sent_again() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let alice = world.alice.mxid.clone();
+    let room = world.room().await;
+    let _bob_join = world.join(&room, &world.bob.mxid).await;
+    let _first = world.message(&room, &alice, "one").await;
+    let filter = lazy_filter(&json!({}));
+    let initial = ok_sync(&world.state, &world.alice, None, &filter).await;
+    assert!(
+        member_keys(&initial, &room).contains(&world.bob.mxid),
+        "Bob is sent at first"
+    );
+    let carol_join = world.join(&room, &user(&world, "carol")).await;
+    let _second = world.message(&room, &alice, "two").await;
+
+    let since = next_batch(&initial);
+    let body = ok_sync(&world.state, &world.alice, Some(&since), &filter).await;
+
+    assert_eq!(
+        summary(&body, &room)["m.heroes"],
+        json!([world.bob.mxid, user(&world, "carol")]),
+        "the summary changed with Carol's join"
+    );
+    assert_eq!(
+        state_ids(&body, &room),
+        vec![carol_join],
+        "the new hero only, not Bob again"
+    );
+    let _third = world.message(&room, &alice, "three").await;
+    let again = ok_sync(
+        &world.state,
+        &world.alice,
+        Some(&next_batch(&body)),
+        &filter,
+    )
+    .await;
+    assert!(
+        member_keys(&again, &room).is_empty(),
+        "a sync without a summary sends no hero"
+    );
+}
+
+#[tokio::test]
+async fn include_redundant_members_sends_the_heroes_again() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let alice = world.alice.mxid.clone();
+    let room = world.room().await;
+    let _bob_join = world.join(&room, &world.bob.mxid).await;
+    let _first = world.message(&room, &alice, "one").await;
+    let filter = lazy_filter(&json!({"include_redundant_members": true}));
+    let initial = ok_sync(&world.state, &world.alice, None, &filter).await;
+    let _carol_join = world.join(&room, &user(&world, "carol")).await;
+    let _second = world.message(&room, &alice, "two").await;
+
+    let since = next_batch(&initial);
+    let body = ok_sync(&world.state, &world.alice, Some(&since), &filter).await;
+
+    assert_eq!(
+        member_keys(&body, &room),
+        sorted(vec![alice, world.bob.mxid.clone(), user(&world, "carol")]),
+        "Alice as the sender and both heroes, Bob again"
     );
 }
