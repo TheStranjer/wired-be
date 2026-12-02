@@ -126,6 +126,19 @@ async fn local_inviter(
         .find(|user| infinite.contains(user) || level_of(content, user) >= needed))
 }
 
+/// Whether the room's current join rule is `restricted` or `knock_restricted`.
+///
+/// # Errors
+///
+/// Any database failure arrives as a 500.
+pub async fn room_is_restricted(state: &AppState, room_id: &str) -> Result<bool, MatrixError> {
+    let rules = matrix_room_state::current_state_event(&state.db, room_id, JOIN_RULES, "").await?;
+    Ok(rules
+        .as_ref()
+        .and_then(|event| event.json.get("content"))
+        .is_some_and(is_restricted))
+}
+
 /// What a restricted room asks of a join to be allowed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Voucher {

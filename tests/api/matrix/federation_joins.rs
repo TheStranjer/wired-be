@@ -30,6 +30,9 @@ use crate::common::{
     matrix_federation::{FakeServer, FederatingApp, PduSpec, matrix_app_federating, store_room},
 };
 
+/// Joins of rooms another server created, vouched for by a local user.
+mod resident;
+
 /// The server the fake remote users belong to.
 const REMOTE: &str = "remote.test";
 /// A user of the fake server.

@@ -11,7 +11,7 @@ use tracing::warn;
 use url::form_urlencoded;
 
 use super::{
-    MEMBER, check_room_id, resident_version,
+    MEMBER, check_room_id, require_full_state, resident_version,
     restricted::{Joining, authorising_user},
 };
 use crate::{
@@ -163,6 +163,7 @@ pub(super) async fn make_join(
 ) -> Result<Json<Value>, MatrixError> {
     check_room_id(&room_id)?;
     acl::require(&state, &room_id, origin.as_str()).await?;
+    require_full_state(&state, &room_id, "make_join").await?;
     let user = joiner(&user_id, origin.as_str())?;
     let version = resident_version(&state, &room_id).await?;
     if !offered_versions(query.as_deref())

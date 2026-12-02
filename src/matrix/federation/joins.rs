@@ -17,6 +17,19 @@
 //!   `omit_members=true` the member events the joiner does not need are left
 //!   out.
 //!
+//! A room whose state is still partial here (this server joined it with
+//! `omit_members=true` and the resync has not finished, see
+//! [`partial_state`](super::partial_state)) answers both endpoints with 404
+//! `M_NOT_FOUND` "Unable to handle /`make_join` right now; this server is not
+//! fully joined.", as Synapse does, so the joiner falls back to another
+//! server: the members this server lacks could make it vouch for a join it
+//! should not.
+//!
+//! A restricted room need not have been created here: the authorising user
+//! is the first local joined user who can invite under the room version's
+//! rules (a creator of a v12 room, who is not in `users` and has infinite
+//! power, or whoever the power levels give at least the `invite` level).
+//!
 //! Spec: Server-Server API, "Joining Rooms". Reference: Synapse
 //! `on_make_join_request` and `on_send_join_request`.
 
@@ -36,7 +49,7 @@ use crate::{
     matrix::{
         error::MatrixError, events::builder::room_version_of, room_version::SupportedRoomVersion,
     },
-    models::matrix_room_state,
+    models::{matrix_partial_state, matrix_room_state},
     state::AppState,
 };
 
@@ -75,6 +88,28 @@ async fn resident_version(
         return Err(MatrixError::not_found(NOT_RESIDENT_MESSAGE));
     }
     Ok(room_version_of(&state.db, room_id).await?)
+}
+
+/// Refuses `endpoint` for a room whose state is still partial here.
+///
+/// The members this server lacks could make it vouch for a join it should
+/// not, so, like Synapse, it answers as if it were not in the room and the
+/// joiner tries another server.
+///
+/// # Errors
+///
+/// 404 `M_NOT_FOUND` while the room's state is partial.
+async fn require_full_state(
+    state: &AppState,
+    room_id: &str,
+    endpoint: &str,
+) -> Result<(), MatrixError> {
+    if matrix_partial_state::is_partial(&state.db, room_id).await? {
+        return Err(MatrixError::not_found(&format!(
+            "Unable to handle /{endpoint} right now; this server is not fully joined."
+        )));
+    }
+    Ok(())
 }
 
 /// Checks that `room_id` is shaped like a room ID.
