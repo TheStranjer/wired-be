@@ -120,7 +120,7 @@ async fn notifications(
         .map(|row| row.stream_ordering.to_string());
     let requester = Requester {
         user_id: caller.user_id.as_str(),
-        device_id: caller.device_id.as_str(),
+        device_id: caller.device_key(),
     };
     let events = rendered_events(&state, requester, &rows).await?;
     let entries: Vec<Value> = rows

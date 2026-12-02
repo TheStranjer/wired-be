@@ -189,6 +189,7 @@ async fn create_alias(
             "Can only create aliases for local names",
         ));
     }
+    alias::check_exclusive(&state, &raw, caller.app_service.as_deref())?;
     let user_id = caller.user_id.as_str();
     if !matrix_room_state::is_joined(&state.db, &body.room_id, user_id).await? {
         return Err(MatrixError::forbidden(

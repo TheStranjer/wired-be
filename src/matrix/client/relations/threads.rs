@@ -228,7 +228,7 @@ pub(super) async fn list(
     let events: Vec<MatrixEvent> = page.roots.into_iter().map(|row| row.root).collect();
     let requester = Requester {
         user_id,
-        device_id: caller.device_id.as_str(),
+        device_id: caller.device_key(),
     };
     let chunk = render_events_for(&mut conn, requester, &events, now_ms()).await?;
     Ok(Json(body_of(chunk, page.next.as_ref())))

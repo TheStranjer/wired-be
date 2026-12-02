@@ -93,14 +93,15 @@ pub async fn require_local_active(pool: &PgPool, nickname: &str) -> AppResult<Us
 ///
 /// # Errors
 ///
-/// [`AppError::RouteNotFound`] for an unknown nickname or a remote mirror's,
+/// [`AppError::RouteNotFound`] for an unknown nickname, a remote mirror's or a
+/// Matrix application service's account,
 /// [`AppError::Gone`] for an account whose deletion has started,
 /// [`AppError::Database`] on a lookup failure.
 pub async fn require_local_resolvable(pool: &PgPool, nickname: &str) -> AppResult<User> {
     let Some(user) = get_by_nickname(pool, nickname).await? else {
         return Err(AppError::RouteNotFound);
     };
-    if !user.local.get() {
+    if !user.local.get() || user.is_appservice_user() {
         return Err(AppError::RouteNotFound);
     }
     if user.deleted_at.is_some() {

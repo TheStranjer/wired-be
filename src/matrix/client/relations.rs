@@ -413,7 +413,7 @@ async fn answer(
     };
     let requester = Requester {
         user_id: caller.user_id.as_str(),
-        device_id: caller.device_id.as_str(),
+        device_id: caller.device_key(),
     };
     let chunk = render_events_for(&mut conn, requester, &page.events, now_ms()).await?;
     let depth = query.recurse.map(|_flag| max_depth);

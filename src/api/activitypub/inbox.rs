@@ -97,7 +97,7 @@ async fn inbox_answer(
 /// The `users.id` to record as the queued job's `inbox_owner`: the live
 /// local account behind a personal inbox route, or null for the shared
 /// inboxes, which no account owns. A nickname that is unknown, a remote
-/// mirror's, or a deactivated account's is the plain 404
+/// mirror's, a deactivated account's or a Matrix application service's is the plain 404
 /// `{"error":"Not found"}` — the route keeps whether anyone by that name
 /// used to exist to itself.
 async fn inbox_owner_id(state: &AppState, nickname: Option<&str>) -> AppResult<Option<Uuid>> {
@@ -106,7 +106,7 @@ async fn inbox_owner_id(state: &AppState, nickname: Option<&str>) -> AppResult<O
     };
     let owner = get_by_nickname(&state.db, name)
         .await?
-        .filter(user::User::is_local_active)
+        .filter(|owner| owner.is_local_active() && !owner.is_appservice_user())
         .ok_or(AppError::RouteNotFound)?;
     Ok(Some(owner.id))
 }

@@ -29,17 +29,29 @@
 //!
 //! A request that passes also records the device's `last_seen`, which
 //! [`matrix_device::touch_last_seen`] throttles itself.
+//!
+//! A token equal to the `as_token` of a registered application service
+//! authenticates as that service instead, acting as the user the request
+//! asserts (see the `appservice` submodule). Such a request has no OAuth token,
+//! may have no device, and carries the service's ID in
+//! [`MatrixUser::app_service`].
 
-use std::net::SocketAddr;
+mod appservice;
+#[cfg(test)]
+mod tests;
+
+use std::{convert::Infallible, future, net::SocketAddr};
 
 use axum::{
     extract::{ConnectInfo, FromRequestParts},
     http::{StatusCode, header::USER_AGENT, request::Parts},
 };
 use chrono::Utc;
-use ruma::{OwnedDeviceId, OwnedUserId};
+use ruma::{DeviceId, OwnedDeviceId, OwnedUserId};
 use tracing::warn;
+use uuid::Uuid;
 
+pub(in crate::matrix) use self::appservice::{check_claim, login_account, require_app_service};
 use super::error::MatrixError;
 use crate::{
     auth::bearer_string,
@@ -54,9 +66,6 @@ use crate::{
     state::AppState,
 };
 
-#[cfg(test)]
-mod tests;
-
 /// The message of an `M_MISSING_TOKEN` answer, Synapse's wording.
 const MISSING_TOKEN_MESSAGE: &str = "Missing access token";
 /// The message of an `M_UNKNOWN_TOKEN` answer, Synapse's wording.
@@ -69,6 +78,8 @@ const NO_MATRIX_ACCOUNT_MESSAGE: &str = "This account has no Matrix identity";
 const LOCKED_MESSAGE: &str = "This account has been locked";
 /// The message of an `M_USER_SUSPENDED` answer.
 const SUSPENDED_MESSAGE: &str = "You cannot perform this action while suspended.";
+/// The message for a request that needs a device and was made without one.
+const NEEDS_DEVICE_MESSAGE: &str = "This request needs a device: pass device_id";
 
 /// The authenticated caller of a Matrix client request.
 ///
@@ -81,13 +92,60 @@ pub struct MatrixUser {
     pub localpart: String,
     /// The account's full Matrix user ID, `@localpart:server_name`.
     pub user_id: OwnedUserId,
-    /// The device the token is bound to.
-    pub device_id: OwnedDeviceId,
-    /// The access token the request authenticated with.
-    pub token: OauthToken,
+    /// The device the request acts as: the one the token is bound to. `None`
+    /// only for an application service that named no `device_id`.
+    pub device_id: Option<OwnedDeviceId>,
+    /// The access token the request authenticated with; `None` for an
+    /// application service's `as_token`.
+    pub token: Option<OauthToken>,
+    /// The ID of the application service making the request, if one is.
+    pub app_service: Option<String>,
     /// Whether `WiredBE` suspended the account: it may read, leave and
     /// redact its own events, but not write (see [`deny_if_suspended`]).
     pub suspended: bool,
+}
+
+impl MatrixUser {
+    /// The device ID that scopes per-device data, empty without a device.
+    ///
+    /// For what an application service may do with no device: reading, and
+    /// deduplicating transactions. What needs a real device uses
+    /// [`require_device`](Self::require_device).
+    #[must_use]
+    pub fn device_key(&self) -> &str {
+        self.device_id.as_deref().map_or("", DeviceId::as_str)
+    }
+
+    /// The device of the request, for an operation that cannot work without one.
+    ///
+    /// # Errors
+    ///
+    /// 400 `M_MISSING_PARAM` when the request has no device.
+    pub fn require_device(&self) -> Result<&DeviceId, MatrixError> {
+        self.device_id
+            .as_deref()
+            .ok_or_else(|| MatrixError::missing_param(NEEDS_DEVICE_MESSAGE))
+    }
+}
+
+/// The bearer token a request presents, if any, not yet checked.
+///
+/// For the endpoints an application service calls with a login type instead of
+/// an authenticated session. It holds a secret, so it has no `Debug`.
+pub(in crate::matrix) struct BearerToken(
+    /// The token, from the `Authorization` header or the query.
+    pub(in crate::matrix) Option<String>,
+);
+
+impl FromRequestParts<AppState> for BearerToken {
+    type Rejection = Infallible;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &AppState,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        future::ready(Ok(Self(bearer_string(parts))))
+    }
 }
 
 /// The caller of an endpoint that a locked account may still use: logout.
@@ -217,20 +275,45 @@ async fn authenticate(
     raw: &str,
     locks: Locks,
 ) -> Result<MatrixUser, MatrixError> {
+    if let Some(service) = appservice::service_of(state, raw) {
+        return appservice::authenticate(parts, state, service, locks).await;
+    }
     let token = live_token(state, raw).await?;
-    let user = active_user(state, &token).await?;
+    let Some(user_id) = token.user_id else {
+        return Err(unknown_token());
+    };
+    let user = active_user(state, user_id).await?;
     let device = bound_device(state, &token).await?;
+    let account = open_account(state, &user, locks).await?;
+    record_seen(parts, state, &device).await;
+    caller(
+        state,
+        Found {
+            user,
+            account,
+            device: Some(device),
+            token: Some(token),
+            app_service: None,
+        },
+    )
+}
+
+/// The Matrix identity of `user`, provided it may be used.
+async fn open_account(
+    state: &AppState,
+    user: &User,
+    locks: Locks,
+) -> Result<MatrixAccount, MatrixError> {
     let account = matrix_account::get(&state.db, user.id)
         .await?
         .ok_or_else(|| MatrixError::forbidden(NO_MATRIX_ACCOUNT_MESSAGE))?;
     if account.deactivated_at.is_some() {
         return Err(deactivated());
     }
-    if standing_of(&user) == Standing::Locked && locks == Locks::Refuse {
+    if standing_of(user) == Standing::Locked && locks == Locks::Refuse {
         return Err(MatrixError::user_locked(LOCKED_MESSAGE));
     }
-    record_seen(parts, state, &device).await;
-    caller(state, user, account, device, token)
+    Ok(account)
 }
 
 /// The token row for `raw`, provided it exists and has not expired.
@@ -244,16 +327,13 @@ async fn live_token(state: &AppState, raw: &str) -> Result<OauthToken, MatrixErr
     Ok(token)
 }
 
-/// The account `token` acts as, provided it may still sign in.
+/// The account `user_id`, provided it may still sign in.
 ///
-/// An app-only token, a vanished account and one awaiting approval count as
-/// an unknown token; a deactivated account, or one whose deletion started, is
+/// A vanished account and one awaiting approval count as an unknown token; a
+/// deactivated account, or one whose deletion started, is
 /// `M_USER_DEACTIVATED`. A suspended or disabled account passes: what it may
 /// do is [`standing_of`]'s to say.
-async fn active_user(state: &AppState, token: &OauthToken) -> Result<User, MatrixError> {
-    let Some(user_id) = token.user_id else {
-        return Err(unknown_token());
-    };
+async fn active_user(state: &AppState, user_id: Uuid) -> Result<User, MatrixError> {
     let Some(user) = user::get_by_id(&state.db, user_id).await? else {
         return Err(unknown_token());
     };
@@ -308,14 +388,29 @@ async fn record_seen(parts: &Parts, state: &AppState, device: &MatrixDevice) {
     }
 }
 
-/// Assembles the [`MatrixUser`] from what authentication found.
-fn caller(
-    state: &AppState,
+/// What authentication found out about a caller.
+struct Found {
+    /// The `WiredBE` account.
     user: User,
+    /// Its Matrix identity.
     account: MatrixAccount,
-    device: MatrixDevice,
-    token: OauthToken,
-) -> Result<MatrixUser, MatrixError> {
+    /// The device the request acts as.
+    device: Option<MatrixDevice>,
+    /// The OAuth token presented.
+    token: Option<OauthToken>,
+    /// The application service making the request.
+    app_service: Option<String>,
+}
+
+/// Assembles the [`MatrixUser`] from what authentication found.
+fn caller(state: &AppState, found: Found) -> Result<MatrixUser, MatrixError> {
+    let Found {
+        user,
+        account,
+        device,
+        token,
+        app_service,
+    } = found;
     let suspended = standing_of(&user) == Standing::Suspended;
     let user_id = matrix_user_id(&state.config.matrix, &account.localpart).ok_or_else(|| {
         MatrixError::from(AppError::Internal(
@@ -326,8 +421,9 @@ fn caller(
         user,
         localpart: account.localpart,
         user_id,
-        device_id: OwnedDeviceId::from(device.device_id),
+        device_id: device.map(|found_device| OwnedDeviceId::from(found_device.device_id)),
         token,
+        app_service,
         suspended,
     })
 }

@@ -257,3 +257,21 @@ fn the_edu_carries_the_batch() {
         "the spec's m.direct_to_device shape"
     );
 }
+
+/// A transaction of a request with no device is claimed once per user.
+#[tokio::test]
+async fn a_deviceless_transaction_is_claimed_once_per_user() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let first = user_with_devices(db.pool(), "deviceless_a", &[]).await;
+    let second = user_with_devices(db.pool(), "deviceless_b", &[]).await;
+    let mut conn = db.pool().acquire().await.expect("connection");
+    for (user, txn, fresh) in [
+        (first, "t1", true),
+        (first, "t1", false),
+        (first, "t2", true),
+        (second, "t1", true),
+    ] {
+        let claimed = claim_txn(&mut conn, user, "", txn).await.expect("claim");
+        assert_eq!(claimed, fresh, "{txn}");
+    }
+}

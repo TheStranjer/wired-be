@@ -70,7 +70,7 @@ impl<'a> From<&'a MatrixUser> for Viewer<'a> {
     fn from(value: &'a MatrixUser) -> Self {
         Self {
             user_id: value.user_id.as_str(),
-            device_id: Some(value.device_id.as_str()),
+            device_id: Some(value.device_key()),
         }
     }
 }

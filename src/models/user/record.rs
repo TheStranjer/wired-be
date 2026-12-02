@@ -8,7 +8,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{AccountStatus, Flag};
+use super::{APPSERVICE_NICKNAME_PREFIX, AccountStatus, Flag};
 use crate::util::password::verify_password;
 
 /// One row of `users`: a local account or a mirror of a remote actor
@@ -273,6 +273,15 @@ impl User {
     #[must_use]
     pub const fn is_local_active(&self) -> bool {
         self.local.get() && self.is_active.get()
+    }
+
+    /// Whether a Matrix application service's account: a Matrix identity only.
+    ///
+    /// Such an account has no `ActivityPub` identity and no fedi surface:
+    /// `WebFinger`, the actor routes, searches and listings do not know it.
+    #[must_use]
+    pub fn is_appservice_user(&self) -> bool {
+        self.local.get() && self.nickname.starts_with(APPSERVICE_NICKNAME_PREFIX)
     }
 
     /// Whether this account stands suspended rather than merely disabled:

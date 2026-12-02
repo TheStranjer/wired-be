@@ -191,7 +191,7 @@ async fn redact(
 ) -> Result<Json<Value>, MatrixError> {
     let body = parse_body(&bytes)?;
     let user = caller.user_id.as_str();
-    let device = caller.device_id.as_str();
+    let device = caller.device_key();
     let scope = redact_scope(&room_id, &target_id);
     if let Some(first) = matrix_event_txn::get(&state.db, user, device, &scope, &txn_id).await? {
         return Ok(answer(&first));

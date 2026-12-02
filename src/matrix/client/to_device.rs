@@ -90,8 +90,7 @@ async fn send_to_device(
 ) -> Result<Json<Value>, MatrixError> {
     let plan = split_recipients(&state.config.matrix.server_name, body.messages)?;
     let mut tx = state.db.begin().await.map_err(AppError::from)?;
-    let fresh =
-        to_device::claim_txn(&mut tx, caller.user.id, caller.device_id.as_str(), &txn_id).await?;
+    let fresh = to_device::claim_txn(&mut tx, caller.user.id, caller.device_key(), &txn_id).await?;
     if !fresh {
         return Ok(Json(json!({})));
     }

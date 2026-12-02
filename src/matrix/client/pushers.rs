@@ -88,7 +88,7 @@ async fn set_pusher(
             .map(drop)?;
         return Ok(Json(json!({})));
     };
-    let pusher = validated(&body, kind, caller.device_id.as_str())?;
+    let pusher = validated(&body, kind, caller.require_device()?.as_str())?;
     matrix_pusher::set(&state.db, caller.user.id, &pusher, body.append).await?;
     Ok(Json(json!({})))
 }

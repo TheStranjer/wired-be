@@ -169,7 +169,8 @@ fn parse_resource<'a>(resource: &'a str, config: &Config) -> Resource<'a> {
 }
 
 /// The user `resource` names, `None` when that is no local account: the
-/// lookup follows [`parse_resource`], and remote mirrors are filtered out.
+/// lookup follows [`parse_resource`], and remote mirrors and Matrix
+/// application services' accounts are filtered out.
 ///
 /// A deactivated or suspended account still resolves, as it does on the
 /// actor route (whose document says `suspended`); only an account whose
@@ -184,7 +185,7 @@ async fn find_local_resolvable_user(state: &AppState, resource: &str) -> AppResu
         Resource::Nickname(nickname) => get_by_nickname(&state.db, nickname).await?,
         Resource::ActorId(ap_id) => get_by_ap_id(&state.db, ap_id).await?,
     };
-    let Some(user) = user.filter(|user| user.local.get()) else {
+    let Some(user) = user.filter(|user| user.local.get() && !user.is_appservice_user()) else {
         return Ok(None);
     };
     if user.deleted_at.is_some() {

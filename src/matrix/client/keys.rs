@@ -98,7 +98,7 @@ async fn upload(
     let uploader = Uploader {
         user: caller.user.id,
         user_id: &caller.user_id,
-        device_id: &caller.device_id,
+        device_id: caller.require_device()?,
     };
     let counts = upload_keys(&state, &uploader, &body).await?;
     Ok(Json(json!({ "one_time_key_counts": counts })))

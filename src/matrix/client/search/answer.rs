@@ -40,7 +40,7 @@ async fn render(
 ) -> AppResult<Vec<Value>> {
     let requester = Requester {
         user_id: caller.user_id.as_str(),
-        device_id: caller.device_id.as_str(),
+        device_id: caller.device_key(),
     };
     render_events_for(conn, requester, events, Utc::now().timestamp_millis()).await
 }

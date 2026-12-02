@@ -41,6 +41,12 @@ const CLAIM_TXN_SQL: &str = "INSERT INTO matrix_to_device_txns (user_id, device_
      VALUES ($1, $2, $3)
 ON CONFLICT DO NOTHING";
 
+/// [`claim_txn`] without a device: the same, kept per user.
+const CLAIM_DEVICELESS_TXN_SQL: &str = "INSERT INTO matrix_deviceless_to_device_txns
+       (user_id, txn_id)
+     VALUES ($1, $2)
+ON CONFLICT DO NOTHING";
+
 /// [`store`]: one inbox row per target device that exists, in target order.
 const STORE_SQL: &str = "INSERT INTO matrix_device_inbox (user_id, device_id, message_json)
 SELECT $1::uuid, target.device_id, target.message_json::jsonb
@@ -128,7 +134,9 @@ pub async fn queue_remote_to_device(
 ///
 /// Returns `true` the first time and `false` for a repeat, which the caller
 /// treats as already done. The check is the table's primary key, so two
-/// concurrent requests with one id cannot both win.
+/// concurrent requests with one id cannot both win. An empty `device_id` is an
+/// application service's request without a device: its transaction ids are
+/// kept per user.
 ///
 /// # Errors
 ///
@@ -139,13 +147,17 @@ pub async fn claim_txn(
     device_id: &str,
     txn_id: &str,
 ) -> AppResult<bool> {
-    let claimed = sqlx::query(CLAIM_TXN_SQL)
-        .bind(user_id)
-        .bind(device_id)
-        .bind(txn_id)
-        .execute(conn)
-        .await?
-        .rows_affected();
+    let claim = if device_id.is_empty() {
+        sqlx::query(CLAIM_DEVICELESS_TXN_SQL)
+            .bind(user_id)
+            .bind(txn_id)
+    } else {
+        sqlx::query(CLAIM_TXN_SQL)
+            .bind(user_id)
+            .bind(device_id)
+            .bind(txn_id)
+    };
+    let claimed = claim.execute(conn).await?.rows_affected();
     Ok(claimed == 1)
 }
 

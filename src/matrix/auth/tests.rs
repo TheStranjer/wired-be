@@ -30,8 +30,8 @@ async fn whoami(caller: MatrixUser) -> Json<Value> {
     Json(json!({
         "user_id": caller.user_id.as_str(),
         "localpart": caller.localpart,
-        "device_id": caller.device_id.as_str(),
-        "token_id": caller.token.id,
+        "device_id": caller.device_key(),
+        "token_id": caller.token.as_ref().map(|token| token.id),
         "nickname": caller.user.nickname,
         "suspended": caller.suspended,
     }))

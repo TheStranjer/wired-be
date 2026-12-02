@@ -95,27 +95,34 @@ pub const INSTANCE_ACTOR_NICKNAME: &str = "internal.fetch";
 /// listed account.
 pub const SERVER_NOTICES_NICKNAME: &str = "internal.notices";
 
-/// Shared SQL fragment appending the exclusion of the internal accounts to a
-/// `WHERE` clause: ` AND nickname NOT IN ('internal.fetch', 'internal.notices')`.
+/// What the nickname of a Matrix application service's account starts with.
 ///
-/// The internal accounts are the instance actor and the server-notices
-/// account. Every query that counts or lists users for a public listing
-/// (instance stats, `NodeInfo` counters, and their search/directory/suggestions
-/// counterparts when they arrive) ends its predicate with this fragment, so
-/// the accounts never show up in them; lookups that name an account directly
-/// ([`get_by_nickname`], [`get_by_acct`]) are allowed to find it.
-///
-/// The literals are kept in step with [`INSTANCE_ACTOR_NICKNAME`] and
-/// [`SERVER_NOTICES_NICKNAME`] by a test.
-pub const NOT_INSTANCE_ACTOR: &str = " AND nickname NOT IN ('internal.fetch', 'internal.notices')";
+/// Such a nickname holds a `.`, so nobody can register it (see
+/// [`User::is_appservice_user`]).
+pub const APPSERVICE_NICKNAME_PREFIX: &str = "as.";
 
-/// [`NOT_INSTANCE_ACTOR`] for a query that aliases `users` as `u`:
-/// ` AND u.nickname NOT IN ('internal.fetch', 'internal.notices')`.
+/// Shared SQL fragment appending the exclusion of the internal accounts to a `WHERE` clause.
 ///
-/// The literals are kept in step with [`INSTANCE_ACTOR_NICKNAME`] and
-/// [`SERVER_NOTICES_NICKNAME`] by a test.
-pub const NOT_INSTANCE_ACTOR_U: &str =
-    " AND u.nickname NOT IN ('internal.fetch', 'internal.notices')";
+/// The internal accounts are the instance actor, the server-notices account
+/// and the accounts of Matrix application services (local nicknames starting
+/// with [`APPSERVICE_NICKNAME_PREFIX`]). Every query that counts or lists users
+/// for a public listing (instance stats, `NodeInfo` counters, and their
+/// search/directory/suggestions counterparts when they arrive) ends its
+/// predicate with this fragment, so the accounts never show up in them; lookups
+/// that name an account directly ([`get_by_nickname`], [`get_by_acct`]) are
+/// allowed to find it.
+///
+/// The literals are kept in step with [`INSTANCE_ACTOR_NICKNAME`],
+/// [`SERVER_NOTICES_NICKNAME`] and [`APPSERVICE_NICKNAME_PREFIX`] by a test.
+pub const NOT_INSTANCE_ACTOR: &str = " AND nickname NOT IN ('internal.fetch', 'internal.notices') \
+     AND NOT (local AND nickname LIKE 'as.%')";
+
+/// [`NOT_INSTANCE_ACTOR`] for a query that aliases `users` as `u`.
+///
+/// The literals are kept in step with [`INSTANCE_ACTOR_NICKNAME`],
+/// [`SERVER_NOTICES_NICKNAME`] and [`APPSERVICE_NICKNAME_PREFIX`] by a test.
+pub const NOT_INSTANCE_ACTOR_U: &str = " AND u.nickname NOT IN ('internal.fetch', 'internal.notices') \
+     AND NOT (u.local AND u.nickname LIKE 'as.%')";
 
 /// A Postgres `boolean` column as a named flag.
 ///
@@ -259,6 +266,12 @@ mod tests {
             NOT_INSTANCE_ACTOR_U.contains(SERVER_NOTICES_NICKNAME),
             "so does the `u`-aliased fragment"
         );
+        for fragment in [NOT_INSTANCE_ACTOR, NOT_INSTANCE_ACTOR_U] {
+            assert!(
+                fragment.contains(&format!("LIKE '{APPSERVICE_NICKNAME_PREFIX}%'")),
+                "application service accounts are excluded: {fragment}"
+            );
+        }
     }
 
     #[test]
