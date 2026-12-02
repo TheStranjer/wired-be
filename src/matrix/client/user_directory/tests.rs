@@ -537,3 +537,47 @@ async fn a_room_specific_name_does_not_index_a_local_user() {
         "and it is the name shown"
     );
 }
+
+#[tokio::test]
+async fn the_server_notices_account_is_not_in_the_directory() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = app_state_with(db.pool(), |config: &mut Config| {
+        config.rate_limit.enabled = Toggle::new(false);
+        config.matrix.server_notices = Some(crate::config::ServerNoticesConfig {
+            localpart: "dir_notices".to_owned(),
+            display_name: "Dir Notices Desk".to_owned(),
+            room_name: "Server Notices".to_owned(),
+        });
+    });
+    let seeker = signed(db.pool(), &state, "dir_notices_seeker", None).await;
+    let account =
+        crate::matrix::server_notices::ensure_server_notices_account(db.pool(), &state.config)
+            .await
+            .expect("the account is made")
+            .expect("notices are on");
+    let identity = matrix_account::get(db.pool(), account.id)
+        .await
+        .expect("read")
+        .expect("the account has a Matrix identity");
+    assert_eq!(identity.localpart, "dir_notices");
+
+    for term in ["dir_notices", "Dir Notices Desk", "desk"] {
+        let found = search_ok(&state, &seeker, &json!({"search_term": term})).await;
+        let listed = ids(&found);
+        assert!(
+            !listed.iter().any(|id| id.starts_with("@dir_notices:")),
+            "{term:?} found the notices account: {listed:?}"
+        );
+    }
+    let seekers = search_ok(
+        &state,
+        &seeker,
+        &json!({"search_term": "dir_notices_seeker"}),
+    )
+    .await;
+    assert_eq!(
+        ids(&seekers),
+        [seeker.user_id.as_str()],
+        "others are still found"
+    );
+}

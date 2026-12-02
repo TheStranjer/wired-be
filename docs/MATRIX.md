@@ -128,6 +128,39 @@ policy check; a moderator-approval wait is cleared), `admin: true` sets the
 `WiredBE` admin flag, and the answer is `access_token`, `user_id`,
 `home_server` and `device_id` of a new device, signed in like a password login.
 
+### Server notices
+
+Setting `MATRIX_SERVER_NOTICES_LOCALPART` turns on server notices (Synapse's
+`server_notices` block); unset, they are off. A WiredBE admin sends one with
+Synapse's `POST /_synapse/admin/v1/send_server_notice` or
+`PUT /_synapse/admin/v1/send_server_notice/{txnId}`, authenticated by the
+admin's Matrix access token; the body is `user_id`, `content` and optionally
+`type` (default `m.room.message`) and `state_key`, and the answer is
+`{"event_id": ...}`. A caller who is not an admin is 403 `M_FORBIDDEN`; with
+notices off the answer is 400 `M_UNKNOWN` "Server notices are not enabled"; a
+`user_id` on another server is 400 `M_UNKNOWN`, one this server does not know
+is 404 `M_NOT_FOUND`, and a body without `user_id` or `content` is 400
+`M_MISSING_PARAM`. The `PUT` form is idempotent per admin and transaction ID;
+the transaction is kept in `matrix_event_txns` under the system user.
+
+The notices come from an internal `Application` account whose nickname,
+`internal.notices`, can never be registered (`src/matrix/server_notices/account.rs`,
+modelled on the instance actor). It has no password and no `ActivityPub`
+identity row, is created on the first notice, and is hidden from searches,
+listings and counts by the `NOT_INSTANCE_ACTOR` SQL fragments and from the
+Matrix user directory. Its Matrix localpart is the configured one and its
+display name is `MATRIX_SERVER_NOTICES_DISPLAY_NAME` (default "Server
+Notices"); an existing account keeps its localpart and follows the display name.
+
+Each user has one private notices room (`matrix_server_notice_rooms`), named
+`MATRIX_SERVER_NOTICES_ROOM_NAME` and made on the first notice. The system user
+creates it, the user is invited, and the room is tagged `m.server_notice` in
+the user's room account data. The user's default power level there is -10, so
+only the server writes. Later notices reuse the room: a user who left is
+invited again, one who is joined or still invited just gets the event.
+`POST /rooms/{roomId}/leave` while invited to a notices room is 403
+`M_CANNOT_LEAVE_SERVER_NOTICE_ROOM`; after joining, leaving is allowed.
+
 ### Libraries and room versions
 
 `ruma` supplies IDs, event types, canonical JSON, signatures and state
@@ -379,7 +412,8 @@ src/
     account_events.rs     # reacting to WiredBE account events: profile fan-out, suspension flag, departure (deactivate / delete)
     cross_signing_reset.rs # POST /api/v1/wired/matrix/cross_signing_reset: WiredFE approves a key reset (matrix_cross_signing_reset_approvals)
     uia.rs                # user-interactive auth sessions (matrix_uia_sessions) and stages
-    synapse_admin.rs      # /_synapse/admin/v1/register: shared-secret registration (matrix_register_nonces)
+    synapse_admin.rs      # /_synapse/admin/v1/register: shared-secret registration (matrix_register_nonces); send_server_notice
+    server_notices.rs     # server notices: the system account, per-user notice rooms (matrix_server_notice_rooms)
     filter.rs             # client filters: parse (id or inline), match, limit, event_fields
     client.rs             # composes the client routers
     client/<area>.rs      # one router per client-API area

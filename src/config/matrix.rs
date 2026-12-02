@@ -31,10 +31,12 @@ use super::{
 };
 
 use self::server_name::parse_server_name;
+pub use self::server_notices::ServerNoticesConfig;
 pub use self::signing_key::MatrixSigningKey;
 use self::signing_key::parse_signing_key;
 
 mod server_name;
+mod server_notices;
 mod signing_key;
 
 /// Who may register through the Matrix `/register` endpoint.
@@ -108,6 +110,9 @@ pub struct MatrixConfig {
     /// How many state-resolution or backfill jobs run at once, from
     /// `MATRIX_STATE_RES_CONCURRENCY`.
     pub state_res_concurrency: usize,
+    /// The server-notices account and rooms, from the
+    /// `MATRIX_SERVER_NOTICES_*` variables; `None` leaves server notices off.
+    pub server_notices: Option<ServerNoticesConfig>,
 }
 
 impl MatrixConfig {
@@ -127,6 +132,7 @@ impl MatrixConfig {
             trusted_key_servers: Vec::new(),
             federation_concurrency: DEFAULT_MATRIX_FEDERATION_CONCURRENCY,
             state_res_concurrency: DEFAULT_MATRIX_STATE_RES_CONCURRENCY,
+            server_notices: None,
         }
     }
 }
@@ -151,6 +157,7 @@ impl fmt::Debug for MatrixConfig {
             .field("trusted_key_servers", &self.trusted_key_servers)
             .field("federation_concurrency", &self.federation_concurrency)
             .field("state_res_concurrency", &self.state_res_concurrency)
+            .field("server_notices", &self.server_notices)
             .finish()
     }
 }
@@ -233,6 +240,7 @@ where
             MATRIX_STATE_RES_CONCURRENCY_VAR,
             DEFAULT_MATRIX_STATE_RES_CONCURRENCY,
         )?,
+        server_notices: server_notices::read(lookup)?,
     })
 }
 
@@ -605,6 +613,49 @@ mod tests {
         assert_eq!(config.matrix.server_name, "matrix.example");
         assert_eq!(config.matrix.registration, Registration::Token);
         assert_eq!(matrix_config_with(&[]).matrix.server_name, "social.example");
+    }
+
+    #[cfg(feature = "matrix")]
+    #[test]
+    fn server_notices_are_off_unless_a_localpart_is_set() {
+        assert_eq!(matrix_config_with(&[]).matrix.server_notices, None);
+        let on = matrix_config_with(&[
+            (
+                crate::config::vars::MATRIX_SERVER_NOTICES_LOCALPART_VAR,
+                "_server",
+            ),
+            (
+                crate::config::vars::MATRIX_SERVER_NOTICES_DISPLAY_NAME_VAR,
+                "Admins",
+            ),
+        ]);
+        let notices = on.matrix.server_notices.expect("notices are on");
+        assert_eq!(notices.localpart, "_server");
+        assert_eq!(notices.display_name, "Admins");
+        assert_eq!(notices.room_name, "Server Notices");
+    }
+
+    #[cfg(feature = "matrix")]
+    #[test]
+    fn a_bad_server_notices_localpart_is_a_config_error() {
+        let err = try_config_with(&[
+            (PROTOCOLS_VAR, "activitypub,matrix"),
+            (
+                crate::config::vars::MATRIX_SERVER_NOTICES_LOCALPART_VAR,
+                "Not Valid",
+            ),
+        ])
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ConfigError::InvalidMatrixSetting {
+                    var: crate::config::vars::MATRIX_SERVER_NOTICES_LOCALPART_VAR,
+                    ..
+                }
+            ),
+            "error {err}"
+        );
     }
 
     #[cfg(feature = "matrix")]

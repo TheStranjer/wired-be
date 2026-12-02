@@ -486,6 +486,30 @@ pub(in crate::matrix::client) fn reason_of(
     }
 }
 
+/// Invites the local user `target` to `room_id` as `sender`, with the target's profile in the event.
+///
+/// The server's own invite, for rooms it makes for a user (server notices).
+///
+/// # Errors
+///
+/// As [`invite`] for a local target.
+pub(in crate::matrix) async fn invite_local(
+    state: &AppState,
+    room_id: &str,
+    sender: &str,
+    target: &str,
+) -> Result<(), MatrixError> {
+    let change = Change {
+        room_id,
+        sender,
+        target,
+        reason: None,
+    };
+    let fields = profile_fields(state, target).await?;
+    let _event = send(state, &SystemEventClock, Action::Invite, &change, fields).await?;
+    Ok(())
+}
+
 /// Parses the target of a request.
 fn target_of(body: &TargetBody) -> Result<OwnedUserId, MatrixError> {
     OwnedUserId::try_from(body.user_id.as_str())

@@ -369,3 +369,10 @@ pub const MATRIX_FEDERATION_CONCURRENCY_VAR: &str = "MATRIX_FEDERATION_CONCURREN
 /// Environment variable holding how many Matrix state-resolution or
 /// backfill jobs run at once.
 pub const MATRIX_STATE_RES_CONCURRENCY_VAR: &str = "MATRIX_STATE_RES_CONCURRENCY";
+/// Environment variable holding the localpart of the Matrix server-notices
+/// account; server notices are off while it is unset.
+pub const MATRIX_SERVER_NOTICES_LOCALPART_VAR: &str = "MATRIX_SERVER_NOTICES_LOCALPART";
+/// Environment variable holding the display name of the server-notices account.
+pub const MATRIX_SERVER_NOTICES_DISPLAY_NAME_VAR: &str = "MATRIX_SERVER_NOTICES_DISPLAY_NAME";
+/// Environment variable holding the name of each user's server-notices room.
+pub const MATRIX_SERVER_NOTICES_ROOM_NAME_VAR: &str = "MATRIX_SERVER_NOTICES_ROOM_NAME";

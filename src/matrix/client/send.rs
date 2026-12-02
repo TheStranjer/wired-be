@@ -139,7 +139,7 @@ fn check_size(pdu: &Pdu) -> Result<(), MatrixError> {
 ///
 /// The room's auth rules decide: a rejected or soft-failed event is the
 /// sender's doing and answers 403.
-async fn build_and_persist(
+pub(in crate::matrix) async fn build_and_persist(
     state: &AppState,
     clock: &dyn EventClock,
     request: &BuildRequest<'_>,

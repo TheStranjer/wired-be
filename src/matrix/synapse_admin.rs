@@ -13,9 +13,13 @@
 //! The routes exist only while the secret is configured; without it the path
 //! is an `M_UNRECOGNIZED` 404 from the `/_synapse` family's fallback.
 //!
+//! The `send_server_notice` pair (see the `server_notice` submodule) is
+//! always routed and answers by itself when server notices are off.
+//!
 //! Reference: Synapse's `UserRegisterServlet` in `rest/admin/users.py`.
 
 mod nonce;
+mod server_notice;
 #[cfg(test)]
 mod tests;
 
@@ -57,12 +61,13 @@ const BAD_MAC: &str = "HMAC incorrect";
 /// What a client is told about a path that is not served.
 const NOT_SERVED: &str = "Unrecognized request";
 
-/// The `/_synapse` routes: the registration pair while the shared secret is set, none otherwise.
+/// The `/_synapse` routes: the server-notice pair, and the registration pair while the shared secret is set.
 pub fn router(state: &AppState) -> Router<AppState> {
+    let notices = server_notice::router();
     if state.config.matrix.registration_shared_secret.is_none() {
-        return Router::new();
+        return notices;
     }
-    Router::new().route("/admin/v1/register", get(issue_nonce).post(register))
+    notices.route("/admin/v1/register", get(issue_nonce).post(register))
 }
 
 /// The body of `POST /admin/v1/register`.
