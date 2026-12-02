@@ -45,15 +45,18 @@
 //! (see the `state` module), which calls `invite_with`, `ban`, `remove`,
 //! `leave_room` and `join_here`.
 //!
-//! Not here yet: `knock`.
+//! `POST /v3/knock/{roomIdOrAlias}` is in the `knock` submodule; it is rate
+//! limited like a join, and a suspended account may not knock.
 
 mod join;
+mod knock;
 mod leave;
 pub(in crate::matrix::client) mod remote_invite;
 #[cfg(test)]
 mod tests;
 
 pub(in crate::matrix::client) use join::{JoinBody, join_here};
+pub(in crate::matrix::client) use knock::knock_here;
 pub(in crate::matrix::client) use leave::leave_room;
 
 use axum::{
@@ -111,6 +114,10 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .route(
             "/v3/join/{room_id_or_alias}",
             post(join::join_by_id_or_alias).layer(matrix_rate_limit(state, MATRIX_JOIN)),
+        )
+        .route(
+            "/v3/knock/{room_id_or_alias}",
+            post(knock::knock).layer(matrix_rate_limit(state, MATRIX_JOIN)),
         )
         .route(
             "/v3/rooms/{room_id}/invite",

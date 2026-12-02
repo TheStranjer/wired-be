@@ -1,7 +1,7 @@
 //! A mock resident server and a rig around it, for the tests of leaving a room.
 //!
-//! The mock speaks plain HTTP on loopback and answers `make_leave` and
-//! `send_leave` with what a test set; its server name is `127.0.0.1:<port>`,
+//! The mock speaks plain HTTP on loopback and answers `make_leave`,
+//! `send_leave`, `make_knock` and `send_knock` with what a test set; its server name is `127.0.0.1:<port>`,
 //! which the resolver takes without DNS. The rig is an [`AppState`] whose
 //! federation client sends to it over plain HTTP.
 
@@ -36,50 +36,73 @@ use crate::{
 };
 
 /// The room the mock's templates are for.
-pub(super) const ROOM: &str = "!room:remote.example";
+pub(in crate::matrix::federation) const ROOM: &str = "!room:remote.example";
 
 /// One request the mock received.
 #[derive(Clone, Debug)]
-pub(super) struct Seen {
+pub(in crate::matrix::federation) struct Seen {
     /// The HTTP method.
-    pub(super) method: String,
+    pub(in crate::matrix::federation) method: String,
     /// The path and query.
-    pub(super) uri: String,
+    pub(in crate::matrix::federation) uri: String,
     /// The JSON body, if there was one.
-    pub(super) body: Option<Value>,
+    pub(in crate::matrix::federation) body: Option<Value>,
 }
 
 /// A mock resident server: canned answers for the two leave endpoints, and a log.
 #[derive(Debug)]
-pub(super) struct Mock {
+pub(in crate::matrix::federation) struct Mock {
     /// Its server name: `127.0.0.1:<port>`.
-    pub(super) destination: String,
+    pub(in crate::matrix::federation) destination: String,
     /// The status and body of `make_leave`.
     make_leave: Mutex<(u16, Value)>,
     /// The status and body of `send_leave`.
     send_leave: Mutex<(u16, Value)>,
+    /// The status and body of `make_knock`.
+    make_knock: Mutex<(u16, Value)>,
+    /// The status and body of `send_knock`.
+    send_knock: Mutex<(u16, Value)>,
     /// Every request, in order.
     log: Mutex<Vec<Seen>>,
 }
 
 impl Mock {
     /// Answers `make_leave` with `status` and `body` from now on.
-    pub(super) fn answer_make_leave(&self, status: u16, body: Value) {
+    pub(in crate::matrix::federation) fn answer_make_leave(&self, status: u16, body: Value) {
         *self.make_leave.lock().expect("the answer lock") = (status, body);
     }
 
     /// Answers `send_leave` with `status` and `body` from now on.
-    pub(super) fn answer_send_leave(&self, status: u16, body: Value) {
+    pub(in crate::matrix::federation) fn answer_send_leave(&self, status: u16, body: Value) {
         *self.send_leave.lock().expect("the answer lock") = (status, body);
     }
 
+    /// Answers `make_knock` with `status` and `body` from now on.
+    pub(in crate::matrix::federation) fn answer_make_knock(&self, status: u16, body: Value) {
+        *self.make_knock.lock().expect("the answer lock") = (status, body);
+    }
+
+    /// Answers `send_knock` with `status` and `body` from now on.
+    pub(in crate::matrix::federation) fn answer_send_knock(&self, status: u16, body: Value) {
+        *self.send_knock.lock().expect("the answer lock") = (status, body);
+    }
+
+    /// The body of the `send_knock` request, which must have been made.
+    pub(in crate::matrix::federation) fn sent_knock(&self) -> Value {
+        self.seen()
+            .into_iter()
+            .find(|request| request.uri.contains("/send_knock/"))
+            .and_then(|request| request.body)
+            .expect("a send_knock request with a body was made")
+    }
+
     /// Every request received so far.
-    pub(super) fn seen(&self) -> Vec<Seen> {
+    pub(in crate::matrix::federation) fn seen(&self) -> Vec<Seen> {
         self.log.lock().expect("the log lock").clone()
     }
 
     /// The body of the `send_leave` request, which must have been made.
-    pub(super) fn sent_leave(&self) -> Value {
+    pub(in crate::matrix::federation) fn sent_leave(&self) -> Value {
         self.seen()
             .into_iter()
             .find(|request| request.uri.contains("/send_leave/"))
@@ -89,7 +112,7 @@ impl Mock {
 }
 
 /// The template a resident server hands `user_id` for leaving `room_id`.
-pub(super) fn template(room_id: &str, user_id: &str) -> Value {
+pub(in crate::matrix::federation) fn template(room_id: &str, user_id: &str) -> Value {
     json!({
         "room_version": "11",
         "event": {
@@ -124,6 +147,10 @@ async fn answer(
         mock.make_leave.lock().expect("the answer lock").clone()
     } else if path.contains("/send_leave/") {
         mock.send_leave.lock().expect("the answer lock").clone()
+    } else if path.contains("/make_knock/") {
+        mock.make_knock.lock().expect("the answer lock").clone()
+    } else if path.contains("/send_knock/") {
+        mock.send_knock.lock().expect("the answer lock").clone()
     } else {
         (
             404,
@@ -137,13 +164,15 @@ async fn answer(
 }
 
 /// Starts a mock that answers both endpoints `200 {}` until a test says otherwise.
-pub(super) async fn start_mock() -> Arc<Mock> {
+pub(in crate::matrix::federation) async fn start_mock() -> Arc<Mock> {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
     let destination = listener.local_addr().expect("an address").to_string();
     let mock = Arc::new(Mock {
         destination,
         make_leave: Mutex::new((200, json!({}))),
         send_leave: Mutex::new((200, json!({}))),
+        make_knock: Mutex::new((200, json!({}))),
+        send_knock: Mutex::new((200, json!({}))),
         log: Mutex::new(Vec::new()),
     });
     let app = Router::new().fallback(answer).with_state(Arc::clone(&mock));
@@ -156,7 +185,7 @@ pub(super) async fn start_mock() -> Arc<Mock> {
 }
 
 /// A server name that nothing listens on: a loopback port that was free a moment ago.
-pub(super) async fn closed_destination() -> String {
+pub(in crate::matrix::federation) async fn closed_destination() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
     listener.local_addr().expect("an address").to_string()
 }
@@ -185,32 +214,38 @@ impl KeyTransport for NoKeys {
 }
 
 /// An app state that federates with one mock.
-pub(super) struct Rig {
+pub(in crate::matrix::federation) struct Rig {
     /// The database slot, held for the test.
-    pub(super) db: TestDb,
+    pub(in crate::matrix::federation) db: TestDb,
     /// The state, with Matrix loaded and federation on.
-    pub(super) state: AppState,
+    pub(in crate::matrix::federation) state: AppState,
     /// The mock resident server.
-    pub(super) mock: Arc<Mock>,
+    pub(in crate::matrix::federation) mock: Arc<Mock>,
 }
 
 impl Rig {
     /// This server's name.
-    pub(super) fn server_name(&self) -> &str {
+    pub(in crate::matrix::federation) fn server_name(&self) -> &str {
         self.matrix().signing_key.server_name.as_str()
     }
 
     /// The Matrix state.
-    pub(super) fn matrix(&self) -> &MatrixState {
+    pub(in crate::matrix::federation) fn matrix(&self) -> &MatrixState {
         self.state.matrix.as_deref().expect("Matrix is loaded")
     }
 }
 
 /// A rig over a fresh database slot and a fresh mock.
-pub(super) async fn rig() -> Rig {
+pub(in crate::matrix::federation) async fn rig() -> Rig {
+    rig_with(|_config| {}).await
+}
+
+/// A rig whose configuration `adjust` changes after federation is turned on.
+pub(in crate::matrix::federation) async fn rig_with<F: FnOnce(&mut Config)>(adjust: F) -> Rig {
     let db = test_db().await.expect("test database slot");
     let mut config = Config::for_tests();
     config.matrix.federation = true.into();
+    adjust(&mut config);
     let seed = MatrixSigningKey {
         key_id: "a_lve1".to_owned(),
         seed: [4_u8; 32],

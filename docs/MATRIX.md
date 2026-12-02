@@ -262,14 +262,45 @@ endpoints (`client/state/member.rs` calls into `client/membership.rs`), picked
 by the body's `membership`: `invite` invites (a remote user's invite is
 countersigned first), `ban` bans, `leave` of the caller leaves, `leave` of
 another user kicks (or unbans a banned user), `join` of the caller joins a
-room this server is in. The answer is `{event_id}`. `reason` and the other body
+room this server is in, `knock` of the caller knocks on a room this server is
+in. The answer is `{event_id}`. `reason` and the other body
 keys go into the event content. A `membership` that is missing, not a string or
 not one of the five is 400 `M_BAD_JSON`; a state key that is no user ID is 400
-`M_INVALID_PARAM`. `join` for another user, `knock` and a `join` of a room this
+`M_INVALID_PARAM`. `join` or `knock` for another user and a `join` or `knock`
+of a room this
 server is not in are 403 `M_FORBIDDEN`; so is whatever the auth rules or the
 membership endpoints refuse. A caller's own join with only `displayname` and
 `avatar_url` changed is still written as given. Suspension (`deny_if_suspended`)
 applies; the join rate limit does not (the route has none).
+
+### Knocking
+
+`POST /v3/knock/{roomIdOrAlias}` (`client/membership/knock.rs`; optional
+`reason`; `via` and `server_name` query parameters; answer `{room_id}`) asks to
+join a room whose join rule is `knock` or `knock_restricted`. It is rate
+limited like a join and refused for a suspended account. A room this server is
+in gets a knock event built for the caller (with their display name and
+avatar) and persisted, so the auth rules decide it: a room that takes no
+knocks, and a caller who is banned, invited or joined already, are 403
+`M_FORBIDDEN`. An alias is resolved as for a join. A room this server is not
+in is knocked on through `federation/knocks/remote.rs`: the servers of `via`,
+the alias's and the room ID's are tried in turn with `make_knock` (offering
+the supported `ver`s), then the signed knock goes by `send_knock`. A 403 or an
+unsupported room version ends the attempt; when no server takes the knock the
+answer is 404 `M_NOT_FOUND`. That knock is stored as an outlier and the
+server's stripped `knock_room_state` in `matrix_knock_room_state` (with the
+server that took the knock).
+
+`/sync` lists a room whose membership is `knock` (and whose knock event is
+after the client's position) in `rooms.knock.{roomId}.knock_state.events`:
+the create, join rules, name, avatar, canonical alias, encryption and topic
+events as stripped state, then the knock's own member event (for a remote
+room, the stored `knock_room_state` plus the knock). An accepted knock (an
+invite) moves to `rooms.invite`, a denied one (a kick) and a rescinded one to
+`rooms.leave`. Rescinding is `POST /v3/rooms/{roomId}/leave`; for a room this
+server is not in, the server that took the knock is asked for
+`make_leave`/`send_leave` (as for a rejected invite), and when it cannot be
+reached the knock is ended here alone. Accepting is `/invite`, denying `/kick`.
 
 ### End-to-end encryption
 
@@ -492,6 +523,11 @@ tests/api/
   PDUs (MSC4311). The persist wakes the room's local members' `/sync`, where
   the knock is a member event of the timeline. The checks are those of
   `joins/verify.rs` (`check_knock`), which `joins` shares.
+- **`federation/knocks/remote.rs`.** Our own users' knocks on rooms on other
+  servers (`knock_remote`): `make_knock`, sign (`sign_leave`), `send_knock`,
+  then the outlier knock event, the membership and the stripped
+  `knock_room_state` are stored together in one transaction and the user's
+  `/sync` is woken.
 - **`federation/invites.rs`.** Inbound invites of local users.
   `PUT /v2/invite/{roomId}/{eventId}` refuses a denied origin, an unsupported
   room version (400 `M_INCOMPATIBLE_ROOM_VERSION`), an event that is not an

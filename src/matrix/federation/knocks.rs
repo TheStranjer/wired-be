@@ -15,10 +15,14 @@
 //!   full PDUs, `m.room.create` among them. The persisted knock wakes the
 //!   room's local members, as any member event does.
 //!
+//! [`remote`] is the other direction: it knocks for a local user on a room
+//! this server is not in.
+//!
 //! Spec: Server-Server API, "Knocking upon a room". Reference: Synapse
 //! `on_make_knock_request` and `on_send_knock_request`.
 
 mod make;
+pub mod remote;
 mod send;
 
 use axum::{

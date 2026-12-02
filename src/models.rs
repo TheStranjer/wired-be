@@ -83,6 +83,8 @@ pub mod matrix_filter;
 #[cfg(feature = "matrix")]
 pub mod matrix_invite_room_state;
 #[cfg(feature = "matrix")]
+pub mod matrix_knock_room_state;
+#[cfg(feature = "matrix")]
 pub mod matrix_lazy_members_sent;
 #[cfg(feature = "matrix")]
 pub mod matrix_media;

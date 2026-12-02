@@ -1,10 +1,10 @@
-//! `POST /v3/rooms/{roomId}/leave`: leaving a room, or rejecting an invite.
+//! `POST /v3/rooms/{roomId}/leave`: leaving a room, rejecting an invite or rescinding a knock.
 //!
 //! A room this server holds is left with an `m.room.member` event built and
-//! persisted like any other. An invite to a room this server is not in has no
-//! state to build an event from, so it is rejected through the inviting
-//! server, or here alone when that server cannot be reached (see
-//! [`reject_remote_invite`]).
+//! persisted like any other. An invite to, or a knock on, a room this server
+//! is not in has no state to build an event from, so it is ended through the
+//! inviting (or knock-taking) server, or here alone when that server cannot
+//! be reached (see [`reject_remote_invite`] and [`rescind_remote_knock`]).
 //!
 //! Either way the call is idempotent: leaving a room already left answers `{}`.
 
@@ -25,11 +25,15 @@ use crate::{
             clock::SystemEventClock,
             persist::{PersistOptions, PersistOutcome, persist_event},
         },
-        federation::leaves::reject::reject_remote_invite,
+        federation::leaves::reject::{reject_remote_invite, rescind_remote_knock},
         json::MatrixJsonOrEmpty,
         server_notices::cannot_leave,
     },
-    models::{matrix_invite_room_state, matrix_room_state, matrix_server_notice_room},
+    models::{
+        matrix_invite_room_state,
+        matrix_knock_room_state::{self, RemoteKnock},
+        matrix_room_state, matrix_server_notice_room,
+    },
     state::AppState,
 };
 
@@ -96,6 +100,8 @@ pub(in crate::matrix::client) async fn leave_room(
         leave_known_room(state, room_id, user_id, reason, extra).await?;
     } else if let Some(invite) = matrix_invite_room_state::get(&state.db, room_id, user_id).await? {
         reject_remote_invite(state, &invite).await?;
+    } else if let Some(knock) = current_remote_knock(state, room_id, user_id).await? {
+        rescind_remote_knock(state, &knock).await?;
     } else {
         let membership = matrix_room_state::membership_of(&state.db, room_id, user_id).await?;
         if membership.is_none_or(|row| row.membership != "leave") {
@@ -103,6 +109,19 @@ pub(in crate::matrix::client) async fn leave_room(
         }
     }
     Ok(())
+}
+
+/// The stored knock on a room on another server, while the user's membership is still `knock`.
+pub(super) async fn current_remote_knock(
+    state: &AppState,
+    room_id: &str,
+    user_id: &str,
+) -> Result<Option<RemoteKnock>, MatrixError> {
+    let membership = matrix_room_state::membership_of(&state.db, room_id, user_id).await?;
+    if membership.is_none_or(|row| row.membership != "knock") {
+        return Ok(None);
+    }
+    Ok(matrix_knock_room_state::get(&state.db, room_id, user_id).await?)
 }
 
 /// The content of a leave event: the `extra` fields, the membership and the reason.
@@ -152,6 +171,9 @@ async fn leave_known_room(
         return Err(MatrixError::forbidden(&refusal));
     }
     matrix_invite_room_state::delete(&state.db, room_id, user_id)
+        .await
+        .map(drop)?;
+    matrix_knock_room_state::delete(&state.db, room_id, user_id)
         .await
         .map(drop)?;
     Ok(())
