@@ -44,7 +44,7 @@ pub(super) struct SendJoinQuery {
 }
 
 /// The 400 or 500 a failed context computation is answered with.
-fn context_failure(err: ContextError) -> MatrixError {
+pub(in crate::matrix::federation) fn context_failure(err: ContextError) -> MatrixError {
     match err {
         ContextError::MissingPrevState { .. } => {
             MatrixError::invalid_param("The prev_events of the event are not known to this server")

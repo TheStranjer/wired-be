@@ -26,6 +26,8 @@ mod federation_joins;
 mod federation_keys;
 /// The fake remote server and federating app of the federation test kit.
 mod federation_kit;
+/// A remote server knocks for a user on a room hosted here.
+mod federation_knocks;
 /// A remote server asks for a local user's profile.
 mod federation_profile_query;
 /// A remote server lists the public room directory we publish.

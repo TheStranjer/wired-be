@@ -1,8 +1,8 @@
-//! Checking the signed join a remote server sends back, and vouching for it.
+//! Checking the signed join (or knock) a remote server sends back, and vouching for it.
 //!
 //! The event must be the `m.room.member` join of a user of the sending
 //! server, named by the ID in the path, with a content hash and signatures
-//! that verify. When a local user authorises it (a restricted join), this
+//! that verify. A knock is checked the same way, minus the vouching. When a local user authorises it (a restricted join), this
 //! server adds its own signature after checking the hash, and the signatures
 //! are then verified with both servers' keys.
 //!
@@ -35,15 +35,15 @@ const ED25519_PREFIX: &str = "ed25519:";
 
 /// What the join event must be: the room, the ID and the server it came from.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Expected<'a> {
+pub(in crate::matrix::federation) struct Expected<'a> {
     /// The room of the path.
-    pub(super) room_id: &'a str,
+    pub(in crate::matrix::federation) room_id: &'a str,
     /// The event ID of the path.
-    pub(super) event_id: &'a str,
+    pub(in crate::matrix::federation) event_id: &'a str,
     /// The server that sent the request.
-    pub(super) origin: &'a str,
+    pub(in crate::matrix::federation) origin: &'a str,
     /// The room's version.
-    pub(super) version: SupportedRoomVersion,
+    pub(in crate::matrix::federation) version: SupportedRoomVersion,
 }
 
 /// The string `field` of `raw`.
@@ -81,24 +81,26 @@ fn authorising_user<'v>(raw: &'v Value, own: &str) -> Result<Option<&'v str>, Ma
     }
 }
 
-/// Checks that `raw` is a join of a user of the origin, in the room, with the ID, and returns the voucher.
-fn check_shape<'v>(
-    raw: &'v Value,
+/// Checks that `raw` is a `membership` event of a user of the origin, in the room.
+fn check_member_shape(
+    raw: &Value,
     expected: &Expected<'_>,
-    own: &str,
-) -> Result<Option<&'v str>, MatrixError> {
+    membership: &str,
+) -> Result<(), MatrixError> {
     if text(raw, "type") != Some(MEMBER) {
         return Err(invalid("The event is not an m.room.member event"));
     }
     if text(raw, "room_id") != Some(expected.room_id) {
         return Err(invalid("The event is not in the room of the path"));
     }
-    let membership = raw
+    let carried = raw
         .get("content")
         .and_then(|content| content.get("membership"))
         .and_then(Value::as_str);
-    if membership != Some("join") {
-        return Err(invalid("The membership of the event is not join"));
+    if carried != Some(membership) {
+        return Err(invalid(&format!(
+            "The membership of the event is not {membership}"
+        )));
     }
     let sender = text(raw, "sender").ok_or_else(|| invalid("The event has no sender"))?;
     if server_of(sender) != Some(expected.origin) {
@@ -109,6 +111,16 @@ fn check_shape<'v>(
     if text(raw, "state_key") != Some(sender) {
         return Err(invalid("The state_key of the event is not its sender"));
     }
+    Ok(())
+}
+
+/// Checks that `raw` is a join of a user of the origin, in the room, with the ID, and returns the voucher.
+fn check_shape<'v>(
+    raw: &'v Value,
+    expected: &Expected<'_>,
+    own: &str,
+) -> Result<Option<&'v str>, MatrixError> {
+    check_member_shape(raw, expected, "join")?;
     authorising_user(raw, own)
 }
 
@@ -230,22 +242,13 @@ fn countersign(
     .map_err(|source| internal(format!("could not sign the join: {source}")))
 }
 
-/// Verifies the join `raw` the caller sent, and signs it if a local user authorises it.
-///
-/// The returned [`Pdu`] is the event to persist: without `unsigned`, and with
-/// this server's signature when one is needed.
-///
-/// # Errors
-///
-/// 400 `M_INVALID_PARAM` when the event is not the join the path names, its
-/// hash is wrong or a signature does not verify.
-pub(super) async fn check_join(
+/// Hashes, names and verifies `raw`, countersigning it first when `vouch` is set.
+async fn verified(
     matrix: &MatrixState,
     raw: &Value,
     expected: &Expected<'_>,
+    vouch: bool,
 ) -> Result<Pdu, MatrixError> {
-    let own = matrix.signing_key.server_name.as_str();
-    let voucher = check_shape(raw, expected, own)?;
     let mut object = to_canonical_object(raw).map_err(|source| {
         MatrixError::bad_json(&format!("The event is not canonical: {source}"))
     })?;
@@ -258,7 +261,7 @@ pub(super) async fn check_join(
         return Err(invalid("The content hash of the event is wrong"));
     }
     let _unsigned: Option<CanonicalJsonValue> = object.remove("unsigned");
-    if voucher.is_some() {
+    if vouch {
         countersign(matrix, expected.version, &mut object)?;
     }
     let rules = expected.version.rules()?;
@@ -277,6 +280,42 @@ pub(super) async fn check_join(
         version: expected.version,
         json: object,
     })
+}
+
+/// Verifies the join `raw` the caller sent, and signs it if a local user authorises it.
+///
+/// The returned [`Pdu`] is the event to persist: without `unsigned`, and with
+/// this server's signature when one is needed.
+///
+/// # Errors
+///
+/// 400 `M_INVALID_PARAM` when the event is not the join the path names, its
+/// hash is wrong or a signature does not verify.
+pub(super) async fn check_join(
+    matrix: &MatrixState,
+    raw: &Value,
+    expected: &Expected<'_>,
+) -> Result<Pdu, MatrixError> {
+    let own = matrix.signing_key.server_name.as_str();
+    let voucher = check_shape(raw, expected, own)?;
+    verified(matrix, raw, expected, voucher.is_some()).await
+}
+
+/// Verifies the knock `raw` the caller sent.
+///
+/// The returned [`Pdu`] is the event to persist, without `unsigned`.
+///
+/// # Errors
+///
+/// 400 `M_INVALID_PARAM` when the event is not the knock the path names, its
+/// hash is wrong or a signature does not verify.
+pub(in crate::matrix::federation) async fn check_knock(
+    matrix: &MatrixState,
+    raw: &Value,
+    expected: &Expected<'_>,
+) -> Result<Pdu, MatrixError> {
+    check_member_shape(raw, expected, "knock")?;
+    verified(matrix, raw, expected, false).await
 }
 
 #[cfg(test)]
@@ -348,6 +387,28 @@ mod tests {
             "M_INVALID_PARAM",
             "joining someone else"
         );
+    }
+
+    /// Only a knock of the origin's user in the room passes the knock check.
+    #[test]
+    fn a_knock_is_checked_for_its_membership() {
+        let mut knock = join();
+        knock["content"] = json!({"membership": "knock"});
+        check_member_shape(&knock, &expected(), "knock").expect("a proper knock");
+        let wrong =
+            check_member_shape(&join(), &expected(), "knock").expect_err("a join is not a knock");
+        assert_eq!(wrong.errcode, "M_INVALID_PARAM", "refused");
+        let mut stateless = knock.clone();
+        let _gone = stateless.as_object_mut().map(|map| map.remove("state_key"));
+        let missing =
+            check_member_shape(&stateless, &expected(), "knock").expect_err("no state_key");
+        assert_eq!(missing.errcode, "M_INVALID_PARAM", "not a state event");
+        let mut other = knock;
+        other["sender"] = json!("@mallory:other.test");
+        other["state_key"] = json!("@mallory:other.test");
+        let forged =
+            check_member_shape(&other, &expected(), "knock").expect_err("another server's user");
+        assert_eq!(forged.errcode, "M_INVALID_PARAM", "forged");
     }
 
     /// The authorising user must be one of ours.

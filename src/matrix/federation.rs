@@ -15,6 +15,7 @@ pub mod invites;
 pub mod joins;
 pub mod keyring;
 pub mod keys;
+pub mod knocks;
 pub mod leaves;
 pub mod media;
 pub mod partial_state;
@@ -38,6 +39,7 @@ pub fn router() -> Router<AppState> {
         .merge(joins::router())
         .merge(invites::router())
         .merge(leaves::router())
+        .merge(knocks::router())
         .merge(backfill::router())
         .merge(queries::router())
         .merge(keys::router())

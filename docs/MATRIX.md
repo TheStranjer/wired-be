@@ -434,6 +434,24 @@ tests/api/
   remote resident server (`remote_join`) is persisted with `Dispatch::Withheld`
   and not queued: the resident server sends it. A leave made through a remote
   `make_leave` to reject an invite is an outlier and is not sent either.
+- **`federation/knocks.rs`.** Inbound knocks on rooms hosted here.
+  `GET /v1/make_knock/{roomId}/{userId}?ver=` answers `{room_version, event}`
+  with an unsigned `m.room.member` `membership: knock` template (not stored),
+  built like a `make_join` one: a denied origin (ACL), a user of another
+  server and a room version the caller does not offer (400
+  `M_INCOMPATIBLE_ROOM_VERSION`) are refused, and so is a room whose join rule
+  is not `knock` or `knock_restricted`, or a user the auth rules keep out
+  (banned, invited or joined), with 403 `M_FORBIDDEN`.
+  `PUT /v1/send_knock/{roomId}/{eventId}` checks the event like `send_join`
+  does (room, event ID, a knock of a user of the origin, hash, signatures; 400
+  `M_INVALID_PARAM` for a join, leave, invite, message or non-state event),
+  runs the auth rules (403), persists it with `Dispatch::OnBehalfOfSender` so
+  the fan-out queues it for every server in the room but the origin, and
+  answers `{knock_room_state}`: the room's `m.room.create`, `join_rules`,
+  `name`, `avatar`, `canonical_alias`, `encryption` and `topic` events as full
+  PDUs (MSC4311). The persist wakes the room's local members' `/sync`, where
+  the knock is a member event of the timeline. The checks are those of
+  `joins/verify.rs` (`check_knock`), which `joins` shares.
 - **`federation/invites.rs`.** Inbound invites of local users.
   `PUT /v2/invite/{roomId}/{eventId}` refuses a denied origin, an unsupported
   room version (400 `M_INCOMPATIBLE_ROOM_VERSION`), an event that is not an
