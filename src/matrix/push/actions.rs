@@ -18,6 +18,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use tracing::info;
 
 use super::evaluate::{Actions, evaluate_for_room};
@@ -30,6 +31,7 @@ use crate::{
     models::{
         job::NewJob,
         matrix_event::{self, MatrixEvent},
+        matrix_event_relation,
         matrix_push_action::{self, MAIN_THREAD, NewPushAction},
     },
     state::AppState,
@@ -41,6 +43,9 @@ pub const KIND_EVALUATE: &str = "matrix.push_actions";
 pub const KIND_CLEANUP: &str = "matrix.push_actions_cleanup";
 /// How many days a push action is kept.
 pub const RETENTION_DAYS: i64 = 30;
+
+/// How many relations deep [`resolve_thread_id`] looks for a thread.
+const MAX_RELATION_HOPS: usize = 4;
 
 /// The name of the evaluation job in the text of a failure.
 const EVALUATE_JOB: &str = "Matrix push evaluation";
@@ -83,6 +88,41 @@ pub fn thread_id_of(event: &Value) -> String {
         .and_then(Value::as_str)
         .filter(|_root| is_thread)
         .map_or_else(|| MAIN_THREAD.to_owned(), str::to_owned)
+}
+
+/// The event a relation of `event` points at, whatever its type.
+fn related_event_of(event: &Value) -> Option<&str> {
+    let relation = event.pointer("/content/m.relates_to")?;
+    let _rel_type: &str = relation.get("rel_type").and_then(Value::as_str)?;
+    relation.get("event_id").and_then(Value::as_str)
+}
+
+/// The thread `event` counts in: [`thread_id_of`], else the thread of the event it relates to.
+///
+/// A reaction, edit or reference to an event inside a thread is in that
+/// thread; one to the thread's root, or to a main-timeline event, is in the
+/// main timeline. Relations are followed a few hops deep.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn resolve_thread_id(db: &PgPool, event: &Value) -> AppResult<String> {
+    let direct = thread_id_of(event);
+    if direct != MAIN_THREAD {
+        return Ok(direct);
+    }
+    let mut parent = related_event_of(event).map(str::to_owned);
+    for _hop in 0..MAX_RELATION_HOPS {
+        let Some(parent_id) = parent else { break };
+        let Some(link) = matrix_event_relation::get(db, &parent_id).await? else {
+            break;
+        };
+        if link.rel_type == "m.thread" {
+            return Ok(link.relates_to_id);
+        }
+        parent = Some(link.relates_to_id);
+    }
+    Ok(MAIN_THREAD.to_owned())
 }
 
 /// The action list an [`Actions`] stands for, in the form `/notifications` returns.
@@ -141,7 +181,9 @@ pub async fn evaluate_event(state: &AppState, event_id: &str) -> Result<usize, J
     )
     .await
     .job_retry(EVALUATE_JOB)?;
-    let thread_id = thread_id_of(&event.json);
+    let thread_id = resolve_thread_id(&state.db, &event.json)
+        .await
+        .job_retry(EVALUATE_JOB)?;
     let mut conn = state.db.acquire().await.job_retry(EVALUATE_JOB)?;
     let mut stored_rows: usize = 0;
     for (user_id, actions) in evaluated {
@@ -244,6 +286,21 @@ mod tests {
         let event = json!({"content": {"m.relates_to": {
             "rel_type": "m.thread", "event_id": "$root"}}});
         assert_eq!(thread_id_of(&event), "$root");
+    }
+
+    #[test]
+    fn the_related_event_is_the_target_of_any_typed_relation() {
+        let reaction = json!({"content": {"m.relates_to": {
+            "rel_type": "m.annotation", "event_id": "$msg", "key": "x"}}});
+        assert_eq!(related_event_of(&reaction), Some("$msg"));
+        let reply = json!({"content": {"m.relates_to": {
+            "m.in_reply_to": {"event_id": "$msg"}}}});
+        assert_eq!(
+            related_event_of(&reply),
+            None,
+            "a rich reply is no relation"
+        );
+        assert_eq!(related_event_of(&json!({"content": {}})), None);
     }
 
     #[test]

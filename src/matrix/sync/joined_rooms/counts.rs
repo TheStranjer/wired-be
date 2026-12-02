@@ -80,12 +80,13 @@ impl RoomCounts {
             return fields;
         }
         drop(fields.insert("unread_notifications".to_owned(), self.main.to_json()));
-        if !self.threads.is_empty() {
-            let threads: Map<String, Value> = self
-                .threads
-                .iter()
-                .map(|(root, count)| (root.clone(), count.to_json()))
-                .collect();
+        let threads: Map<String, Value> = self
+            .threads
+            .iter()
+            .filter(|(_root, count)| **count != Count::default())
+            .map(|(root, count)| (root.clone(), count.to_json()))
+            .collect();
+        if !threads.is_empty() {
             drop(fields.insert(
                 "unread_thread_notifications".to_owned(),
                 Value::Object(threads),
@@ -171,6 +172,27 @@ mod tests {
         assert_eq!(
             fields["unread_thread_notifications"],
             json!({"$root": {"notification_count": 3, "highlight_count": 0}})
+        );
+    }
+
+    #[test]
+    fn a_thread_with_nothing_unread_is_left_out_of_the_thread_counts() {
+        let mut room = RoomCounts::default();
+        room.add("$quiet", count(0, 0));
+        room.add("$busy", count(1, 1));
+
+        let fields = room.entry_fields(true);
+        assert_eq!(
+            fields["unread_thread_notifications"],
+            json!({"$busy": {"notification_count": 1, "highlight_count": 1}})
+        );
+
+        let mut only_quiet = RoomCounts::default();
+        only_quiet.add("$quiet", count(0, 0));
+        assert!(
+            !only_quiet
+                .entry_fields(true)
+                .contains_key("unread_thread_notifications")
         );
     }
 
