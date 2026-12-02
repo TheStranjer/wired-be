@@ -41,7 +41,7 @@ const DEFAULT_VERSION: &str = "1";
 const NOT_YOUR_USER_MESSAGE: &str = "The join must be sent by the server of the user";
 
 /// The room versions the caller offered with `ver`, or the spec's default when it sent none.
-fn offered_versions(query: Option<&str>) -> Vec<String> {
+pub(in crate::matrix::federation) fn offered_versions(query: Option<&str>) -> Vec<String> {
     let given: Vec<String> = form_urlencoded::parse(query.unwrap_or_default().as_bytes())
         .filter(|(name, _)| name == "ver")
         .map(|(_, version)| version.into_owned())
@@ -65,7 +65,7 @@ fn joiner(user_id: &str, origin: &str) -> Result<OwnedUserId, MatrixError> {
 }
 
 /// The 403 or 500 a failed authorisation is answered with.
-fn auth_error(failure: &AuthFailure) -> MatrixError {
+pub(in crate::matrix::federation) fn auth_error(failure: &AuthFailure) -> MatrixError {
     if failure.is_internal() {
         warn!(
             reason = failure.reason(),
@@ -78,7 +78,10 @@ fn auth_error(failure: &AuthFailure) -> MatrixError {
 }
 
 /// The room's current state, as a map to event IDs.
-async fn current_state(db: &PgPool, room_id: &str) -> Result<StateMap, MatrixError> {
+pub(in crate::matrix::federation) async fn current_state(
+    db: &PgPool,
+    room_id: &str,
+) -> Result<StateMap, MatrixError> {
     let entries = matrix_room_state::current_state_entries(db, room_id).await?;
     let mut state = StateMap::new();
     for (kind, state_key, event_id) in entries {
@@ -133,7 +136,7 @@ async fn template(
 }
 
 /// Checks that the room's rules let the template's user in.
-async fn check_template(
+pub(in crate::matrix::federation) async fn check_template(
     state: &AppState,
     version: SupportedRoomVersion,
     template: &Value,

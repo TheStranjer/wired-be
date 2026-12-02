@@ -76,6 +76,16 @@ fn calls(room: &FakeRoom) -> Vec<Call> {
             fed(&format!("/v2/send_leave/{room_id}/{id}")),
             Some(json!({})),
         ),
+        (
+            "GET",
+            fed(&format!("/v1/make_knock/{room_id}/{BOB}?ver=10")),
+            None,
+        ),
+        (
+            "PUT",
+            fed(&format!("/v1/send_knock/{room_id}/{id}")),
+            Some(json!({})),
+        ),
     ]
 }
 

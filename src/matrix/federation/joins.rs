@@ -33,11 +33,11 @@
 //! Spec: Server-Server API, "Joining Rooms". Reference: Synapse
 //! `on_make_join_request` and `on_send_join_request`.
 
-mod make;
+pub(super) mod make;
 pub mod restricted;
-mod send;
+pub(super) mod send;
 mod snapshot;
-mod verify;
+pub(super) mod verify;
 
 use axum::{
     Router,
@@ -67,7 +67,7 @@ pub fn router() -> Router<AppState> {
 }
 
 /// The server part of a user ID.
-fn server_of(user_id: &str) -> Option<&str> {
+pub(super) fn server_of(user_id: &str) -> Option<&str> {
     user_id.split_once(':').map(|(_, server)| server)
 }
 
@@ -76,7 +76,7 @@ fn server_of(user_id: &str) -> Option<&str> {
 /// # Errors
 ///
 /// 404 `M_NOT_FOUND` when this server has no joined member in the room.
-async fn resident_version(
+pub(super) async fn resident_version(
     state: &AppState,
     room_id: &str,
 ) -> Result<SupportedRoomVersion, MatrixError> {
@@ -117,7 +117,7 @@ async fn require_full_state(
 /// # Errors
 ///
 /// 400 `M_INVALID_PARAM` when it is not.
-fn check_room_id(room_id: &str) -> Result<(), MatrixError> {
+pub(super) fn check_room_id(room_id: &str) -> Result<(), MatrixError> {
     RoomId::parse(room_id)
         .map(drop)
         .map_err(|_invalid| MatrixError::invalid_param("The room ID is not valid"))
