@@ -251,29 +251,3 @@ async fn no_acl_event_allows_every_server() {
         );
     }
 }
-
-/// Only the servers the ACL allows are kept when a list of servers is filtered.
-#[tokio::test]
-async fn filtering_keeps_the_allowed_servers_in_order() {
-    let world = world().await;
-    let room = room_with(
-        &world,
-        Some(json!({"allow": ["*"], "deny": [OTHER], "allow_ip_literals": false})),
-    )
-    .await;
-    let acls = ServerAcls::default();
-    let servers: Vec<String> = ["b.test", OTHER, "9.9.9.9", REMOTE]
-        .iter()
-        .map(|server| (*server).to_owned())
-        .collect();
-
-    let kept = acls
-        .filter_allowed(&world.fed.app.pool, &room.room_id, servers)
-        .await;
-
-    assert_eq!(
-        kept,
-        ["b.test", REMOTE],
-        "the denied server and the IP literal are gone"
-    );
-}

@@ -884,7 +884,7 @@ async fn an_event_from_a_remote_sender_is_not_queued() {
 }
 
 #[tokio::test]
-async fn nothing_is_queued_for_a_server_the_room_denies() {
+async fn a_server_the_room_denies_is_still_sent_the_room_events() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let room = Room::new(db.pool()).await;
     room.remote_joins(REMOTE_A).await;
@@ -900,13 +900,15 @@ async fn nothing_is_queued_for_a_server_the_room_denies() {
     room.accept(&acl).await;
     let message = room.message(ALICE, "hello").await;
     room.accept(&message).await;
+    let expected = vec![acl.event_id.clone(), message.event_id.clone()];
     assert_eq!(
         room.queued("a.test").await,
-        vec![acl.event_id.clone(), message.event_id.clone()],
+        expected,
         "the allowed server is sent the ACL and the message"
     );
-    assert!(
-        room.queued("b.test").await.is_empty(),
-        "the denied server is sent nothing"
+    assert_eq!(
+        room.queued("b.test").await,
+        expected,
+        "the denied server, still joined, is sent them too"
     );
 }

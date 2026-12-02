@@ -457,9 +457,9 @@ async fn receipts_of_a_denied_server_are_ignored() {
     );
 }
 
-/// A local receipt is not queued for a server the room's ACL denies.
+/// A local receipt is still queued for a server the room's ACL denies.
 #[tokio::test]
-async fn a_receipt_is_not_queued_for_a_denied_server() {
+async fn a_receipt_is_queued_for_a_denied_server() {
     let db = test_db().await.expect("test database slot");
     let state = federating_state(db.pool()).await;
     let alice = room_with_events(&state).await;
@@ -471,8 +471,9 @@ async fn a_receipt_is_not_queued_for_a_denied_server() {
         .expect("sent");
 
     assert_eq!(queued(db.pool(), SERVER_A).await.len(), 1, "a.test is told");
-    assert!(
-        queued(db.pool(), SERVER_B).await.is_empty(),
-        "b.test is denied and not told"
+    assert_eq!(
+        queued(db.pool(), SERVER_B).await.len(),
+        1,
+        "b.test is denied but still joined, so it is told too"
     );
 }

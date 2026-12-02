@@ -8,7 +8,10 @@
 //! resync completes the state), plus, for a membership
 //! event, the server of its target, so that the servers of invitees and of
 //! users who were kicked or banned learn about it. This server is never a
-//! destination. A server the room's server ACL denies is skipped too.
+//! destination. The room's server ACL does not matter here: it restricts what
+//! this server accepts from a denied server, not what it sends to one that is
+//! still joined, so such a server gets the room's events (the ACL event
+//! included), as in Synapse.
 //!
 //! Only a live event is sent: an outlier, a backfilled, rejected or
 //! soft-failed event is not. Neither is an event another server sent us,
@@ -100,12 +103,7 @@ async fn destinations_of(job: &Job<'_>) -> AppResult<Vec<String>> {
             Dispatch::Local | Dispatch::Withheld => None,
         },
     };
-    let wanted = destinations(&joined, target, excluded);
-    Ok(job
-        .matrix
-        .acls
-        .filter_allowed(&job.state.db, &job.pdu.room_id, wanted)
-        .await)
+    Ok(destinations(&joined, target, excluded))
 }
 
 /// Queues the committed event for the room's other servers.

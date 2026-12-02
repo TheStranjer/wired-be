@@ -13,8 +13,9 @@
 //!
 //! [`ServerAcls`] reads the ACL of a room from its current state and keeps it
 //! parsed per room, until the room's ACL event is another one.
-//! [`require`] is the check inbound endpoints make (403 `M_FORBIDDEN`), and
-//! [`ServerAcls::filter_allowed`] is what fan-out uses to skip denied servers.
+//! [`require`] is the check inbound endpoints make (403 `M_FORBIDDEN`). ACLs
+//! are enforced on receipt only: outbound PDUs and EDUs still go to a denied
+//! server that is joined, as in Synapse.
 //!
 //! Spec: Client-Server API, "Server Access Control Lists (ACLs) for rooms",
 //! and Server-Server API, "Server Access Control Lists (ACLs)". Reference:
@@ -182,28 +183,6 @@ impl ServerAcls {
             Err(error) => {
                 warn!(%error, room_id, server, "could not read a room's server ACL");
                 false
-            }
-        }
-    }
-
-    /// The servers of `servers` that the ACL of `room_id` lets take part, in their order.
-    ///
-    /// A failure to read the room's state is logged and leaves none.
-    pub async fn filter_allowed(
-        &self,
-        db: &PgPool,
-        room_id: &str,
-        servers: Vec<String>,
-    ) -> Vec<String> {
-        match self.acl_of(db, room_id).await {
-            Ok(None) => servers,
-            Ok(Some(acl)) => servers
-                .into_iter()
-                .filter(|server| acl.allows(server))
-                .collect(),
-            Err(error) => {
-                warn!(%error, room_id, "could not read a room's server ACL");
-                Vec::new()
             }
         }
     }

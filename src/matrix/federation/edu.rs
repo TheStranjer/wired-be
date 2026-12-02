@@ -57,7 +57,9 @@ pub fn is_on_server(user_id: &str, server: &str) -> bool {
         .is_some_and(|(_, user_server)| user_server.eq_ignore_ascii_case(server))
 }
 
-/// The servers with a joined member of `room_id`, this one and the ones its ACL denies left out.
+/// The servers with a joined member of `room_id`, this one left out.
+///
+/// The room's server ACL is not consulted: it restricts what we accept, not what we send.
 ///
 /// # Errors
 ///
@@ -65,14 +67,10 @@ pub fn is_on_server(user_id: &str, server: &str) -> bool {
 async fn other_servers(state: &AppState, room_id: &str) -> AppResult<Vec<String>> {
     let own = &state.config.matrix.server_name;
     let servers = matrix_room_state::joined_servers(&state.db, room_id).await?;
-    let others: Vec<String> = servers
+    Ok(servers
         .into_iter()
         .filter(|server| !server.eq_ignore_ascii_case(own))
-        .collect();
-    let Some(matrix) = state.matrix.as_deref() else {
-        return Ok(others);
-    };
-    Ok(matrix.acls.filter_allowed(&state.db, room_id, others).await)
+        .collect())
 }
 
 /// Queues `edu` for every other server in `room_id`.
