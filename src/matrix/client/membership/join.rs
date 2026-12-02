@@ -16,7 +16,10 @@
 //! event then names, as `join_authorised_via_users_server`, a local member
 //! with the power to invite. A caller who is invited joins without the field.
 //! A caller in none of the allowed rooms, or a room where no local member can
-//! authorise, gets 403 `M_FORBIDDEN`. Membership of an allowed room is read
+//! authorise, gets 403 `M_FORBIDDEN`. While such a room's state is partial the
+//! join waits (up to [`MEMBERS_WAIT`]) for the resync and for the replay of the
+//! events held back meanwhile, so the power levels are current when the
+//! authorising user is picked. Membership of an allowed room is read
 //! from this server's own copy of it, so an allowed room on another server
 //! that this server is in counts like a local one; an allowed room this
 //! server is not in counts as a room the caller is not in.
@@ -57,13 +60,14 @@ use crate::{
         error::MatrixError,
         events::builder::room_version_of,
         federation::{
-            joins::restricted::{Joining, Voucher, voucher},
+            joins::restricted::{Joining, Voucher, room_is_restricted, voucher},
+            partial_state::{MEMBERS_WAIT, wait_for_replay},
             remote_join::{self, RemoteJoin},
         },
         json::MatrixJsonOrEmpty,
     },
     models::{
-        matrix_room_alias,
+        matrix_partial_state, matrix_room_alias,
         matrix_room_state::{self, MatrixMembership},
     },
     state::AppState,
@@ -410,6 +414,9 @@ async fn authoriser_for(
     if membership == Some("ban") {
         return Ok(None);
     }
+    if !matches!(membership, Some("join" | "invite")) {
+        settle_restricted(state, room_id, caller).await?;
+    }
     let version = room_version_of(&state.db, room_id).await?;
     let joining = Joining {
         room_id,
@@ -422,6 +429,29 @@ async fn authoriser_for(
         Voucher::User(user) => Ok(Some(user)),
         Voucher::Nobody => Err(MatrixError::forbidden(NO_AUTHORISER_MESSAGE)),
     }
+}
+
+/// Waits for a partial-state restricted room to be complete before a local user is picked to vouch.
+///
+/// Whoever may invite is read from the power levels, and those another
+/// server sent while the state was partial can still be held back, so the
+/// choice would be made on stale levels. Synapse reads the full state here.
+/// A room that is not restricted, or whose state is complete, costs no wait.
+///
+/// # Errors
+///
+/// Any database failure arrives as a 500.
+async fn settle_restricted(
+    state: &AppState,
+    room_id: &str,
+    caller: &MatrixUser,
+) -> Result<(), MatrixError> {
+    if matrix_partial_state::is_partial(&state.db, room_id).await?
+        && room_is_restricted(state, room_id).await?
+    {
+        let _settled = wait_for_replay(state, caller.user_id.as_str(), room_id, MEMBERS_WAIT).await;
+    }
+    Ok(())
 }
 
 /// Adds `join_authorised_via_users_server` to the join `content` when there is an `authoriser`.

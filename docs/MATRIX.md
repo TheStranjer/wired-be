@@ -334,7 +334,10 @@ Large rooms are a normal case:
   retried with backoff). Meanwhile sending and `/sync` work, `/members` and
   `/joined_members` wait up to 30 s for the resync, events that fail auth for
   want of members are held and reprocessed afterwards, and federation fan-out
-  goes to `servers_in_room` as well as the joined servers.
+  goes to `servers_in_room` as well as the joined servers. A local user's join
+  of a restricted room in this state waits up to 30 s for the resync and the
+  replay of the held events, so the authorising user is chosen on current power
+  levels; inbound `make_join`/`send_join` for the room are answered 404.
 - `MATRIX_MAX_JOIN_MEMBERS` caps the member count of a room a local user may
   join; a join above the cap is refused.
 - State resolution and backfill run as jobs with limited concurrency, never
@@ -412,7 +415,12 @@ tests/api/
 - **`federation/joins.rs`.** Inbound joins to rooms hosted here.
   `GET /v1/make_join/{roomId}/{userId}` answers an unsigned join template (not
   stored); a restricted room gets a local user with invite power as
-  `join_authorised_via_users_server`. `PUT /v2/send_join/{roomId}/{eventId}`
+  `join_authorised_via_users_server`, whether or not the room was created
+  here (the first local joined user who is a creator under the room version's
+  rules, or has at least the `invite` power level). While the room's state is
+  still partial here, `make_join` and `send_join` answer 404 `M_NOT_FOUND`
+  ("Unable to handle /make_join right now; this server is not fully joined."),
+  as Synapse does, so the joiner tries another server. `PUT /v2/send_join/{roomId}/{eventId}`
   verifies the signed join (hash, signatures, a user of the origin), adds our
   signature to a restricted join, persists it through `persist_event`, and
   streams `{state, auth_chain, event, origin, members_omitted,

@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    check_room_id, resident_version,
+    check_room_id, require_full_state, resident_version,
     snapshot::{Join, snapshot},
     verify::{Expected, check_join},
 };
@@ -148,6 +148,7 @@ pub(super) async fn send_join(
 ) -> Result<Response, MatrixError> {
     check_room_id(&room_id)?;
     acl::require(&state, &room_id, request.origin.as_str()).await?;
+    require_full_state(&state, &room_id, "send_join").await?;
     let Query(query) = query.map_err(|err| MatrixError::invalid_param(&err.body_text()))?;
     let matrix = state
         .matrix

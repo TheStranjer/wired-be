@@ -19,7 +19,8 @@ use crate::{
         federation::{
             fetch::encode,
             partial_state::{
-                KIND_RESYNC, Resynced, handle_resync, queue_resync, resync_room, wait_for_resync,
+                KIND_RESYNC, Resynced, handle_resync, queue_resync, resync_room, wait_for_replay,
+                wait_for_resync,
             },
         },
     },
@@ -414,4 +415,37 @@ async fn fan_out_goes_to_the_servers_in_the_room_while_partial_and_only_the_join
         queued(&rig, REMOTE).await.contains(&after),
         "a joined server still is"
     );
+}
+
+#[tokio::test]
+async fn a_replay_waiter_also_waits_for_the_held_back_events() {
+    let rig = rig().await;
+    let (_mock, _join_id) = partial_join(&rig).await;
+    let user = rig.user();
+    let held = json!({"type": "m.room.power_levels"});
+    matrix_partial_state::queue_pdu(rig.db.pool(), ROOM, REMOTE, &held)
+        .await
+        .expect("holds the event back");
+    let mut conn = rig.db.pool().acquire().await.expect("a connection");
+    matrix_partial_state::finish(&mut conn, ROOM)
+        .await
+        .expect("the flag clears");
+    drop(conn);
+
+    let resync_done = wait_for_resync(&rig.state, &user, ROOM, Duration::from_secs(30)).await;
+    let replay_early = wait_for_replay(&rig.state, &user, ROOM, Duration::ZERO).await;
+    let id = matrix_partial_state::pending(rig.db.pool(), ROOM)
+        .await
+        .expect("reads")
+        .first()
+        .map(|item| item.id)
+        .expect("the event is held");
+    matrix_partial_state::forget_pending(rig.db.pool(), id)
+        .await
+        .expect("forgets");
+    let replay_done = wait_for_replay(&rig.state, &user, ROOM, Duration::from_secs(30)).await;
+
+    assert!(resync_done, "the state is complete");
+    assert!(!replay_early, "an event is still held back");
+    assert!(replay_done, "nothing is held back any more");
 }
