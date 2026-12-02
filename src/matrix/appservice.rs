@@ -8,7 +8,9 @@
 //! registration, login and the exclusivity checks read it, and [`account`]
 //! creates the services' users. Events and ephemeral data are pushed to a
 //! service with a `url`: [`push`] and [`ephemeral`] queue them for the services
-//! [`interest`] picks, and [`send`] delivers the queue.
+//! [`interest`] picks, and [`send`] delivers the queue. A missing user or alias
+//! of a service's namespace is asked of it ([`query`]), and a service can have
+//! the connection checked ([`ping`]).
 //!
 //! The format is the "Registration" section of
 //! `../matrix-spec/content/application-service-api.md`.
@@ -18,8 +20,11 @@ pub mod ephemeral;
 pub mod interest;
 mod namespace;
 mod parse;
+pub mod ping;
 pub mod push;
+pub mod query;
 mod registry;
+mod request;
 pub mod send;
 
 use std::fmt;

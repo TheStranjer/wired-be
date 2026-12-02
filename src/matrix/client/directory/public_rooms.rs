@@ -6,6 +6,11 @@
 //! offset of the page's first room. `server` naming another server goes to
 //! `query_remote_public_rooms`, which asks that server.
 //!
+//! A `POST` body may pick application service lists too: a
+//! `third_party_instance_id` of `appserviceId|networkId` lists that network's
+//! rooms instead of the main directory, and `include_all_networks` lists the
+//! main directory and every network (the two together are 400).
+//!
 //! [`list_local`] is the listing itself; the federation endpoint
 //! `/_matrix/federation/v1/publicRooms` answers through it too.
 
@@ -24,7 +29,7 @@ use crate::{
         error::MatrixError,
         json::MatrixJson,
     },
-    models::matrix_public_room::{self, PublicRoom, Search},
+    models::matrix_public_room::{self, Networks, PublicRoom, Search},
     state::AppState,
 };
 
@@ -71,6 +76,37 @@ pub struct Params {
     /// The token of the page to start at.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
+    /// Whether to list every application service network too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_all_networks: Option<bool>,
+    /// The one application service network to list, `appserviceId|networkId`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub third_party_instance_id: Option<String>,
+}
+
+/// The directories `params` asks for.
+///
+/// # Errors
+///
+/// 400 `M_INVALID_PARAM` for an instance ID without a `|`, or one given with
+/// `include_all_networks`.
+fn networks_of(params: &Params) -> Result<Networks<'_>, MatrixError> {
+    let all = params.include_all_networks.unwrap_or(false);
+    let Some(instance) = params.third_party_instance_id.as_deref() else {
+        return Ok(if all { Networks::All } else { Networks::Main });
+    };
+    if all {
+        return Err(MatrixError::invalid_param(
+            "Can't use include_all_networks with an explicit network",
+        ));
+    }
+    let (appservice_id, network_id) = instance
+        .split_once('|')
+        .ok_or_else(|| MatrixError::invalid_param("Invalid third_party_instance_id"))?;
+    Ok(Networks::Of {
+        appservice_id,
+        network_id,
+    })
 }
 
 /// One page of this server's directory, as the routes answer it.
@@ -107,8 +143,8 @@ fn offset_of(token: &str) -> Result<u64, MatrixError> {
 ///
 /// # Errors
 ///
-/// 400 `M_INVALID_PARAM` for a page token this server did not issue; the
-/// database's failure otherwise.
+/// 400 `M_INVALID_PARAM` for a page token this server did not issue or a
+/// network selection that makes no sense; the database's failure otherwise.
 pub async fn list_local(state: &AppState, params: &Params) -> Result<Answer, MatrixError> {
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let offset = params
@@ -124,6 +160,7 @@ pub async fn list_local(state: &AppState, params: &Params) -> Result<Answer, Mat
             room_types: params.filter.room_types.as_deref(),
             limit: i64::try_from(limit).unwrap_or(i64::MAX),
             offset: i64::try_from(offset).unwrap_or(i64::MAX),
+            networks: networks_of(params)?,
         },
     )
     .await?;
@@ -225,15 +262,50 @@ mod tests {
             },
             limit: Some(5),
             since: Some("t1".to_owned()),
+            include_all_networks: Some(true),
+            third_party_instance_id: Some("a|n".to_owned()),
         };
         assert_eq!(
             serde_json::to_value(full).expect("serializes"),
             serde_json::json!({
                 "filter": {"generic_search_term": "cats", "room_types": [null, "m.space"]},
                 "limit": 5,
-                "since": "t1"
+                "since": "t1",
+                "include_all_networks": true,
+                "third_party_instance_id": "a|n"
             }),
             "everything asked"
         );
+    }
+
+    #[test]
+    fn the_network_selection_is_read() {
+        let params = |all: Option<bool>, instance: Option<&str>| Params {
+            include_all_networks: all,
+            third_party_instance_id: instance.map(str::to_owned),
+            ..Params::default()
+        };
+        assert_eq!(
+            networks_of(&params(None, None)).expect("main"),
+            Networks::Main
+        );
+        assert_eq!(
+            networks_of(&params(Some(true), None)).expect("all"),
+            Networks::All
+        );
+        assert_eq!(
+            networks_of(&params(Some(false), Some("bridge|irc|x"))).expect("one"),
+            Networks::Of {
+                appservice_id: "bridge",
+                network_id: "irc|x",
+            }
+        );
+        for bad in [
+            params(None, Some("bridge")),
+            params(Some(true), Some("a|n")),
+        ] {
+            let err = networks_of(&bad).expect_err("refused");
+            assert_eq!(err.errcode(), "M_INVALID_PARAM", "{bad:?}");
+        }
     }
 }

@@ -1,5 +1,9 @@
 //! The public room directory: the rooms published in `matrix_rooms.is_public`, as clients list them.
 //!
+//! Application services publish rooms under networks of their own in
+//! `matrix_appservice_room_list` ([`set_listed`]); [`Networks`] picks which of
+//! the two [`list`] reads.
+//!
 //! [`list`] reads each published room's name, topic, canonical alias, avatar,
 //! history visibility, guest access, join rule and type from its current
 //! state, and counts the joined members. A room nobody is joined to is not
@@ -17,6 +21,8 @@ use crate::{error::AppResult, models::matrix_user_directory::escape_like};
 ///
 /// `$1` is the escaped search pattern or NULL, `$2` the wanted room types
 /// (`''` for a room with none) or NULL, `$3` the row limit and `$4` the offset.
+/// `$5` takes the main directory, `$6` every application service list, and
+/// `$7` and `$8` otherwise name the one list wanted (NULL for none).
 const LIST_SQL: &str = "WITH rooms AS (
     SELECT r.room_id,
            (SELECT count(*) FROM matrix_memberships m
@@ -33,7 +39,10 @@ const LIST_SQL: &str = "WITH rooms AS (
                                 'm.room.guest_access', 'm.room.join_rules',
                                 'm.room.create')) AS s
       FROM matrix_rooms r
-     WHERE r.is_public
+     WHERE ($5::boolean AND r.is_public)
+        OR r.room_id IN (SELECT a.room_id FROM matrix_appservice_room_list a
+                          WHERE $6::boolean
+                             OR (a.appservice_id = $7::text AND a.network_id = $8::text))
 ), listed AS (
     SELECT room_id,
            joined AS num_joined_members,
@@ -58,6 +67,43 @@ SELECT room_id, num_joined_members, name, topic, canonical_alias, avatar_url,
    AND ($2::text[] IS NULL OR COALESCE(room_type, '') = ANY($2))
  ORDER BY num_joined_members DESC, room_id COLLATE \"C\"
  LIMIT $3 OFFSET $4";
+
+/// [`set_listed`]: publishes a room under a network.
+const LIST_ROOM_SQL: &str = "INSERT INTO matrix_appservice_room_list
+     (appservice_id, network_id, room_id) VALUES ($1, $2, $3)
+     ON CONFLICT (appservice_id, network_id, room_id) DO NOTHING";
+
+/// [`set_listed`]: takes a room off a network's list.
+const UNLIST_ROOM_SQL: &str = "DELETE FROM matrix_appservice_room_list
+     WHERE appservice_id = $1 AND network_id = $2 AND room_id = $3";
+
+/// A room's place in the list of one application service network.
+#[derive(Clone, Copy, Debug)]
+pub struct Listing<'a> {
+    /// The application service that owns the list.
+    pub appservice: &'a str,
+    /// Its network.
+    pub network: &'a str,
+    /// The room.
+    pub room: &'a str,
+}
+
+/// Which directories [`list`] reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Networks<'a> {
+    /// The server's own directory.
+    #[default]
+    Main,
+    /// The server's own directory and every application service list.
+    All,
+    /// The list of one network of one application service.
+    Of {
+        /// The application service.
+        appservice_id: &'a str,
+        /// Its network.
+        network_id: &'a str,
+    },
+}
 
 /// One room of the directory, as a chunk of `/publicRooms` reads.
 ///
@@ -102,6 +148,8 @@ pub struct Search<'a> {
     pub limit: i64,
     /// The rooms to skip.
     pub offset: i64,
+    /// The directories to read.
+    pub networks: Networks<'a>,
 }
 
 /// One page of the directory.
@@ -144,11 +192,22 @@ pub async fn list<'e, E: PgExecutor<'e>>(executor: E, search: &Search<'_>) -> Ap
                     .map(|each| each.clone().unwrap_or_default())
                     .collect()
             });
+    let (appservice_id, network_id) = match search.networks {
+        Networks::Of {
+            appservice_id,
+            network_id,
+        } => (Some(appservice_id), Some(network_id)),
+        Networks::Main | Networks::All => (None, None),
+    };
     let rows = sqlx::query_as::<_, Row>(LIST_SQL)
         .bind(pattern)
         .bind(types)
         .bind(search.limit)
         .bind(search.offset)
+        .bind(matches!(search.networks, Networks::Main | Networks::All))
+        .bind(search.networks == Networks::All)
+        .bind(appservice_id)
+        .bind(network_id)
         .fetch_all(executor)
         .await?;
     let total = rows.first().map_or(0, |row| row.total);
@@ -156,6 +215,31 @@ pub async fn list<'e, E: PgExecutor<'e>>(executor: E, search: &Search<'_>) -> Ap
         rooms: rows.into_iter().map(|row| row.room).collect(),
         total,
     })
+}
+
+/// Publishes `listing` when `public`, else takes it off the list.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn set_listed<'e, E: PgExecutor<'e>>(
+    executor: E,
+    listing: &Listing<'_>,
+    public: bool,
+) -> AppResult<()> {
+    let sql = if public {
+        LIST_ROOM_SQL
+    } else {
+        UNLIST_ROOM_SQL
+    };
+    sqlx::query(sql)
+        .bind(listing.appservice)
+        .bind(listing.network)
+        .bind(listing.room)
+        .execute(executor)
+        .await
+        .map(drop)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -199,7 +283,64 @@ mod tests {
             room_types: None,
             limit,
             offset: 0,
+            networks: Networks::Main,
         }
+    }
+
+    #[tokio::test]
+    async fn network_lists_are_read_apart_from_the_main_directory() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        publish(db.pool(), "!main:example.test", true, 1).await;
+        publish(db.pool(), "!irc:example.test", false, 1).await;
+        publish(db.pool(), "!other:example.test", false, 1).await;
+        let irc = Listing {
+            appservice: "bridge",
+            network: "irc",
+            room: "!irc:example.test",
+        };
+        let other = Listing {
+            network: "xmpp",
+            room: "!other:example.test",
+            ..irc
+        };
+        for listing in [irc, irc, other] {
+            set_listed(db.pool(), &listing, true).await.expect("lists");
+        }
+        let of_irc = Networks::Of {
+            appservice_id: "bridge",
+            network_id: "irc",
+        };
+        for (networks, want) in [
+            (Networks::Main, vec!["!main:example.test"]),
+            (
+                Networks::All,
+                vec![
+                    "!irc:example.test",
+                    "!main:example.test",
+                    "!other:example.test",
+                ],
+            ),
+            (of_irc, vec!["!irc:example.test"]),
+        ] {
+            let search = Search {
+                networks,
+                ..all(10)
+            };
+            let page = list(db.pool(), &search).await.expect("reads");
+            let ids: Vec<&str> = page
+                .rooms
+                .iter()
+                .map(|room| room.room_id.as_str())
+                .collect();
+            assert_eq!(ids, want, "{networks:?}");
+        }
+        set_listed(db.pool(), &irc, false).await.expect("unlists");
+        let search = Search {
+            networks: of_irc,
+            ..all(10)
+        };
+        let page = list(db.pool(), &search).await.expect("reads");
+        assert!(page.rooms.is_empty(), "taken off the list");
     }
 
     #[tokio::test]

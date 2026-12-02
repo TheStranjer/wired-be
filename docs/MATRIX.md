@@ -166,8 +166,9 @@ invited again, one who is joined or still invited just gets the event.
 `WiredBE` loads the registration files named by
 `MATRIX_APP_SERVICE_CONFIG_FILES` (bridges and bots), which may then use the
 client API, own their namespaces and are pushed what they follow.
-Registration, authentication, accounts, namespaces and what is pushed are in
-[`MATRIX_APPSERVICES.md`](MATRIX_APPSERVICES.md).
+Registration, authentication, accounts, namespaces, what is pushed, user and
+alias queries, ping, `?ts=`, the rate-limit exemption and the per-network room
+directory are in [`MATRIX_APPSERVICES.md`](MATRIX_APPSERVICES.md).
 
 **Delivery, retries, queue.** Events (and, when a registration asks,
 ephemeral data) for a service with a `url` wait in `matrix_appservice_outbox`.
@@ -501,7 +502,7 @@ src/
     synapse_admin.rs      # /_synapse/admin/v1/register: shared-secret registration (matrix_register_nonces); send_server_notice
     server_notices.rs     # server notices: the system account, per-user notice rooms (matrix_server_notice_rooms)
     appservice.rs         # application services: registration files, the registry, namespace checks
-    appservice/           # their accounts; interest, event and ephemeral queueing, transaction delivery (matrix_appservice_outbox)
+    appservice/           # their accounts; interest, event and ephemeral queueing, transaction delivery (matrix_appservice_outbox); user/alias queries, ping
     filter.rs             # client filters: parse (id or inline), match, limit, event_fields
     client.rs             # composes the client routers
     client/<area>.rs      # one router per client-API area

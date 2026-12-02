@@ -47,11 +47,12 @@ use super::{acl, auth::FederationRequest};
 use crate::{
     error::AppError,
     matrix::{
+        appservice::query,
         error::MatrixError,
         ignored_users::{ignored_users, sender_ignored},
         room_version::SupportedRoomVersion,
     },
-    models::{matrix_account, matrix_room_state},
+    models::matrix_room_state,
     state::AppState,
 };
 
@@ -100,17 +101,20 @@ fn check_room_id(room_id: &str) -> Result<(), MatrixError> {
 
 /// Refuses an invitee who has no live account here.
 ///
+/// An application service is first asked to register a missing user of its
+/// namespace ([`query::account`]).
+///
 /// # Errors
 ///
 /// 403 `M_FORBIDDEN` for an unknown user; 403 `M_USER_DEACTIVATED` for a
 /// deactivated or erased one.
 async fn require_live_account(state: &AppState, invitee: &str) -> Result<(), MatrixError> {
-    let localpart = invitee
-        .strip_prefix('@')
-        .and_then(|rest| rest.split_once(':'))
-        .map(|(localpart, _server)| localpart)
-        .ok_or_else(|| MatrixError::invalid_param("The invited user is not a user ID"))?;
-    let account = matrix_account::get_by_localpart(&state.db, localpart)
+    if !(invitee.starts_with('@') && invitee.contains(':')) {
+        return Err(MatrixError::invalid_param(
+            "The invited user is not a user ID",
+        ));
+    }
+    let account = query::account(state, invitee)
         .await?
         .ok_or_else(|| MatrixError::forbidden("The invited user does not exist"))?;
     if account.deactivated_at.is_some() || account.erased {

@@ -18,6 +18,9 @@
 //! - an event the room's auth rules reject (403 `M_FORBIDDEN` with the
 //!   reason). Nothing is recorded then, so a retry is judged again.
 //!
+//! An application service may set an event's `origin_server_ts` with `?ts=`
+//! (see `request_clock`); the event still goes at the tip of the room.
+//!
 //! `m.room.encrypted` is an ordinary message type with opaque content. Sends
 //! count against the message bucket, [`MATRIX_MESSAGE`]. Two retries that
 //! race each other before the first is recorded may both send; the later
@@ -34,11 +37,12 @@ mod tests;
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, RawQuery, State},
     routing::put,
 };
 use chrono::Utc;
 use serde_json::{Value, json};
+use url::form_urlencoded;
 
 pub use self::expiry::{KIND_SWEEP, handle_sweep, sweep, sweep_job};
 pub use crate::models::matrix_event_txn::txn_id_for;
@@ -50,7 +54,7 @@ use crate::{
         events::{
             builder::{BuildRequest, Pdu, build_event},
             check::Verdict,
-            clock::{EventClock, SystemEventClock},
+            clock::{EventClock, RequestClock},
             persist::{PersistOptions, PersistOutcome, persist_event},
         },
         json::MatrixJson,
@@ -115,6 +119,37 @@ fn check_type(event_type: &str) -> Result<(), MatrixError> {
         ));
     }
     Ok(())
+}
+
+/// The largest `ts`: the largest integer canonical JSON holds.
+const MAX_TIMESTAMP_MS: i64 = (1 << 53) - 1;
+
+/// The clock that stamps the events of a request with the query `query`.
+///
+/// An application service may set `origin_server_ts` with `?ts=<ms>`; for
+/// anyone else `ts` is ignored. The state endpoint uses this too.
+///
+/// # Errors
+///
+/// 400 `M_INVALID_PARAM` for a service's `ts` that is not a timestamp.
+pub(super) fn request_clock(
+    caller: &MatrixUser,
+    query: Option<&str>,
+) -> Result<RequestClock, MatrixError> {
+    if caller.app_service.is_none() {
+        return Ok(RequestClock::default());
+    }
+    form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .find(|(name, _)| name == "ts")
+        .map(|(_, value)| {
+            value
+                .parse::<i64>()
+                .ok()
+                .filter(|ts| (0..=MAX_TIMESTAMP_MS).contains(ts))
+                .ok_or_else(|| MatrixError::invalid_param("`ts` must be a time in milliseconds"))
+        })
+        .transpose()
+        .map(RequestClock)
 }
 
 /// The 413 for an event of `size` bytes.
@@ -196,6 +231,7 @@ async fn send_event(
     State(state): State<AppState>,
     caller: MatrixUser,
     Path((room_id, event_type, txn_id)): Path<(String, String, String)>,
+    RawQuery(query): RawQuery,
     MatrixJson(content): MatrixJson<Value>,
 ) -> Result<Json<Value>, MatrixError> {
     deny_if_suspended(&caller)?;
@@ -215,7 +251,7 @@ async fn send_event(
     }
     let sent = build_and_persist(
         &state,
-        &SystemEventClock,
+        &request_clock(&caller, query.as_deref())?,
         &BuildRequest {
             room_id: &room_id,
             sender: user_id,

@@ -8,10 +8,9 @@
 //! and capped at 100, and opaque page tokens.
 //!
 //! - `GET` takes `limit` and `since` in the query; `include_all_networks` and
-//!   `third_party_instance_id` are ignored, as this server has no third-party
-//!   networks.
-//! - `POST` takes `filter` (`generic_search_term`, `room_types`), `limit` and
-//!   `since` in the body.
+//!   `third_party_instance_id` are ignored.
+//! - `POST` takes `filter` (`generic_search_term`, `room_types`), `limit`,
+//!   `since`, `include_all_networks` and `third_party_instance_id` in the body.
 //!
 //! The client side is `query_remote_public_rooms` in
 //! [`crate::matrix::client::directory`].

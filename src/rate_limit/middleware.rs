@@ -127,6 +127,13 @@ impl Who {
             client_key: format!("ip:{}", client(app, request)),
         }
     }
+
+    /// The bearer token the request presents, not yet checked.
+    #[cfg(feature = "matrix")]
+    #[must_use]
+    pub fn bearer(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
 }
 
 /// What counting one request in a bucket decided.

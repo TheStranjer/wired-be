@@ -2,7 +2,7 @@
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, RawQuery, State},
 };
 use serde_json::{Map, Value, json};
 
@@ -10,12 +10,12 @@ use super::{MEMBER, NOT_IN_ROOM_MESSAGE, Slot, guard, member};
 use crate::{
     matrix::{
         auth::{MatrixUser, deny_if_suspended},
-        client::send::build_checked,
+        client::send::{build_checked, request_clock},
         error::MatrixError,
         events::{
             builder::BuildRequest,
             check::Verdict,
-            clock::SystemEventClock,
+            clock::EventClock,
             persist::{PersistOptions, PersistOutcome, persist_event},
         },
         json::MatrixJson,
@@ -72,9 +72,10 @@ fn answer(event_id: &str) -> Json<Value> {
     Json(json!({ "event_id": event_id }))
 }
 
-/// Sets the state event of `slot` to `content` as the caller.
+/// Sets the state event of `slot` to `content` as the caller, stamped by `clock`.
 async fn send_state(
     state: &AppState,
+    clock: &dyn EventClock,
     caller: &MatrixUser,
     slot: &Slot<'_>,
     content: Map<String, Value>,
@@ -87,7 +88,7 @@ async fn send_state(
             .await?;
     if slot.kind == MEMBER && !is_own_profile_change(sender, slot, &content, current.as_ref()) {
         let body = content.as_object().cloned().unwrap_or_default();
-        let event_id = member::change_membership(state, caller, slot, &body).await?;
+        let event_id = member::change_membership(state, clock, caller, slot, &body).await?;
         return Ok(answer(&event_id));
     }
     if !matrix_room_state::is_joined(&state.db, slot.room_id, sender).await? {
@@ -102,7 +103,7 @@ async fn send_state(
     }
     let pdu = build_checked(
         state,
-        &SystemEventClock,
+        clock,
         &BuildRequest {
             room_id: slot.room_id,
             sender,
@@ -134,6 +135,7 @@ pub(super) async fn put_keyed(
     State(state): State<AppState>,
     caller: MatrixUser,
     Path((room_id, kind, state_key)): Path<(String, String, String)>,
+    RawQuery(query): RawQuery,
     MatrixJson(content): MatrixJson<Map<String, Value>>,
 ) -> Result<Json<Value>, MatrixError> {
     let slot = Slot {
@@ -141,7 +143,8 @@ pub(super) async fn put_keyed(
         kind: &kind,
         state_key: &state_key,
     };
-    send_state(&state, &caller, &slot, content).await
+    let clock = request_clock(&caller, query.as_deref())?;
+    send_state(&state, &clock, &caller, &slot, content).await
 }
 
 /// `PUT /v3/rooms/{roomId}/state/{eventType}`: sets the state event with the empty key.
@@ -149,6 +152,7 @@ pub(super) async fn put_empty_key(
     State(state): State<AppState>,
     caller: MatrixUser,
     Path((room_id, kind)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
     MatrixJson(content): MatrixJson<Map<String, Value>>,
 ) -> Result<Json<Value>, MatrixError> {
     let slot = Slot {
@@ -156,5 +160,6 @@ pub(super) async fn put_empty_key(
         kind: &kind,
         state_key: "",
     };
-    send_state(&state, &caller, &slot, content).await
+    let clock = request_clock(&caller, query.as_deref())?;
+    send_state(&state, &clock, &caller, &slot, content).await
 }

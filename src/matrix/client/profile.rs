@@ -30,13 +30,14 @@ use crate::{
     api::accounts::profile_text::sanitized_name,
     error::AppError,
     matrix::{
+        appservice::query,
         auth::{MatrixUser, deny_if_suspended},
         avatar_sync,
         error::MatrixError,
         json::MatrixJson,
     },
     models::{
-        matrix_account, matrix_profile,
+        matrix_profile,
         user::{self, User, update_display_name},
     },
     protocols::events::{AccountEvent, dispatch},
@@ -110,8 +111,8 @@ struct Profile {
 
 /// Where a well-formed user ID lives.
 enum Home<'a> {
-    /// This server, with the localpart.
-    Local(&'a str),
+    /// This server.
+    Local,
     /// Another server, by name.
     Remote(&'a str),
 }
@@ -143,7 +144,7 @@ fn port_is_valid(server: &str) -> bool {
 /// 400 `M_INVALID_PARAM` when `user_id` is not `@localpart:server_name`, or
 /// its server name has a port that is not a number.
 fn home_of<'a>(state: &AppState, user_id: &'a str) -> Result<Home<'a>, MatrixError> {
-    let (localpart, server) = user_id
+    let (_, server) = user_id
         .strip_prefix('@')
         .and_then(|rest| rest.split_once(':'))
         .filter(|(localpart, server)| {
@@ -151,7 +152,7 @@ fn home_of<'a>(state: &AppState, user_id: &'a str) -> Result<Home<'a>, MatrixErr
         })
         .ok_or_else(|| MatrixError::invalid_param("Invalid user ID"))?;
     if server.eq_ignore_ascii_case(&state.config.matrix.server_name) {
-        Ok(Home::Local(localpart))
+        Ok(Home::Local)
     } else {
         Ok(Home::Remote(server))
     }
@@ -164,12 +165,15 @@ fn home_of<'a>(state: &AppState, user_id: &'a str) -> Result<Home<'a>, MatrixErr
 /// 400 `M_INVALID_PARAM` for a malformed ID or one of another server.
 pub fn require_local_user_id(state: &AppState, user_id: &str) -> Result<(), MatrixError> {
     match home_of(state, user_id)? {
-        Home::Local(_) => Ok(()),
+        Home::Local => Ok(()),
         Home::Remote(_) => Err(MatrixError::invalid_param("User is not on this server")),
     }
 }
 
 /// The account behind `user_id`, a local and live Matrix user.
+///
+/// A missing user of an application service's namespace is asked of the
+/// service first ([`query::account`]), for profile lookups and invites alike.
 ///
 /// # Errors
 ///
@@ -177,10 +181,10 @@ pub fn require_local_user_id(state: &AppState, user_id: &str) -> Result<(), Matr
 /// another server, an unknown localpart, or a deactivated or erased account.
 async fn find_local_user(state: &AppState, user_id: &str) -> Result<User, MatrixError> {
     let not_found = || MatrixError::not_found(NO_PROFILE_MESSAGE);
-    let Home::Local(localpart) = home_of(state, user_id)? else {
+    let Home::Local = home_of(state, user_id)? else {
         return Err(not_found());
     };
-    let account = matrix_account::get_by_localpart(&state.db, localpart)
+    let account = query::account(state, user_id)
         .await?
         .filter(|account| account.deactivated_at.is_none() && !account.erased)
         .ok_or_else(not_found)?;
@@ -196,7 +200,7 @@ async fn find_local_user(state: &AppState, user_id: &str) -> Result<User, Matrix
 /// As [`local_profile`] for a local user, as [`remote::profile`] for a remote one.
 async fn profile_of(state: &AppState, user_id: &str) -> Result<Profile, MatrixError> {
     match home_of(state, user_id)? {
-        Home::Local(_) => {
+        Home::Local => {
             let local = local_profile(state, user_id).await?;
             Ok(Profile {
                 displayname: Some(local.displayname),

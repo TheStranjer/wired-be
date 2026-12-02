@@ -6,6 +6,7 @@
 pub mod account;
 pub mod account_data;
 pub mod admin;
+pub mod appservice;
 pub mod auth;
 pub mod devices;
 pub mod directory;
@@ -33,6 +34,8 @@ pub mod upgrade_state;
 pub mod user_directory;
 pub mod versions;
 
+#[cfg(test)]
+mod appservice_extras_tests;
 #[cfg(test)]
 mod appservice_push_tests;
 #[cfg(test)]
@@ -78,5 +81,6 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .merge(media::router(state))
         .merge(reports::router())
         .merge(admin::router())
+        .merge(appservice::router())
         .merge(versions::router())
 }

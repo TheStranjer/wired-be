@@ -79,9 +79,24 @@ pub fn router() -> Router<AppState> {
         .route("/v3/users/{userId}/report", post(report_user))
 }
 
+/// Whether the caller is an application service that is not rate limited.
+fn is_unlimited_service(state: &AppState, caller: &MatrixUser) -> bool {
+    state
+        .matrix
+        .as_deref()
+        .zip(caller.app_service.as_deref())
+        .and_then(|(matrix, id)| matrix.app_services.by_id(id))
+        .is_some_and(|service| !service.rate_limited.get())
+}
+
 /// Counts one report against the caller's [`MATRIX_REPORT`] window.
+///
+/// An application service registered `rate_limited: false` is not counted.
 fn throttle(state: &AppState, caller: &MatrixUser) -> Result<(), MatrixError> {
-    if !state.config.rate_limit.enabled.get() || !state.rate_limiter.limited(MATRIX_REPORT) {
+    if !state.config.rate_limit.enabled.get()
+        || !state.rate_limiter.limited(MATRIX_REPORT)
+        || is_unlimited_service(state, caller)
+    {
         return Ok(());
     }
     let identity = format!("user:{}", caller.user.id);
