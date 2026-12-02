@@ -34,6 +34,11 @@
 //! a failure while it is already backing off does not lengthen the
 //! interval. A success, or any answer below 500, ends the back-off.
 //!
+//! [`put_json_retrying`](FederationClient::put_json_retrying), which sends
+//! transactions, first tries again within the call, pausing
+//! [`SEND_RETRY_DELAYS`] between attempts, so a destination that is down for
+//! seconds never goes into back-off. Only the final failure counts.
+//!
 //! Reference: Synapse `synapse/http/matrixfederationclient.py`.
 
 pub mod backoff;
@@ -55,7 +60,7 @@ use sqlx::PgPool;
 use tracing::warn;
 
 use self::{
-    backoff::{next_interval, random_jitter},
+    backoff::{SEND_RETRY_DELAYS, next_interval, random_jitter},
     flight::Flights,
     ttl_cache::TtlCache,
 };
@@ -171,6 +176,8 @@ pub struct FederationClient {
     enabled: bool,
     /// `https`, except in tests that talk to a plain-HTTP mock.
     scheme: &'static str,
+    /// The pauses between the attempts of a retrying `PUT`.
+    send_retry_delays: Vec<Duration>,
     /// Ages the back-off.
     clock: Arc<dyn Clock>,
     /// Turns the clock into Unix time.
@@ -212,6 +219,7 @@ impl FederationClient {
             server_name: config.server_name.clone(),
             enabled: config.federation.get(),
             scheme: "https",
+            send_retry_delays: SEND_RETRY_DELAYS.to_vec(),
             epoch: Epoch::at(clock.as_ref()),
             clock,
             media_flights: Flights::default(),
@@ -274,7 +282,7 @@ impl FederationClient {
     pub fn for_tests(pool: &PgPool, key: Arc<ServerSigningKey>, config: &MatrixConfig) -> Self {
         let http = HttpClient::new_for_tests("Wired (https://wired.test)");
         let resolver = Resolver::new(http.clone(), Arc::new(test_support::NoDns));
-        Self::new(pool.clone(), http, resolver, key, config)
+        Self::new(pool.clone(), http, resolver, key, config).with_send_retry_delays(&[])
     }
 
     /// This client sending over plain HTTP, to reach the mock servers of tests.
@@ -304,6 +312,15 @@ impl FederationClient {
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.epoch = Epoch::at(clock.as_ref());
         self.clock = clock;
+        self
+    }
+
+    /// This client pausing `delays` between the attempts of a retrying `PUT`.
+    ///
+    /// See [`put_json_retrying`](Self::put_json_retrying). One more attempt follows each delay; none means a single attempt.
+    #[must_use]
+    pub fn with_send_retry_delays(mut self, delays: &[Duration]) -> Self {
+        self.send_retry_delays = delays.to_vec();
         self
     }
 
@@ -390,6 +407,54 @@ impl FederationClient {
     ) -> Result<Value, FederationError> {
         self.put_json_with(destination, path, body, &CallOptions::default())
             .await
+    }
+
+    /// `PUT`s `body` to `path` on `destination`, trying again when it is down.
+    ///
+    /// A failure that says the destination is down or unreachable (see
+    /// [`FederationError::is_destination_failure`]) is retried after each of
+    /// the client's retry delays. Other failures, a `4xx` answer included,
+    /// end the call at once. The destination's health is updated once, from
+    /// the final outcome, so a destination that comes back within the delays is
+    /// never put into back-off.
+    ///
+    /// # Errors
+    ///
+    /// As [`get_json`](Self::get_json), the last attempt's.
+    pub async fn put_json_retrying(
+        &self,
+        destination: &str,
+        path: &str,
+        body: &Value,
+    ) -> Result<Value, FederationError> {
+        let options = CallOptions::default();
+        let call = Call {
+            method: Method::PUT,
+            destination,
+            path,
+            body: Some(body),
+            options: &options,
+            accept: JSON_ACCEPT,
+        };
+        let mut outcome = self.attempt(&call, read_json).await;
+        for delay in &self.send_retry_delays {
+            let Err(err) = &outcome else { break };
+            if !err.is_destination_failure() {
+                break;
+            }
+            warn!(
+                destination,
+                path,
+                kind = err.kind(),
+                error = %err,
+                retry_in_secs = delay.as_secs(),
+                "federation request failed; trying again"
+            );
+            tokio::time::sleep(*delay).await;
+            outcome = self.attempt(&call, read_json).await;
+        }
+        self.settle(&call, outcome.as_ref().err()).await;
+        outcome
     }
 
     /// `PUT`s `body` to `path` on `destination`, within `options`.
@@ -521,7 +586,12 @@ impl FederationClient {
         read: fn(HttpResponse) -> Result<T, FederationError>,
     ) -> Result<T, FederationError> {
         let outcome = self.attempt(call, read).await;
-        let failure = outcome.as_ref().err();
+        self.settle(call, outcome.as_ref().err()).await;
+        outcome
+    }
+
+    /// Logs the `failure` of `call`, if any, and updates the destination's health.
+    async fn settle(&self, call: &Call<'_>, failure: Option<&FederationError>) {
         if let Some(err) = failure {
             warn!(
                 destination = call.destination,
@@ -536,7 +606,6 @@ impl FederationClient {
         } else if failure.is_some_and(FederationError::is_destination_failure) {
             self.note_failure(call.destination).await;
         }
-        outcome
     }
 
     /// Resolves, signs and sends `call`, and reads the answer.

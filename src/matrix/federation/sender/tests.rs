@@ -8,11 +8,16 @@
 mod catch_up;
 mod handler;
 mod queueing;
+mod retry;
 mod sending;
+mod wake;
 
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicU16, AtomicUsize, Ordering},
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU16, AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
 use axum::{
@@ -114,6 +119,8 @@ struct MockState {
     received: Mutex<Vec<Received>>,
     /// The status to answer with.
     status: AtomicU16,
+    /// How many of the next requests are answered 500, whatever the status.
+    fail_next: AtomicUsize,
     /// The body to answer with.
     answer: Mutex<Value>,
     /// Holds each request, if set.
@@ -130,6 +137,18 @@ async fn put_send(
         txn_id: txn_id.clone(),
         body,
     });
+    let failing = mock
+        .fail_next
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            left.checked_sub(1)
+        })
+        .is_ok();
+    if failing {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"errcode": "M_UNKNOWN", "error": "restarting"})),
+        );
+    }
     if let Some(gate) = &mock.gate {
         gate.pass(&txn_id).await;
     }
@@ -153,6 +172,7 @@ impl Mock {
         let state = Arc::new(MockState {
             received: Mutex::new(Vec::new()),
             status: AtomicU16::new(200),
+            fail_next: AtomicUsize::new(0),
             answer: Mutex::new(json!({"pdus": {}})),
             gate,
         });
@@ -172,6 +192,11 @@ impl Mock {
     /// The transactions received so far.
     fn received(&self) -> Vec<Received> {
         self.state.received.lock().expect("the log").clone()
+    }
+
+    /// Answers the next `count` requests with a 500, then as before.
+    fn fail_next(&self, count: usize) {
+        self.state.fail_next.store(count, Ordering::SeqCst);
     }
 
     /// Answers with `status` and the Matrix error body of a failure from now on.
@@ -240,6 +265,19 @@ async fn rig_with<F>(permits: usize, tweak: F) -> Rig
 where
     F: FnOnce(&mut MatrixConfig),
 {
+    build_rig(permits, 0, tweak).await
+}
+
+/// A rig whose client tries a failed send again `retries` times, without pausing.
+async fn rig_retrying(retries: usize) -> Rig {
+    build_rig(1_000, retries, |_| ()).await
+}
+
+/// A rig with `permits` permits, `retries` instant retries, and its config adjusted by `tweak`.
+async fn build_rig<F>(permits: usize, retries: usize, tweak: F) -> Rig
+where
+    F: FnOnce(&mut MatrixConfig),
+{
     let db = test_db().await.expect("test database slot");
     let mut config = Config::for_tests().matrix;
     config.federation = true.into();
@@ -250,7 +288,8 @@ where
         Arc::new(key_for(&config.server_name)),
         &config,
         Arc::<ManualClock>::clone(&clock),
-    );
+    )
+    .with_send_retry_delays(&[Duration::ZERO].repeat(retries));
     Rig {
         db,
         client,

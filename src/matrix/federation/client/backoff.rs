@@ -3,8 +3,27 @@
 //! The first failure leaves it alone for 10 minutes. While failures go on
 //! the interval doubles, with jitter, up to 24 hours. Reference: Synapse
 //! `synapse/util/retryutils.py`.
+//!
+//! Before a transaction's failure counts, it is tried again within the same
+//! call after each of [`SEND_RETRY_DELAYS`], as Synapse's `long_retries` do.
+
+use std::time::Duration;
 
 use rand::{Rng as _, rngs::OsRng};
+
+/// The pauses between the attempts of one transaction: 2, 4, 8, 16 and 32 seconds.
+///
+/// They add up to 62 seconds, so a destination that restarts is sent to again
+/// as soon as it is back, and one that stays down is backed off after six
+/// attempts. Each attempt may take up to the call's 60-second timeout, which
+/// keeps the whole send inside the job worker's 8-minute limit.
+pub const SEND_RETRY_DELAYS: [Duration; 5] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+    Duration::from_secs(32),
+];
 
 /// The interval after a destination's first failure: 10 minutes.
 pub const MIN_INTERVAL_MS: i64 = 10 * 60 * 1000;
@@ -93,6 +112,32 @@ mod tests {
             next_interval(i64::MAX, JITTER_MAX_PERMILLE - 1),
             MAX_INTERVAL_MS,
             "an absurd interval saturates"
+        );
+    }
+
+    /// The retry pauses double, stay within a minute and add up to under two minutes.
+    #[test]
+    fn send_retry_delays_grow_and_stay_short() {
+        let pairs = SEND_RETRY_DELAYS
+            .iter()
+            .zip(SEND_RETRY_DELAYS.iter().skip(1));
+        for (earlier, later) in pairs {
+            assert_eq!(*later, earlier.saturating_mul(2), "each pause doubles");
+        }
+        assert!(
+            SEND_RETRY_DELAYS
+                .iter()
+                .all(|delay| *delay <= Duration::from_mins(1)),
+            "no pause is over a minute"
+        );
+        assert_eq!(
+            SEND_RETRY_DELAYS.first(),
+            Some(&Duration::from_secs(2)),
+            "the first pause is two seconds"
+        );
+        assert!(
+            SEND_RETRY_DELAYS.iter().sum::<Duration>() < Duration::from_mins(2),
+            "all the pauses are under two minutes"
         );
     }
 

@@ -96,7 +96,11 @@ impl Sender<'_> {
                 break;
             }
             let path = format!("{SEND_PATH}{}", transaction_id(now_ms));
-            match self.client.put_json(destination, &path, &txn.body).await {
+            match self
+                .client
+                .put_json_retrying(destination, &path, &txn.body)
+                .await
+            {
                 Ok(answer) => {
                     transaction::log_pdu_errors(destination, &answer);
                     matrix_destination_room::record_sent(self.pool, destination, &txn.event_ids)

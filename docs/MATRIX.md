@@ -551,7 +551,22 @@ tests/api/
   back-off for the destination, drops EDUs older than an hour, sends up to 50
   PDUs and 100 EDUs as `PUT /v1/send/{txnId}` (`<ms>-<random>`), and deletes
   the rows on an answer. A PDU the destination refuses is logged, not retried;
-  a failure keeps the rows and the job runs again when the back-off ends. A
+  a failure keeps the rows and the job runs again when the back-off ends.
+  Before a failure counts, the transaction `PUT` is tried again within the job
+  (`FederationClient::put_json_retrying`): a refused or broken connection, a
+  timeout, a DNS or TLS failure or a `5xx` is retried after 2, 4, 8, 16 and 32 s
+  (`SEND_RETRY_DELAYS`, fixed constants, 62 s in all, as Synapse's
+  `long_retries`), a `4xx` is not, and only the final failure puts the
+  destination into back-off, so one that restarts for seconds is sent to as soon
+  as it is up. Queued EDUs stay through the retries and a catch-up switch (it
+  drops PDU rows only) and expire after an hour. Any request from a
+  destination that passes `X-Matrix` verification (`federation/auth.rs`) ends
+  its back-off and makes its send job due now (`Sender::destination_is_up`,
+  Synapse's `notify_remote_server_up`); a catch-up destination stays in
+  catch-up mode. At startup (`sender::resume_pending`, before the job worker
+  starts) every destination with rows in `matrix_federation_outbox` gets a send
+  job, still honouring its back-off, and a send job a stopped process left
+  `executing` is released at once instead of after the stuck-job sweep. A
   destination failing for over an hour, or holding over 500 queued PDUs, is
   switched to catch-up mode (`matrix_destinations.mode`): its PDU rows are
   dropped and no more are queued (`queued_dropped` is logged). Each successful

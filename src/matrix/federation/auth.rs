@@ -22,6 +22,10 @@
 //!   signature: 401 `M_UNAUTHORIZED`;
 //! - a `destination` that is not this server: 403 `M_FORBIDDEN`.
 //!
+//! A request that verifies shows its origin is up: if this server was backing
+//! off from it, the back-off ends and its send job is woken (see
+//! [`note_origin_is_up`]).
+//!
 //! Spec: Server-Server API, "Request Authentication". Reference: Synapse
 //! `synapse/federation/transport/server/_base.py` (`Authenticator`).
 
@@ -44,7 +48,7 @@ use serde_json::{Map, Value, json};
 use tracing::warn;
 
 use self::header::XMatrix;
-use super::keyring::KeyRingError;
+use super::{keyring::KeyRingError, sender::note_origin_is_up};
 use crate::{
     matrix::{
         error::MatrixError,
@@ -311,6 +315,7 @@ async fn verify(req: Request, state: &AppState) -> Result<Verified, MatrixError>
         content: content.as_ref(),
     };
     verify_signature(state, &claim).await?;
+    note_origin_is_up(state, origin.as_str()).await;
     Ok(Verified { origin, content })
 }
 
