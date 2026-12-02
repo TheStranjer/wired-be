@@ -292,6 +292,29 @@ impl<'a> Presence<'a> {
         Ok((events, position))
     }
 
+    /// The `m.presence` events, at `now`, of the users who began to share a room with `user`.
+    ///
+    /// "Began" means a join in the room stream range `(after, up_to]`, by
+    /// `user` or by the other user. It is a one-off report of their current
+    /// presence, whether or not it changed in the range. With presence off
+    /// there are none.
+    ///
+    /// # Errors
+    ///
+    /// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+    pub async fn newly_shared_since(
+        &self,
+        user: &str,
+        range: (i64, i64),
+        now: DateTime<Utc>,
+    ) -> AppResult<Vec<Value>> {
+        if !self.enabled() {
+            return Ok(Vec::new());
+        }
+        let rows = matrix_presence::newly_shared(self.db, user, range.0, range.1).await?;
+        Ok(rows.iter().map(|row| event(row, now)).collect())
+    }
+
     /// Applies the idle and sync timeouts at `now`, returning how many users changed state.
     ///
     /// # Errors
