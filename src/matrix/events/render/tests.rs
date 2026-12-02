@@ -137,6 +137,7 @@ async fn the_sending_device_sees_its_transaction_id_and_others_do_not() {
             txn_id: "txn-1",
             event_id: "$plain",
             inserted_at: chrono::Utc::now(),
+            scope: "",
         },
     )
     .await

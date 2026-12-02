@@ -1,5 +1,6 @@
 //! Tests of the room state endpoints, through the create and state routers.
 
+mod guards;
 mod members;
 mod rules;
 
