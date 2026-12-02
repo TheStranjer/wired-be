@@ -213,6 +213,7 @@ fn state_signing_as(pool: &PgPool, key: Arc<ServerSigningKey>) -> AppState {
         inbound: FederationHandlers::default(),
         acls: crate::matrix::federation::acl::ServerAcls::default(),
         backfills: Backfills::new(2),
+        app_services: crate::matrix::appservice::AppServiceRegistry::default(),
     };
     AppState {
         matrix: Some(Arc::new(matrix)),

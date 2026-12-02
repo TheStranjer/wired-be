@@ -269,6 +269,7 @@ pub(in crate::matrix::federation) async fn rig_with<F: FnOnce(&mut Config)>(adju
         inbound: FederationHandlers::default(),
         acls: crate::matrix::federation::acl::ServerAcls::default(),
         backfills: Backfills::new(1),
+        app_services: crate::matrix::appservice::AppServiceRegistry::default(),
     };
     let state = AppState {
         matrix: Some(Arc::new(matrix)),

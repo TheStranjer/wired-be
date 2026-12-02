@@ -104,6 +104,7 @@ fn app(pool: &PgPool) -> AppState {
             inbound: FederationHandlers::default(),
             acls: crate::matrix::federation::acl::ServerAcls::default(),
             backfills: Backfills::new(1),
+            app_services: crate::matrix::appservice::AppServiceRegistry::default(),
         })),
         ..AppState::for_tests(pool.clone(), Config::for_tests())
     }
