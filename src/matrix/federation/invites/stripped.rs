@@ -63,10 +63,7 @@ fn entries(body: &Value) -> Result<&[Value], MatrixError> {
 
 /// Whether a list that fails validation is refused in `version`.
 const fn must_validate(version: SupportedRoomVersion) -> bool {
-    match version {
-        SupportedRoomVersion::V10 | SupportedRoomVersion::V11 => false,
-        SupportedRoomVersion::V12 => true,
-    }
+    version.creates_room_id_from_hash()
 }
 
 /// The text of `field` in the canonical object `object`.

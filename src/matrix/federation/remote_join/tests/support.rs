@@ -83,8 +83,17 @@ pub(super) struct Spec<'a> {
     pub(super) auth: &'a [String],
 }
 
-/// The event of `spec` hashed and signed by `key`.
+/// The event of `spec` hashed and signed by `key`, in a room of [`VERSION`].
 pub(super) fn signed(spec: &Spec<'_>, key: &ServerSigningKey) -> Value {
+    signed_in(VERSION, spec, key)
+}
+
+/// The event of `spec` hashed and signed by `key`, in a room of `version`.
+pub(super) fn signed_in(
+    version: SupportedRoomVersion,
+    spec: &Spec<'_>,
+    key: &ServerSigningKey,
+) -> Value {
     let event = json!({
         "room_id": ROOM,
         "sender": spec.sender,
@@ -101,16 +110,21 @@ pub(super) fn signed(spec: &Spec<'_>, key: &ServerSigningKey) -> Value {
         &key.server_name,
         &key.keypair,
         &mut pdu,
-        &VERSION.room_version_id(),
+        &version.room_version_id(),
     )
     .expect("the event signs");
     serde_json::to_value(pdu).expect("the event is JSON")
 }
 
-/// The ID `pdu` has.
+/// The ID `pdu` has in a room of [`VERSION`].
 pub(super) fn id_of(pdu: &Value) -> String {
+    id_in(VERSION, pdu)
+}
+
+/// The ID `pdu` has in a room of `version`.
+pub(super) fn id_in(version: SupportedRoomVersion, pdu: &Value) -> String {
     let object = to_canonical_object(pdu).expect("the event is an object");
-    event_id_for(&object, VERSION).expect("the event is named")
+    event_id_for(&object, version).expect("the event is named")
 }
 
 /// The content of the room's power levels: the founder at 100, everyone else at the defaults.

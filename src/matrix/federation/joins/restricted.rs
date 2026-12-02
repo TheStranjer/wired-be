@@ -13,7 +13,8 @@ use serde_json::Value;
 use super::server_of;
 use crate::{
     matrix::{
-        error::MatrixError, room_version::SupportedRoomVersion, signing::to_canonical_object,
+        error::MatrixError, push::evaluate::power, room_version::SupportedRoomVersion,
+        signing::to_canonical_object,
     },
     models::matrix_room_state,
     state::AppState,
@@ -41,11 +42,13 @@ pub struct Joining<'a> {
     pub membership: Option<&'a str>,
 }
 
-/// The integer at `path` below `value`, if every step exists.
+/// The power level at `path` below `value`, if every step exists.
+///
+/// Numeric strings count: rooms of version 9 and below may hold them.
 fn int_at(value: Option<&Value>, path: &[&str]) -> Option<i64> {
     path.iter()
         .try_fold(value?, |current, key| current.get(*key))
-        .and_then(Value::as_i64)
+        .and_then(power::level_of)
 }
 
 /// The power level `user` has under the power levels `content`, which may be absent.
@@ -222,6 +225,19 @@ mod tests {
         assert_eq!(level_of(Some(&content), "@b:x.test"), 10, "the default");
         assert_eq!(level_of(Some(&json!({})), "@b:x.test"), 0, "nothing says");
         assert_eq!(level_of(None, "@b:x.test"), 0, "no power levels event");
+    }
+
+    /// Rooms of version 9 and below may write levels as numeric strings.
+    #[test]
+    fn string_levels_are_read() {
+        let content = json!({
+            "users": {"@a:x.test": "100"},
+            "users_default": "10",
+            "invite": "50",
+        });
+        assert_eq!(level_of(Some(&content), "@a:x.test"), 100, "listed");
+        assert_eq!(level_of(Some(&content), "@b:x.test"), 10, "the default");
+        assert_eq!(invite_level(Some(&content)), 50, "the invite level");
     }
 
     /// The invite level is the content's, else zero.

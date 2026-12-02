@@ -561,7 +561,12 @@ async fn build_errors() {
 async fn redactions_carry_the_target_where_the_version_puts_it() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = app(db.pool());
-    for version in [SupportedRoomVersion::V10, SupportedRoomVersion::V11] {
+    for version in [
+        SupportedRoomVersion::V3,
+        SupportedRoomVersion::V8,
+        SupportedRoomVersion::V10,
+        SupportedRoomVersion::V11,
+    ] {
         let seeded = seed(&state, version).await;
         let target = message(&state, &seeded.room_id, "oops").await;
         let empty = json!({});
@@ -573,12 +578,12 @@ async fn redactions_carry_the_target_where_the_version_puts_it() {
         let in_content = content_of(&pdu).contains_key("redacts");
         assert_eq!(
             field(&pdu, "redacts").is_some(),
-            version == SupportedRoomVersion::V10,
-            "a top-level redacts only in v10"
+            version.redacts_at_top_level(),
+            "a top-level redacts only up to v10"
         );
         assert_eq!(
             in_content,
-            version != SupportedRoomVersion::V10,
+            !version.redacts_at_top_level(),
             "content.redacts from v11"
         );
     }
@@ -685,16 +690,22 @@ fn a_v11_create_event_has_a_random_room_id() {
 }
 
 #[test]
-fn a_v10_create_event_names_its_creator() {
-    let pdu = build_create_event(&key(), &CLOCK, SupportedRoomVersion::V10, ALICE, &json!({}))
-        .expect("the create event builds");
-    let content = content_of(&pdu);
-    assert_eq!(
-        content.get("creator"),
-        Some(&CanonicalJsonValue::String(ALICE.to_owned())),
-        "v10 needs creator"
-    );
-    assert!(verifies(&pdu), "the create event verifies");
+fn a_v3_to_v10_create_event_names_its_creator() {
+    for version in SupportedRoomVersion::ALL
+        .into_iter()
+        .filter(|version| version.has_creator_field())
+    {
+        let pdu = build_create_event(&key(), &CLOCK, version, ALICE, &json!({}))
+            .expect("the create event builds");
+        let content = content_of(&pdu);
+        assert_eq!(
+            content.get("creator"),
+            Some(&CanonicalJsonValue::String(ALICE.to_owned())),
+            "v{} needs creator",
+            version.as_str()
+        );
+        assert!(verifies(&pdu), "the create event verifies");
+    }
 }
 
 #[test]

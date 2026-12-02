@@ -105,7 +105,7 @@ impl FakeRoom {
     /// If `creator` is not a user ID or an event cannot be signed or authorised.
     pub(super) fn create(server: FakeServer, version: SupportedRoomVersion, creator: &str) -> Self {
         let room_id = (!version.creates_room_id_from_hash()).then(|| random_room_id(server.name()));
-        let content = if version == SupportedRoomVersion::V10 {
+        let content = if version.has_creator_field() {
             json!({"room_version": version.as_str(), "creator": creator})
         } else {
             json!({"room_version": version.as_str()})

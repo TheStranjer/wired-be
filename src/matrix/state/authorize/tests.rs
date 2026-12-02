@@ -41,11 +41,10 @@ impl EventLoader for Broken {
 
 /// The content of the room's `m.room.create` event.
 fn create_content(version: SupportedRoomVersion) -> Value {
-    match version {
-        SupportedRoomVersion::V10 => json!({ "room_version": "10", "creator": ALICE }),
-        SupportedRoomVersion::V11 | SupportedRoomVersion::V12 => {
-            json!({ "room_version": version.as_str() })
-        }
+    if version.has_creator_field() {
+        json!({ "room_version": version.as_str(), "creator": ALICE })
+    } else {
+        json!({ "room_version": version.as_str() })
     }
 }
 
@@ -286,9 +285,13 @@ fn sorted(mut ids: Vec<OwnedEventId>) -> Vec<OwnedEventId> {
     ids
 }
 
-/// The versions with a create event in `auth_events`.
-const WITH_CREATE: [SupportedRoomVersion; 2] =
-    [SupportedRoomVersion::V10, SupportedRoomVersion::V11];
+/// The versions with a create event in `auth_events` and restricted joins (8 to 11).
+const WITH_CREATE: [SupportedRoomVersion; 4] = [
+    SupportedRoomVersion::V8,
+    SupportedRoomVersion::V9,
+    SupportedRoomVersion::V10,
+    SupportedRoomVersion::V11,
+];
 
 /// A create event with no parents passes in every version.
 #[tokio::test]
@@ -417,6 +420,35 @@ async fn a_state_event_needs_the_required_power_level() {
         let enough = room.verdict("m.room.name", Some(""), BOB, &name).await;
         assert_eq!(enough, Ok(()), "v{}: 50 is enough", version.as_str());
     }
+}
+
+/// Versions 3 to 9 read power levels written as strings; version 10 refuses them.
+#[tokio::test]
+async fn string_power_levels_are_accepted_before_v10() {
+    let strings = json!({
+        "users": { ALICE: "100", BOB: "50" },
+        "state_default": "50",
+    });
+    for version in [SupportedRoomVersion::V3, SupportedRoomVersion::V8] {
+        let mut room = Room::standard(version, &create_content(version)).await;
+        let _join = room
+            .send("m.room.member", Some(BOB), BOB, &member("join"))
+            .await;
+        let content = levels(version, &[], &strings);
+        let _promote = room
+            .send("m.room.power_levels", Some(""), ALICE, &content)
+            .await;
+        let name = json!({ "name": "A room" });
+        let verdict = room.verdict("m.room.name", Some(""), BOB, &name).await;
+        assert_eq!(verdict, Ok(()), "v{}: \"50\" is 50", version.as_str());
+    }
+    let version = SupportedRoomVersion::V10;
+    let mut room = Room::standard(version, &create_content(version)).await;
+    let content = levels(version, &[], &strings);
+    let verdict = room
+        .verdict("m.room.power_levels", Some(""), ALICE, &content)
+        .await;
+    assert!(verdict.is_err(), "v10 wants integers");
 }
 
 /// Only a joined user may send a message.

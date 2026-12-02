@@ -68,7 +68,10 @@ impl Power {
 }
 
 /// A power level written as a number or as a numeric string.
-fn level_of(value: &Value) -> Option<i64> {
+///
+/// Rooms of version 9 and below may hold string integers; later ones may not.
+#[must_use]
+pub fn level_of(value: &Value) -> Option<i64> {
     value
         .as_i64()
         .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))

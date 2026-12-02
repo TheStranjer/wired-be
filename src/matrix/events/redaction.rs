@@ -33,15 +33,15 @@ const DEFAULT_REDACT_LEVEL: i64 = 50;
 
 /// The ID of the event the redaction `pdu` of a room of version `version` names.
 ///
-/// Version 10 reads the top-level `redacts`, later versions `content.redacts`.
+/// Versions 3 to 10 read the top-level `redacts`, later versions `content.redacts`.
 /// `None` when it is absent or not an event ID.
 #[must_use]
 pub fn target_of(version: SupportedRoomVersion, pdu: &Value) -> Option<&str> {
-    let named = match version {
-        SupportedRoomVersion::V10 => pdu.get("redacts"),
-        SupportedRoomVersion::V11 | SupportedRoomVersion::V12 => pdu
-            .get("content")
-            .and_then(|content| content.get("redacts")),
+    let named = if version.redacts_at_top_level() {
+        pdu.get("redacts")
+    } else {
+        pdu.get("content")
+            .and_then(|content| content.get("redacts"))
     };
     named
         .and_then(Value::as_str)
@@ -116,14 +116,29 @@ mod tests {
     const TARGET: &str = "$abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
 
     #[test]
-    fn version_ten_reads_the_top_level_redacts() {
+    fn versions_three_to_ten_read_the_top_level_redacts() {
         let pdu = json!({"redacts": TARGET, "content": {"redacts": "$other"}});
-        assert_eq!(target_of(SupportedRoomVersion::V10, &pdu), Some(TARGET));
         let in_content = json!({"content": {"redacts": TARGET}});
+        for version in SupportedRoomVersion::ALL
+            .into_iter()
+            .filter(|version| version.has_creator_field())
+        {
+            assert_eq!(target_of(version, &pdu), Some(TARGET), "{version:?}");
+            assert_eq!(
+                target_of(version, &in_content),
+                None,
+                "{version:?} ignores content.redacts"
+            );
+        }
+    }
+
+    #[test]
+    fn a_v3_redaction_may_name_a_standard_base64_target() {
+        let pdu = json!({"redacts": "$ab+/cd+/ef"});
         assert_eq!(
-            target_of(SupportedRoomVersion::V10, &in_content),
-            None,
-            "v10 ignores content.redacts"
+            target_of(SupportedRoomVersion::V3, &pdu),
+            Some("$ab+/cd+/ef"),
+            "`+` and `/` are fine"
         );
     }
 
