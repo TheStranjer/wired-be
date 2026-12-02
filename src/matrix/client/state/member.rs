@@ -3,8 +3,8 @@
 //! The `membership` of the body picks the same code as the dedicated
 //! membership endpoints: `invite` invites, `ban` bans, `leave` of the caller
 //! leaves and `leave` of anyone else kicks (or unbans, for a banned target),
-//! `join` of the caller joins a room this server is in. Joining for someone
-//! else and `knock` are 403. The other keys of the body go into the event's
+//! `join` of the caller joins a room this server is in, and `knock` of the
+//! caller knocks on one. Joining or knocking for someone else is 403. The other keys of the body go into the event's
 //! content, as the membership endpoints do.
 
 use ruma::OwnedUserId;
@@ -22,8 +22,6 @@ use crate::{
     state::AppState,
 };
 
-/// The message of the 403 for a knock, which this server does not do.
-const KNOCK_MESSAGE: &str = "Knocking is not supported";
 /// The message of the 403 for a join of someone else.
 const JOIN_FOR_OTHER_MESSAGE: &str = "You cannot join on behalf of another user";
 
@@ -86,7 +84,7 @@ pub(super) async fn change_membership(
             membership::join_here(state, caller, slot.room_id, body).await?;
         }
         "join" => return Err(MatrixError::forbidden(JOIN_FOR_OTHER_MESSAGE)),
-        _ => return Err(MatrixError::forbidden(KNOCK_MESSAGE)),
+        _ => membership::knock_here(state, caller, &change, extra).await?,
     }
     matrix_room_state::current_state_event(&state.db, slot.room_id, slot.kind, slot.state_key)
         .await?

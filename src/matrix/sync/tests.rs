@@ -8,6 +8,7 @@ mod filters;
 mod ignored;
 mod incremental;
 mod initial;
+mod knocks;
 mod lazy;
 mod long_poll;
 mod membership;

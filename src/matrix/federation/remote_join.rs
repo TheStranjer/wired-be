@@ -107,29 +107,39 @@ impl RemoteJoin {
     /// the room ID names. A v12 room ID has no server part.
     #[must_use]
     pub fn candidate_servers(&self, own: &str) -> Vec<String> {
-        let from_room = self
-            .room_id
-            .split_once(':')
-            .map(|(_, server)| server.to_owned());
-        let mut servers: Vec<String> = Vec::new();
-        let named = self
-            .via
-            .iter()
-            .cloned()
-            .chain(self.alias_server.clone())
-            .chain(from_room);
-        for server in named {
-            if !server.is_empty() && server != own && !servers.contains(&server) {
-                servers.push(server);
-            }
-        }
-        servers
+        candidate_servers(&self.room_id, &self.via, self.alias_server.as_deref(), own)
     }
 
     /// The key that makes two requests for the same join one job.
     fn key(&self) -> String {
         format!("{}|{}", self.user_id, self.room_id)
     }
+}
+
+/// The servers to try for `room_id`, in order, without `own` and without duplicates.
+///
+/// The `via` servers come first, then the alias's server, then the server
+/// the room ID names. A v12 room ID has no server part.
+#[must_use]
+pub fn candidate_servers(
+    room_id: &str,
+    via: &[String],
+    alias_server: Option<&str>,
+    own: &str,
+) -> Vec<String> {
+    let from_room = room_id.split_once(':').map(|(_, server)| server.to_owned());
+    let mut servers: Vec<String> = Vec::new();
+    let named = via
+        .iter()
+        .cloned()
+        .chain(alias_server.map(str::to_owned))
+        .chain(from_room);
+    for server in named {
+        if !server.is_empty() && server != own && !servers.contains(&server) {
+            servers.push(server);
+        }
+    }
+    servers
 }
 
 /// Why one server did not give a join.

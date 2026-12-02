@@ -146,13 +146,13 @@ fn via_servers(query: Option<&str>) -> Vec<String> {
 
 /// Where a join is headed: the room, and the servers that may have it.
 #[derive(Debug, PartialEq, Eq)]
-struct Destination {
+pub(super) struct Destination {
     /// The room ID.
-    room_id: String,
+    pub(super) room_id: String,
     /// The servers the client or the alias lookup named, in order.
-    via: Vec<String>,
+    pub(super) via: Vec<String>,
     /// The server of the alias the client joined by, if any.
-    alias_server: Option<String>,
+    pub(super) alias_server: Option<String>,
 }
 
 /// The 404 for an alias nobody holds.
@@ -204,7 +204,7 @@ async fn resolve_alias(
 /// # Errors
 ///
 /// 400 `M_INVALID_PARAM` when it is neither; see [`resolve_alias`].
-async fn destination(
+pub(super) async fn destination(
     state: &AppState,
     target: &str,
     query: Option<&str>,

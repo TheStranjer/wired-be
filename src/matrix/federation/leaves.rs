@@ -10,7 +10,7 @@
 
 mod inbound;
 #[cfg(test)]
-mod mock;
+pub(super) mod mock;
 pub mod reject;
 pub mod remote;
 

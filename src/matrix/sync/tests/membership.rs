@@ -11,22 +11,22 @@ use crate::models::{
 };
 
 /// The `rooms.invite` entry of `room` in `body`, `Null` when it has none.
-fn invited<'a>(body: &'a Value, room: &Room) -> &'a Value {
+pub(super) fn invited<'a>(body: &'a Value, room: &Room) -> &'a Value {
     &body["rooms"]["invite"][room.id.as_str()]
 }
 
 /// The `rooms.leave` entry of `room` in `body`, `Null` when it has none.
-fn left<'a>(body: &'a Value, room: &Room) -> &'a Value {
+pub(super) fn left<'a>(body: &'a Value, room: &Room) -> &'a Value {
     &body["rooms"]["leave"][room.id.as_str()]
 }
 
 /// The event IDs of the timeline of the left `room`.
-fn left_timeline_ids(body: &Value, room: &Room) -> Vec<String> {
+pub(super) fn left_timeline_ids(body: &Value, room: &Room) -> Vec<String> {
     ids(&left(body, room)["timeline"]["events"])
 }
 
 /// The `type` of each event of a list of events.
-fn kinds(events: &Value) -> Vec<&str> {
+pub(super) fn kinds(events: &Value) -> Vec<&str> {
     events
         .as_array()
         .expect("a list of events")
@@ -36,7 +36,7 @@ fn kinds(events: &Value) -> Vec<&str> {
 }
 
 /// Has Alice invite Bob to `room`; returns the invite event's ID.
-async fn invite_bob(world: &World, room: &Room) -> String {
+pub(super) async fn invite_bob(world: &World, room: &Room) -> String {
     let bob = world.bob.mxid.clone();
     world
         .send(
@@ -49,7 +49,12 @@ async fn invite_bob(world: &World, room: &Room) -> String {
 }
 
 /// Sends a member event for Bob to `room` as `sender`; returns its ID.
-async fn member_event(world: &World, room: &Room, sender: &str, membership: &str) -> String {
+pub(super) async fn member_event(
+    world: &World,
+    room: &Room,
+    sender: &str,
+    membership: &str,
+) -> String {
     let bob = world.bob.mxid.clone();
     world
         .send(
@@ -292,10 +297,15 @@ async fn a_forgotten_room_is_never_listed() {
 }
 
 /// The server of the remote room and inviter in the remote tests.
-const REMOTE: &str = "other.test";
+pub(super) const REMOTE: &str = "other.test";
 
 /// Stores `event_id` as an outlier member event of Bob in the remote room, and makes it his membership.
-async fn store_remote_member(pool: &PgPool, world: &World, event_id: &str, membership: &str) {
+pub(super) async fn store_remote_member(
+    pool: &PgPool,
+    world: &World,
+    event_id: &str,
+    membership: &str,
+) {
     let room_id = format!("!remote:{REMOTE}");
     let bob = world.bob.mxid.clone();
     let sender = if membership == "invite" {
@@ -343,7 +353,7 @@ async fn store_remote_member(pool: &PgPool, world: &World, event_id: &str, membe
 }
 
 /// The room of the remote tests, as a [`Room`] with no setup events.
-fn remote_room() -> Room {
+pub(super) fn remote_room() -> Room {
     Room {
         id: format!("!remote:{REMOTE}"),
         setup: Vec::new(),
