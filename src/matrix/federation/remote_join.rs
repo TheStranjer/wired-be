@@ -4,8 +4,9 @@
 //! server is not in. It tries the candidate servers in order until one gives
 //! the room (see [`RemoteJoin::candidate_servers`]):
 //!
-//! 1. `GET /v1/make_join/{room}/{user}?ver=10&ver=11&ver=12` gives a template
-//!    of the join and the room's version (module `attempt`);
+//! 1. `GET /v1/make_join/{room}/{user}?ver=3&ver=4&…&ver=12` (every version
+//!    this server runs) gives a template of the join and the room's version
+//!    (module `attempt`);
 //! 2. the template is filled in (origin, timestamp, the user's display name
 //!    and avatar), hashed, signed and named;
 //! 3. `PUT /v2/send_join/{room}/{event}?omit_members=true` sends it. The

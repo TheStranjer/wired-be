@@ -496,7 +496,7 @@ async fn an_unsupported_version_is_refused() {
         &state,
         Some(&alice.bearer),
         &old,
-        &json!({"new_version": "5"}),
+        &json!({"new_version": "2"}),
     )
     .await;
 

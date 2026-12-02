@@ -632,6 +632,25 @@ mod tests {
     }
 
     #[test]
+    fn versions_3_to_9_plan_like_version_10() {
+        for text in ["3", "4", "5", "6", "7", "8", "9"] {
+            let plan = planned(&json!({
+                "room_version": text,
+                "creation_content": {"creator": "@forged:x.test"},
+            }));
+
+            assert_eq!(plan.version.as_str(), text, "the version is kept");
+            assert!(
+                plan.create_content.get("creator").is_none(),
+                "the builder names the creator, not the request (v{text})"
+            );
+            let levels = content_of(&plan, "m.room.power_levels");
+            assert_eq!(levels["users"][ALICE], 100, "the creator is an admin");
+            assert_eq!(levels["state_default"], 50, "the defaults (v{text})");
+        }
+    }
+
+    #[test]
     fn v12_leaves_the_creator_out_of_the_power_levels() {
         let plan = planned(&json!({
             "room_version": "12",

@@ -166,9 +166,28 @@ invited again, one who is joined or still invited just gets the event.
 `ruma` supplies IDs, event types, canonical JSON, signatures and state
 resolution (`ruma::state_res`). The server does not reimplement them.
 
-Room versions 10, 11 and 12 are supported. Version 11 is the default for a
-new room. Any other version, on create, upgrade or federated join, gives
-`M_UNSUPPORTED_ROOM_VERSION`.
+Room versions 3 to 12 are supported (all `stable` in `/capabilities`). Version
+11 is the default for a new room. Any other version (1 and 2 included: their
+`$id:server` event IDs and state resolution v1 are not implemented), on
+create, upgrade or federated join, gives `M_UNSUPPORTED_ROOM_VERSION`.
+
+Versions 3 to 9 share the event structure of version 10. What differs:
+
+- Event IDs: version 3 uses standard unpadded base64 (`+` and `/` may occur),
+  version 4 on URL-safe base64. Ruma's reference hash picks the alphabet from
+  the version's rules. Every outbound federation path segment goes through
+  `federation::fetch::encode`, so `/` becomes `%2F` and `+` `%2B`; inbound
+  routes get the decoded segment.
+- Versions 3 to 10 carry `creator` in the create content (`creators()` reads
+  it, falling back to the sender) and a top-level `redacts`.
+- Versions 3 to 9 may hold power levels written as strings (`"50"`). The
+  server's own readers (`push/evaluate/power.rs::level_of`, upgrade plans,
+  restricted joins, redaction checks) accept them; an upgrade into version 10
+  or later rewrites them as integers.
+- Knocking is version 7+, restricted joins 8+, `knock_restricted` 10+, key
+  validity checks 5+, strict canonical JSON 6+; ruma's rules enforce these.
+  Out-of-range integers in version 3 to 5 events are still refused when the
+  event is parsed.
 
 A room upgrade (`POST /rooms/{roomId}/upgrade`) moves every local alias of the
 old room to the new one (`matrix_room_aliases.room_id`), after the new room
@@ -469,7 +488,7 @@ src/
     keys_server.rs        # /_matrix/key: own signing keys, notary over matrix_server_keys
     media/                # upload, download, thumbnails, remote media
     events/               # graph storage, builder, persist pipeline
-    room_version.rs       # room versions 10-12, event and room IDs
+    room_version.rs       # room versions 3-12, event and room IDs
     signing.rs            # canonical JSON, hashing, redaction, signing (ruma)
     state/                # state groups, auth, resolution
     telemetry.rs          # structured log lines of the event pipeline (target wired::matrix)

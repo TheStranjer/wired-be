@@ -242,17 +242,17 @@ async fn send_join(
     pdu: &Pdu,
     query: &str,
 ) -> (StatusCode, Value) {
-    let path = format!(
-        "/_matrix/federation/v2/send_join/{room_id}/{}{query}",
-        pdu.event_id
-    );
+    // A v3 event ID may hold `/` and `+`: one percent-encoded path segment.
+    let event_id = pdu.event_id.replace('/', "%2F").replace('+', "%2B");
+    let path = format!("/_matrix/federation/v2/send_join/{room_id}/{event_id}{query}");
     fake.request(&world.fed.app, "PUT", &path, Some(&pdu_json(pdu)))
         .await
 }
 
 /// The `make_join` template of `user` for `room`, which must be given.
 async fn template_for(world: &World, room: &Local, user: &str) -> Value {
-    let (status, body) = make_join(world, &world.remote, &room.id, user, &["10", "11", "12"]).await;
+    let versions = ["3", "4", "5", "6", "7", "8", "9", "10", "11", "12"];
+    let (status, body) = make_join(world, &world.remote, &room.id, user, &versions).await;
     assert_eq!(status, StatusCode::OK, "make_join answered {body}");
     body["event"].clone()
 }

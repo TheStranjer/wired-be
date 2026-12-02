@@ -38,6 +38,8 @@ mod federation_public_rooms;
 mod federation_transactions;
 /// Leaving rooms and rejecting invites, through the client and federation endpoints.
 mod leaving;
+/// Rooms of versions 3 to 9.
+mod room_versions;
 /// Server notices: the admin send endpoint, the notices room and the leave rule.
 mod server_notices;
 

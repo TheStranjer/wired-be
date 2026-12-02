@@ -255,7 +255,7 @@ async fn an_unsupported_room_version_is_refused() {
     let world = world().await;
     let alice = matrix_user(&world.fed.app, "alice").await;
     let (room, invite) = invite_of(&world, &alice.user_id);
-    let body = body_of(&room, &invite, "3");
+    let body = body_of(&room, &invite, "2");
 
     let refused = put_invite(&world, &world.remote, &room, &invite, &body).await;
 
@@ -266,7 +266,7 @@ async fn an_unsupported_room_version_is_refused() {
     );
     assert_eq!(
         refused.1["room_version"],
-        json!("3"),
+        json!("2"),
         "it names the version"
     );
     assert_eq!(

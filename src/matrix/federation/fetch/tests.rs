@@ -16,6 +16,7 @@ use self::support::{
 use super::{Attempt, AttemptError, FetchError, PduError, encode};
 use crate::matrix::{
     federation::client::FederationError,
+    room_version::{SupportedRoomVersion, event_id_for},
     signing::{self, to_canonical_object},
 };
 
@@ -76,6 +77,52 @@ async fn fetch_event_returns_the_verified_event() {
         seen.first().map(|request| request.uri.as_str()),
         Some(event_path(&id).as_str()),
         "the event ID is percent-encoded in the path"
+    );
+}
+
+/// A v3 event whose ID holds `/` and `+`, signed by the remote server, and its ID.
+fn v3_event_with_a_slash(rig: &support::Rig) -> (Value, String) {
+    let version = SupportedRoomVersion::V3;
+    for n in 0..500 {
+        let mut object = to_canonical_object(&event(n)).expect("the event is an object");
+        signing::hash_and_sign_event(
+            REMOTE,
+            &rig.remote.keypair,
+            &mut object,
+            &version.room_version_id(),
+        )
+        .expect("the event signs");
+        let id = event_id_for(&object, version).expect("the event is named");
+        if id.contains('/') && id.contains('+') {
+            return (serde_json::to_value(object).expect("JSON"), id);
+        }
+    }
+    panic!("no event hashed to an ID with `/` and `+`");
+}
+
+/// A v3 event ID with `/` and `+` goes out percent-encoded in one path segment, and is verified.
+#[tokio::test]
+async fn fetch_event_percent_encodes_a_v3_event_id() {
+    let rig = rig().await;
+    let (pdu, id) = v3_event_with_a_slash(&rig);
+    let (mock, destination) = serving(&id, &pdu).await;
+
+    let found = rig
+        .fetcher()
+        .fetch_event(&[destination], &id, SupportedRoomVersion::V3)
+        .await
+        .expect("the event");
+
+    assert_eq!(found.event_id, id, "the event keeps its standard-base64 ID");
+    let seen = mock.seen();
+    assert_eq!(seen.len(), 1, "one request");
+    let uri = seen.first().map(|request| request.uri.as_str());
+    let tail = uri
+        .and_then(|text| text.strip_prefix("/_matrix/federation/v1/event/"))
+        .expect("the event route");
+    assert!(
+        !tail.contains('/') && !tail.contains('+') && tail.contains("%2F") && tail.contains("%2B"),
+        "`/` and `+` are escaped: {tail}"
     );
 }
 

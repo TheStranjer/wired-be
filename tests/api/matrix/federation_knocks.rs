@@ -188,7 +188,8 @@ async fn make_knock(
 
 /// The `make_knock` template of `user` for `room`, which must be given.
 async fn template_for(world: &World, room: &Local, user: &str) -> Value {
-    let (status, body) = make_knock(world, &room.id, user, &["10", "11", "12"]).await;
+    let versions = ["7", "8", "9", "10", "11", "12"];
+    let (status, body) = make_knock(world, &room.id, user, &versions).await;
     assert_eq!(status, StatusCode::OK, "make_knock answered {body}");
     body["event"].clone()
 }
@@ -435,7 +436,15 @@ async fn send_knock_persists_the_knock_and_returns_the_room_state() {
 #[tokio::test]
 async fn every_room_version_can_be_knocked_on() {
     let world = world().await;
-    for version in SupportedRoomVersion::ALL {
+    // Knocking starts in room version 7.
+    for version in [
+        SupportedRoomVersion::V7,
+        SupportedRoomVersion::V8,
+        SupportedRoomVersion::V9,
+        SupportedRoomVersion::V10,
+        SupportedRoomVersion::V11,
+        SupportedRoomVersion::V12,
+    ] {
         let room = Local::create(&world, version, "knock").await;
         let template = template_for(&world, &room, BOB).await;
         let knock = signed_knock(&world.remote, version, &template);

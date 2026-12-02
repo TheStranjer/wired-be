@@ -234,7 +234,7 @@ mod tests {
     fn the_declared_version_must_be_supported() {
         let ok = declared_version(&json!({"room_version": "11"})).expect("supported");
         assert_eq!(ok, SupportedRoomVersion::V11, "version 11");
-        let refused = declared_version(&json!({"room_version": "3"})).expect_err("unsupported");
+        let refused = declared_version(&json!({"room_version": "2"})).expect_err("unsupported");
         assert_eq!(refused.errcode, "M_INCOMPATIBLE_ROOM_VERSION", "the code");
         let missing = declared_version(&json!({})).expect_err("missing");
         assert_eq!(missing.errcode, "M_BAD_JSON", "no version");

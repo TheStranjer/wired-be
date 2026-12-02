@@ -7,6 +7,7 @@ mod partial;
 mod restricted;
 mod retry;
 mod support;
+mod versions;
 
 use std::{collections::BTreeSet, time::Duration};
 
@@ -70,7 +71,7 @@ fn assert_requests(rig: &Rig, mock: &support::Mock) -> Value {
     assert!(
         makes.iter().all(|seen| seen.method == "GET"
             && seen.uri.ends_with(&format!(
-                "/make_join/{}/{}?ver=10&ver=11&ver=12",
+                "/make_join/{}/{}?ver=3&ver=4&ver=5&ver=6&ver=7&ver=8&ver=9&ver=10&ver=11&ver=12",
                 encode(ROOM),
                 encode(&rig.user())
             ))),
@@ -227,13 +228,13 @@ async fn a_server_that_sends_unusable_state_is_skipped() {
 async fn an_unsupported_room_version_is_told_to_the_client_at_once() {
     let rig = rig().await;
     let answers = [
-        (200, json!({"room_version": "9", "event": {}})),
+        (200, json!({"room_version": "2", "event": {}})),
         (
             400,
             json!({
                 "errcode": "M_INCOMPATIBLE_ROOM_VERSION",
                 "error": "Your homeserver does not support the features required to join this room",
-                "room_version": "9",
+                "room_version": "2",
             }),
         ),
     ];

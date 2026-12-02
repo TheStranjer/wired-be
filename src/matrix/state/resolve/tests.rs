@@ -50,11 +50,10 @@ fn with(mut state: StateMap, kind: &str, state_key: &str, name: &str) -> StateMa
 
 /// The content of the room's `m.room.create` event.
 fn create_content(version: SupportedRoomVersion) -> Value {
-    match version {
-        SupportedRoomVersion::V10 => json!({ "room_version": "10", "creator": ALICE }),
-        SupportedRoomVersion::V11 | SupportedRoomVersion::V12 => {
-            json!({ "room_version": version.as_str() })
-        }
+    if version.has_creator_field() {
+        json!({ "room_version": version.as_str(), "creator": ALICE })
+    } else {
+        json!({ "room_version": version.as_str() })
     }
 }
 

@@ -133,7 +133,7 @@ fn next_depth(prev_depths: &[i64]) -> i64 {
         .saturating_add(1)
 }
 
-/// Where `redacts` goes: the content from v11 on, a top-level field in v10.
+/// Where `redacts` goes: the content from v11 on, a top-level field in v3 to v10.
 ///
 /// Returns the content to use and the top-level `redacts`.
 fn place_redacts<'a>(
@@ -142,16 +142,13 @@ fn place_redacts<'a>(
     redacts: Option<&'a str>,
 ) -> (Value, Option<&'a str>) {
     let mut placed = content.clone();
-    match (version, redacts) {
-        (SupportedRoomVersion::V10, top_level) => (placed, top_level),
-        (SupportedRoomVersion::V11 | SupportedRoomVersion::V12, Some(target)) => {
-            if let Some(object) = placed.as_object_mut() {
-                let _previous = object.insert("redacts".to_owned(), json!(target));
-            }
-            (placed, None)
-        }
-        (SupportedRoomVersion::V11 | SupportedRoomVersion::V12, None) => (placed, None),
+    if version.redacts_at_top_level() {
+        return (placed, redacts);
     }
+    if let (Some(target), Some(object)) = (redacts, placed.as_object_mut()) {
+        let _previous = object.insert("redacts".to_owned(), json!(target));
+    }
+    (placed, None)
 }
 
 /// Sets `key` of `object`, discarding what it replaced.
@@ -347,7 +344,7 @@ pub async fn build_event(
 
 /// The content of a create event: `content` with `room_version` set.
 ///
-/// Room version 10 also needs `creator`, which later versions dropped.
+/// Room versions 3 to 10 also need `creator`, which later versions dropped.
 fn create_content(
     version: SupportedRoomVersion,
     creator: &str,
@@ -357,7 +354,7 @@ fn create_content(
         AppError::BadRequest("the create content must be a JSON object".to_owned())
     })?;
     let _replaced_version = object.insert("room_version".to_owned(), json!(version.as_str()));
-    if version == SupportedRoomVersion::V10 && !object.contains_key("creator") {
+    if version.has_creator_field() && !object.contains_key("creator") {
         let _replaced_creator = object.insert("creator".to_owned(), json!(creator));
     }
     Ok(Value::Object(object))
