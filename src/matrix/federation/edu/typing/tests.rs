@@ -319,9 +319,9 @@ async fn typing_of_a_denied_server_is_ignored() {
     );
 }
 
-/// A local user's typing is not queued for a server the room's ACL denies.
+/// A local user's typing is still queued for a server the room's ACL denies.
 #[tokio::test]
-async fn typing_is_not_queued_for_a_denied_server() {
+async fn typing_is_queued_for_a_denied_server() {
     let db = test_db().await.expect("test database slot");
     let state = federating_state(db.pool()).await;
     let alice = world(&state).await;
@@ -335,8 +335,9 @@ async fn typing_is_not_queued_for_a_denied_server() {
         [expected(&alice, true)],
         "a.test is told"
     );
-    assert!(
-        queued(db.pool(), SERVER_B).await.is_empty(),
-        "b.test is denied and not told"
+    assert_eq!(
+        queued(db.pool(), SERVER_B).await,
+        [expected(&alice, true)],
+        "b.test is denied but still joined, so it is told too"
     );
 }

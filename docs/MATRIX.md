@@ -492,7 +492,10 @@ tests/api/
   The persist pipeline's fan-out queues a live event sent by a local user for
   the room's other servers; an event that came through `send_join` or
   `send_leave` is queued for all of them but its origin, and one marked
-  `Dispatch::Withheld` is not queued.
+  `Dispatch::Withheld` is not queued. The room's `m.room.server_acl` plays no
+  part in choosing destinations (PDUs, typing and receipt EDUs): ACLs are
+  enforced on receipt only, so a denied server that is still joined is sent the
+  room's events, the ACL event included, as in Synapse.
 - **`federation/auth.rs`.** `X-Matrix` signing and verification.
   `sign_request(key, method, uri, destination, content)` makes the header of an
   outbound request. `FederationOrigin` (the caller's server name) and
