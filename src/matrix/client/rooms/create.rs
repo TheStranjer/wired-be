@@ -28,8 +28,8 @@
 //! failure is logged. Rooms count against the join bucket, [`MATRIX_JOIN`].
 //!
 //! A `room_alias_name` is checked before anything is written: 400
-//! `M_INVALID_PARAM` unless it follows the rules of a user localpart, 409
-//! `M_UNKNOWN` when the alias exists. The alias is made once the creator has
+//! `M_INVALID_PARAM` when it is empty, holds a colon or NUL, or makes an
+//! alias over 255 bytes, 409 `M_UNKNOWN` when the alias exists. The alias is made once the creator has
 //! joined and the power levels are set, and the `m.room.canonical_alias`
 //! event that names it follows.
 
@@ -121,8 +121,8 @@ pub(in crate::matrix) async fn create_room_as(
 ///
 /// # Errors
 ///
-/// 400 `M_INVALID_PARAM` for a name no user localpart could be, 409
-/// `M_UNKNOWN` for an alias that exists.
+/// 400 `M_INVALID_PARAM` for an empty name, one with a colon or NUL, or one
+/// over the byte limit, 409 `M_UNKNOWN` for an alias that exists.
 async fn requested_alias(
     state: &AppState,
     body: &CreateRoomBody,
@@ -130,7 +130,7 @@ async fn requested_alias(
     let Some(name) = body.room_alias_name.as_deref() else {
         return Ok(None);
     };
-    alias::check_localpart(state, name)?;
+    alias::check_localpart(name, &state.config.matrix.server_name)?;
     let full = alias::full(name, &state.config.matrix.server_name);
     if matrix_room_alias::get(&state.db, &full).await?.is_some() {
         return Err(alias::already_exists());

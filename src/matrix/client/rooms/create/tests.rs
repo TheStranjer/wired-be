@@ -561,7 +561,8 @@ async fn a_bad_alias_name_is_refused_and_nothing_is_stored() {
     let state = quiet_state(db.pool());
     let alice = signed(db.pool(), &state, "mk_alias_bad").await;
 
-    for name in ["Upper", "has space", "with:colon", "#hash", ""] {
+    let too_long = "x".repeat(300);
+    for name in ["with:colon", "nu\0ll", "", too_long.as_str()] {
         let (status, answer) = create(
             &state,
             Some(&alice.bearer),
