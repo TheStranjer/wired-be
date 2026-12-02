@@ -191,41 +191,162 @@ async fn a_user_with_no_room_with_remote_servers_sends_nothing() {
     assert_eq!(waiting, 0, "nobody to tell");
 }
 
-#[tokio::test]
-async fn a_change_inside_the_window_waits_and_the_newest_state_replaces_the_queued_one() {
+/// Writes `user`'s row with `state` at `secs` without announcing it.
+async fn store(rig: &Rig, user: &str, state: &str, secs: i64) {
+    let write = PresenceWrite {
+        user_id: user,
+        state,
+        status_msg: Some("busy"),
+        last_active_ts: at(secs),
+        last_user_sync_ts: Some(at(secs)),
+        currently_active: state == "online",
+        bump_stream: true,
+    };
+    matrix_presence::upsert(rig.db.pool(), &write)
+        .await
+        .expect("the row is written");
+}
+
+/// The one queued EDU for `b.test`'s `presence`, as text.
+async fn queued_presence(rig: &Rig) -> Value {
+    let queued = rig.queued("b.test").await;
+    assert_eq!(
+        queued.len(),
+        1,
+        "one EDU waits, the newest replacing the rest"
+    );
+    presence_of(queued.first().expect("an EDU")).clone()
+}
+
+/// A rig where alice (local) and bob (`b.test`) share a room.
+async fn alice_and_bob() -> (Rig, String) {
     let rig = Rig::new(true).await;
     let alice = rig.local("alice");
     rig.join(SHARED_ROOM, &alice).await;
     rig.join(SHARED_ROOM, "@bob:b.test").await;
+    (rig, alice)
+}
+
+#[tokio::test]
+async fn a_state_change_right_after_another_is_queued_at_once() {
+    let (rig, alice) = alice_and_bob().await;
 
     rig.set(&alice, PresenceState::Online, 0).await;
-    rig.set(&alice, PresenceState::Unavailable, 10).await;
-    rig.set(&alice, PresenceState::Online, 20).await;
-    rig.set(&alice, PresenceState::Unavailable, 25).await;
+    assert_eq!(queued_presence(&rig).await, json!("online"), "the first");
+    rig.set(&alice, PresenceState::Unavailable, 1).await;
+
+    assert_eq!(
+        queued_presence(&rig).await,
+        json!("unavailable"),
+        "the change did not wait for the window"
+    );
+    rig.set(&alice, PresenceState::Online, 2).await;
+    rig.set(&alice, PresenceState::Unavailable, 3).await;
+    assert_eq!(
+        queued_presence(&rig).await,
+        json!("unavailable"),
+        "the newest"
+    );
+    let flushed = rig.presence().flush_pending(at(100)).await.expect("flush");
+    assert_eq!(flushed, 0, "nothing was left waiting");
+}
+
+#[tokio::test]
+async fn a_status_message_change_is_queued_at_once() {
+    let (rig, alice) = alice_and_bob().await;
+    let presence = rig.presence();
+
+    presence
+        .set_state(&alice, PresenceState::Online, Some("one"), at(0))
+        .await
+        .expect("first");
+    presence
+        .set_state(&alice, PresenceState::Online, Some("two"), at(1))
+        .await
+        .expect("second");
 
     let queued = rig.queued("b.test").await;
-    assert_eq!(queued.len(), 1, "one EDU for the window");
+    assert_eq!(queued.len(), 1, "the newest replaces the first");
     assert_eq!(
-        presence_of(queued.first().expect("an EDU")),
-        &json!("online"),
-        "the first state is what went out"
+        queued
+            .first()
+            .map(|queued_edu| &queued_edu["content"]["push"][0]["status_msg"]),
+        Some(&json!("two")),
+        "the new message went out inside the window"
+    );
+}
+
+#[tokio::test]
+async fn keep_alives_inside_the_window_produce_one_edu() {
+    let (rig, alice) = alice_and_bob().await;
+    rig.set(&alice, PresenceState::Online, 0).await;
+    assert_eq!(queued_presence(&rig).await, json!("online"), "the first");
+
+    // The stored state moves on without a visible change being announced.
+    store(&rig, &alice, "unavailable", 10).await;
+    rig.presence()
+        .on_presence_changed(&alice, at(10), Urgency::Coalesced)
+        .await
+        .expect("a keep-alive");
+    assert_eq!(
+        queued_presence(&rig).await,
+        json!("online"),
+        "the keep-alive inside the window queued nothing"
     );
 
     let early = rig.presence().flush_pending(at(29)).await.expect("flush");
     assert_eq!(early, 0, "the window is not over");
-
     let flushed = rig.presence().flush_pending(at(30)).await.expect("flush");
-    assert_eq!(flushed, 1, "the change that waited goes out");
-    let replaced = rig.queued("b.test").await;
-    assert_eq!(replaced.len(), 1, "it replaced the queued EDU");
+    assert_eq!(flushed, 1, "the sweep sends the one that waited");
     assert_eq!(
-        presence_of(replaced.first().expect("an EDU")),
-        &json!("unavailable"),
-        "with the newest state"
+        queued_presence(&rig).await,
+        json!("unavailable"),
+        "the newest"
     );
-
     let again = rig.presence().flush_pending(at(90)).await.expect("flush");
     assert_eq!(again, 0, "nothing is sent twice");
+}
+
+#[tokio::test]
+async fn a_keep_alive_after_the_window_is_queued() {
+    let (rig, alice) = alice_and_bob().await;
+    rig.set(&alice, PresenceState::Online, 0).await;
+    store(&rig, &alice, "unavailable", 31).await;
+
+    rig.presence()
+        .on_presence_changed(&alice, at(31), Urgency::Coalesced)
+        .await
+        .expect("a keep-alive");
+
+    assert_eq!(queued_presence(&rig).await, json!("unavailable"), "sent");
+}
+
+#[tokio::test]
+async fn a_state_change_supersedes_a_waiting_keep_alive() {
+    let (rig, alice) = alice_and_bob().await;
+    rig.set(&alice, PresenceState::Online, 0).await;
+    store(&rig, &alice, "online", 10).await;
+    rig.presence()
+        .on_presence_changed(&alice, at(10), Urgency::Coalesced)
+        .await
+        .expect("a keep-alive waits");
+
+    rig.set(&alice, PresenceState::Unavailable, 15).await;
+
+    assert_eq!(queued_presence(&rig).await, json!("unavailable"), "at once");
+    let flushed = rig.presence().flush_pending(at(100)).await.expect("flush");
+    assert_eq!(flushed, 0, "the waiting keep-alive was superseded");
+}
+
+#[tokio::test]
+async fn the_sweep_announces_a_timeout_at_once() {
+    let (rig, alice) = alice_and_bob().await;
+    rig.set(&alice, PresenceState::Online, 0).await;
+
+    let changed = rig.presence().sweep(at(30)).await.expect("sweep");
+
+    assert_eq!(changed, 1, "alice timed out");
+    assert_eq!(queued_presence(&rig).await, json!("offline"), "at once");
 }
 
 #[tokio::test]
@@ -286,7 +407,7 @@ async fn with_presence_off_nothing_is_sent() {
         .expect("a row to announce");
 
     rig.presence()
-        .on_presence_changed(&alice, at(0))
+        .on_presence_changed(&alice, at(0), Urgency::Immediate)
         .await
         .expect("the hook runs");
     let flushed = rig.presence().flush_pending(at(100)).await.expect("flush");

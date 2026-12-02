@@ -1,8 +1,10 @@
 //! The outbound presence throttle (`matrix_presence_outbound`).
 //!
-//! Presence goes to other servers at most once per user per destination in a
-//! window. [`claim`] decides whether a change may be queued now or must wait;
-//! [`take_due`] hands back the ones whose wait is over.
+//! Keep-alive presence goes to other servers at most once per user per
+//! destination in a window. [`claim`] decides whether such an update may be
+//! queued now or must wait; [`take_due`] hands back the ones whose wait is
+//! over. A state change skips the wait but is noted with [`record_send`], so
+//! the window runs from it.
 
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgExecutor};
@@ -21,6 +23,14 @@ ON CONFLICT (user_id, destination) DO UPDATE SET
        last_sent_at = CASE WHEN matrix_presence_outbound.last_sent_at > $4
                            THEN matrix_presence_outbound.last_sent_at ELSE $3 END
   RETURNING pending";
+
+/// [`record_send`]: notes a send now, clearing anything pending.
+const RECORD_SEND_SQL: &str =
+    "INSERT INTO matrix_presence_outbound (user_id, destination, last_sent_at, pending)
+     VALUES ($1, $2, $3, false)
+ON CONFLICT (user_id, destination) DO UPDATE SET
+       pending = false,
+       last_sent_at = $3";
 
 /// [`take_due`]: the pending rows whose window ended by `$2`, sent as of `$1`.
 const TAKE_DUE_SQL: &str = "UPDATE matrix_presence_outbound
@@ -65,6 +75,30 @@ pub async fn claim<'e, E: PgExecutor<'e>>(
         .fetch_one(executor)
         .await?;
     Ok(!pending)
+}
+
+/// Notes that `user_id`'s presence is being queued for `destination` at `now`, whatever the window.
+///
+/// The send restarts the window and clears a change that was waiting, since
+/// what is queued now is the newest state.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn record_send<'e, E: PgExecutor<'e>>(
+    executor: E,
+    user_id: &str,
+    destination: &str,
+    now: DateTime<Utc>,
+) -> AppResult<()> {
+    sqlx::query(RECORD_SEND_SQL)
+        .bind(user_id)
+        .bind(destination)
+        .bind(now)
+        .execute(executor)
+        .await
+        .map(drop)?;
+    Ok(())
 }
 
 /// Takes the pending rows whose last send was at or before `window_start`, stamping them `now`.
@@ -159,6 +193,26 @@ mod tests {
             .expect("again");
         assert!(again.is_empty(), "taken once");
         assert!(!claim_at(pool, 40).await, "the take restarted the window");
+    }
+
+    /// A recorded send restarts the window and clears a pending change.
+    #[tokio::test]
+    async fn a_recorded_send_restarts_the_window_and_clears_pending() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        assert!(claim_at(pool, 0).await, "sent");
+        assert!(!claim_at(pool, 5).await, "pending");
+
+        record_send(pool, "@a:x.test", "b.test", at(10))
+            .await
+            .expect("recorded");
+
+        let due = take_due(pool, at(100), at(100) - WINDOW)
+            .await
+            .expect("due");
+        assert!(due.is_empty(), "nothing is pending after the send");
+        assert!(!claim_at(pool, 20).await, "the window runs from the send");
+        assert!(claim_at(pool, 40).await, "and ends 30 s after it");
     }
 
     /// Only idle, old rows are pruned.
