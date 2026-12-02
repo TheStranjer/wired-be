@@ -29,6 +29,7 @@ use crate::{
     },
 };
 
+mod devices;
 mod dispatch;
 mod logs;
 mod redactions;

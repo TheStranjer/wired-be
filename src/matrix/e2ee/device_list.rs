@@ -11,7 +11,8 @@
 //! wakes the `/sync` requests of the local users who share a room with the
 //! changed user, and of the user. [`mark_device_list_changed`] does both for
 //! a caller without a transaction. [`device_list_changes`] reads what changed
-//! between two tokens for one viewer, and backs `/keys/changes`.
+//! between two tokens for one viewer, and backs `/keys/changes`. The `join`
+//! module tells the servers a user's join brings in about the user's devices.
 //!
 //! Spec: "Tracking the device list for a user". Reference: Synapse
 //! `DeviceHandler.notify_device_update` and
@@ -33,6 +34,7 @@ use crate::{
 };
 
 pub mod federation;
+pub mod join;
 
 #[cfg(test)]
 mod tests;
