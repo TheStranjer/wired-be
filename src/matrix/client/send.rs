@@ -56,7 +56,7 @@ use crate::{
         json::MatrixJson,
         rate_limit::{MATRIX_MESSAGE, matrix_rate_limit},
     },
-    models::matrix_event_txn::{self, NewTxn},
+    models::matrix_event_txn::{self, NewTxn, send_scope},
     state::AppState,
 };
 
@@ -135,15 +135,15 @@ fn check_size(pdu: &Pdu) -> Result<(), MatrixError> {
     Ok(())
 }
 
-/// Builds and persists the event `request` describes; returns its event ID.
+/// Builds the event `request` describes and checks its size.
 ///
-/// The room's auth rules decide: a rejected or soft-failed event is the
-/// sender's doing and answers 403.
-pub(in crate::matrix) async fn build_and_persist(
+/// An event over [`MAX_PDU_BYTES`] is 413 `M_TOO_LARGE`. The state endpoint
+/// builds its events through this too.
+pub(super) async fn build_checked(
     state: &AppState,
     clock: &dyn EventClock,
     request: &BuildRequest<'_>,
-) -> Result<String, MatrixError> {
+) -> Result<Pdu, MatrixError> {
     let content_size = serde_json::to_vec(request.content)
         .map_err(|source| MatrixError::unknown(&format!("The content is not JSON: {source}")))?
         .len();
@@ -158,6 +158,19 @@ pub(in crate::matrix) async fn build_and_persist(
         Err(other) => return Err(other.into()),
     };
     check_size(&pdu)?;
+    Ok(pdu)
+}
+
+/// Builds and persists the event `request` describes; returns its event ID.
+///
+/// The room's auth rules decide: a rejected or soft-failed event is the
+/// sender's doing and answers 403.
+pub(in crate::matrix) async fn build_and_persist(
+    state: &AppState,
+    clock: &dyn EventClock,
+    request: &BuildRequest<'_>,
+) -> Result<String, MatrixError> {
+    let pdu = build_checked(state, clock, request).await?;
     match persist_event(state, pdu.version, &pdu, PersistOptions::default()).await? {
         PersistOutcome::Persisted {
             event_id,
@@ -188,7 +201,10 @@ async fn send_event(
     deny_if_suspended(&caller)?;
     let user_id = caller.user_id.as_str();
     let device_id = caller.device_id.as_str();
-    if let Some(event_id) = matrix_event_txn::get(&state.db, user_id, device_id, &txn_id).await? {
+    let scope = send_scope(&room_id, &event_type);
+    if let Some(event_id) =
+        matrix_event_txn::get(&state.db, user_id, device_id, &scope, &txn_id).await?
+    {
         return Ok(Json(json!({ "event_id": event_id })));
     }
     check_type(&event_type)?;
@@ -218,13 +234,14 @@ async fn send_event(
             txn_id: &txn_id,
             event_id: &sent,
             inserted_at: Utc::now(),
+            scope: &scope,
         },
     )
     .await?;
     let event_id = if recorded {
         sent
     } else {
-        matrix_event_txn::get(&state.db, user_id, device_id, &txn_id)
+        matrix_event_txn::get(&state.db, user_id, device_id, &scope, &txn_id)
             .await?
             .ok_or_else(|| AppError::Internal("a recorded transaction vanished".to_owned()))?
     };

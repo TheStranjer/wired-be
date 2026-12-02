@@ -6,7 +6,7 @@
 //! events they are about to return were sent by the requesting device, so
 //! that only that device sees `unsigned.transaction_id`. [`sweep`] deletes the
 //! rows that outlived [`RETENTION`]. Transaction IDs are scoped to the sending
-//! user and device.
+//! user, device and endpoint path (the `scope`: [`send_scope`], [`redact_scope`]).
 
 use std::{collections::HashMap, time::Duration};
 
@@ -14,6 +14,18 @@ use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 
 use crate::error::AppResult;
+
+/// The scope of a `/send` transaction: the room and the event type in the path.
+#[must_use]
+pub fn send_scope(room_id: &str, event_type: &str) -> String {
+    format!("send/{room_id}/{event_type}")
+}
+
+/// The scope of a `/redact` transaction: the room and the target event in the path.
+#[must_use]
+pub fn redact_scope(room_id: &str, target_id: &str) -> String {
+    format!("redact/{room_id}/{target_id}")
+}
 
 /// How long a transaction is remembered: 24 hours.
 pub const RETENTION: Duration = Duration::from_hours(24);
@@ -25,13 +37,13 @@ ON CONFLICT DO NOTHING";
 
 /// [`insert`]: one transaction at a given time; the first write of a key stays.
 const INSERT_SQL: &str = "INSERT INTO matrix_event_txns
-       (user_id, device_id, txn_id, event_id, inserted_at)
-     VALUES ($1, $2, $3, $4, $5)
+       (user_id, device_id, txn_id, event_id, inserted_at, scope)
+     VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT DO NOTHING";
 
 /// [`get`]: the event a transaction created.
 const GET_SQL: &str = "SELECT event_id FROM matrix_event_txns
-    WHERE user_id = $1 AND device_id = $2 AND txn_id = $3";
+    WHERE user_id = $1 AND device_id = $2 AND scope = $3 AND txn_id = $4";
 
 /// [`txn_id_for`]: the transactions of one device among some events.
 const TXN_ID_FOR_SQL: &str = "SELECT event_id, txn_id FROM matrix_event_txns
@@ -66,6 +78,8 @@ pub struct NewTxn<'a> {
     pub event_id: &'a str,
     /// When the transaction was recorded.
     pub inserted_at: DateTime<Utc>,
+    /// The endpoint the transaction was sent to, see [`send_scope`].
+    pub scope: &'a str,
 }
 
 /// Records that `txn` created its event.
@@ -103,13 +117,14 @@ pub async fn insert<'e, E: PgExecutor<'e>>(executor: E, txn: &NewTxn<'_>) -> App
         .bind(txn.txn_id)
         .bind(txn.event_id)
         .bind(txn.inserted_at)
+        .bind(txn.scope)
         .execute(executor)
         .await?
         .rows_affected();
     Ok(written > 0)
 }
 
-/// The ID of the event the device's transaction `txn_id` created, or `None`.
+/// The ID of the event the device's transaction `txn_id` at `scope` created, or `None`.
 ///
 /// # Errors
 ///
@@ -118,11 +133,13 @@ pub async fn get<'e, E: PgExecutor<'e>>(
     executor: E,
     user_id: &str,
     device_id: &str,
+    scope: &str,
     txn_id: &str,
 ) -> AppResult<Option<String>> {
     let found = sqlx::query_scalar::<_, String>(GET_SQL)
         .bind(user_id)
         .bind(device_id)
+        .bind(scope)
         .bind(txn_id)
         .fetch_optional(executor)
         .await?;
@@ -193,6 +210,7 @@ mod tests {
             txn_id,
             event_id,
             inserted_at: at,
+            scope: "",
         }
     }
 
@@ -268,26 +286,68 @@ mod tests {
         assert!(first, "the first write lands");
         assert!(!repeat, "a repeat is not written");
         assert_eq!(
-            get(db.pool(), "@alice:example.test", "DEV", "t1")
+            get(db.pool(), "@alice:example.test", "DEV", "", "t1")
                 .await
                 .expect("get"),
             Some("$one".to_owned()),
             "the first event stays"
         );
         assert_eq!(
-            get(db.pool(), "@alice:example.test", "OTHER", "t1")
+            get(db.pool(), "@alice:example.test", "OTHER", "", "t1")
                 .await
                 .expect("get"),
             None,
             "another device has no such transaction"
         );
         assert_eq!(
-            get(db.pool(), "@bob:example.test", "DEV", "t1")
+            get(db.pool(), "@bob:example.test", "DEV", "", "t1")
                 .await
                 .expect("get"),
             None,
             "another user has no such transaction"
         );
+    }
+
+    #[tokio::test]
+    async fn the_same_transaction_id_in_another_scope_is_another_transaction() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let now = Utc::now();
+        let room_a = send_scope("!a:example.test", "m.room.message");
+        let room_b = send_scope("!b:example.test", "m.room.message");
+        let in_a = NewTxn {
+            scope: &room_a,
+            ..new_txn("t1", "$a", now)
+        };
+        let in_b = NewTxn {
+            scope: &room_b,
+            ..new_txn("t1", "$b", now)
+        };
+        assert!(
+            insert(db.pool(), &in_a).await.expect("insert"),
+            "room A lands"
+        );
+        assert!(
+            insert(db.pool(), &in_b).await.expect("insert"),
+            "room B lands"
+        );
+
+        let found_a = get(db.pool(), "@alice:example.test", "DEV", &room_a, "t1")
+            .await
+            .expect("get");
+        let found_b = get(db.pool(), "@alice:example.test", "DEV", &room_b, "t1")
+            .await
+            .expect("get");
+        assert_eq!(found_a, Some("$a".to_owned()), "room A keeps its event");
+        assert_eq!(found_b, Some("$b".to_owned()), "room B has its own");
+    }
+
+    #[test]
+    fn scopes_name_the_endpoint() {
+        assert_eq!(
+            send_scope("!r:x", "m.room.message"),
+            "send/!r:x/m.room.message"
+        );
+        assert_eq!(redact_scope("!r:x", "$e"), "redact/!r:x/$e");
     }
 
     #[tokio::test]
@@ -310,14 +370,14 @@ mod tests {
 
         assert_eq!(deleted, 1, "one row");
         assert_eq!(
-            get(db.pool(), "@alice:example.test", "DEV", "old")
+            get(db.pool(), "@alice:example.test", "DEV", "", "old")
                 .await
                 .expect("get"),
             None,
             "the old row is gone"
         );
         assert_eq!(
-            get(db.pool(), "@alice:example.test", "DEV", "new")
+            get(db.pool(), "@alice:example.test", "DEV", "", "new")
                 .await
                 .expect("get"),
             Some("$new".to_owned()),

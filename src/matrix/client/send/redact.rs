@@ -45,7 +45,7 @@ use crate::{
     },
     models::{
         matrix_event,
-        matrix_event_txn::{self, NewTxn},
+        matrix_event_txn::{self, NewTxn, redact_scope},
         matrix_room_state,
     },
     state::AppState,
@@ -192,7 +192,8 @@ async fn redact(
     let body = parse_body(&bytes)?;
     let user = caller.user_id.as_str();
     let device = caller.device_id.as_str();
-    if let Some(first) = matrix_event_txn::get(&state.db, user, device, &txn_id).await? {
+    let scope = redact_scope(&room_id, &target_id);
+    if let Some(first) = matrix_event_txn::get(&state.db, user, device, &scope, &txn_id).await? {
         return Ok(answer(&first));
     }
     if OwnedEventId::try_from(target_id.as_str()).is_err() {
@@ -209,11 +210,12 @@ async fn redact(
         txn_id: &txn_id,
         event_id: &sent,
         inserted_at: Utc::now(),
+        scope: &scope,
     };
     if matrix_event_txn::insert(&state.db, &txn).await? {
         return Ok(answer(&sent));
     }
-    let first = matrix_event_txn::get(&state.db, user, device, &txn_id).await?;
+    let first = matrix_event_txn::get(&state.db, user, device, &scope, &txn_id).await?;
     Ok(answer(first.as_deref().unwrap_or(&sent)))
 }
 

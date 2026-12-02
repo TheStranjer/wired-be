@@ -67,6 +67,9 @@ pub struct Notice<'a> {
     pub content: &'a Value,
 }
 
+/// The `matrix_event_txns` scope of notice transactions: the admin endpoint's path.
+const NOTICE_SCOPE: &str = "send_server_notice";
+
 /// The transaction a notice is sent in.
 #[derive(Clone, Copy, Debug)]
 pub struct NoticeTxn<'a> {
@@ -215,7 +218,14 @@ pub async fn send_notice(
     let system = system_user_id(state).await?;
     let target = target_of(state, notice.user_id).await?;
     if let Some(recorded) = txn {
-        let seen = matrix_event_txn::get(&state.db, &system, recorded.sender, recorded.id).await?;
+        let seen = matrix_event_txn::get(
+            &state.db,
+            &system,
+            recorded.sender,
+            NOTICE_SCOPE,
+            recorded.id,
+        )
+        .await?;
         if let Some(event_id) = seen {
             return Ok(event_id);
         }
@@ -245,13 +255,20 @@ pub async fn send_notice(
             txn_id: recorded.id,
             event_id: &sent,
             inserted_at: Utc::now(),
+            scope: NOTICE_SCOPE,
         },
     )
     .await?;
     if written {
         return Ok(sent);
     }
-    matrix_event_txn::get(&state.db, &system, recorded.sender, recorded.id)
-        .await?
-        .ok_or_else(|| AppError::Internal("a recorded transaction vanished".to_owned()).into())
+    matrix_event_txn::get(
+        &state.db,
+        &system,
+        recorded.sender,
+        NOTICE_SCOPE,
+        recorded.id,
+    )
+    .await?
+    .ok_or_else(|| AppError::Internal("a recorded transaction vanished".to_owned()).into())
 }

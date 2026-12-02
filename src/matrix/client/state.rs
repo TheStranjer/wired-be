@@ -22,6 +22,7 @@
 //! membership endpoints' code, picked by its `membership` (see the `member` submodule),
 //! and answers `{event_id}` too.
 
+mod guard;
 mod member;
 mod read;
 #[cfg(test)]

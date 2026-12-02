@@ -265,6 +265,10 @@ membership endpoints refuse. A caller's own join with only `displayname` and
 `avatar_url` changed is still written as given. Suspension (`deny_if_suspended`)
 applies; the join rate limit does not (the route has none).
 
+### Sending and state conformance
+
+A transaction ID is scoped to the device and the endpoint path (`matrix_event_txns.scope`: `send/<room>/<type>`, `redact/<room>/<target>`), so one ID in two rooms is two events. A state event over 65536 bytes is 413 `M_TOO_LARGE`, as on `/send`. A state PUT that repeats the current content from the current event's sender sends nothing and answers that event's ID. `m.room.create` through the state API, and (v12) an `m.room.power_levels` whose `users` names a creator, are 400 `M_BAD_JSON` (`client/state/guard.rs`).
+
 ### End-to-end encryption
 
 The server stores and relays keys and never decrypts. It holds device keys,

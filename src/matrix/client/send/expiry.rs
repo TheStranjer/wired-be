@@ -87,6 +87,7 @@ mod tests {
                 txn_id,
                 event_id: &event_id,
                 inserted_at: at,
+                scope: "",
             },
         )
         .await
@@ -106,12 +107,14 @@ mod tests {
 
         assert_eq!(deleted, 1, "only the stale row goes");
         assert_eq!(
-            get(&state.db, "@a:t", "DEV", "stale").await.expect("get"),
+            get(&state.db, "@a:t", "DEV", "", "stale")
+                .await
+                .expect("get"),
             None,
             "the stale transaction is forgotten"
         );
         assert!(
-            get(&state.db, "@a:t", "DEV", "fresh")
+            get(&state.db, "@a:t", "DEV", "", "fresh")
                 .await
                 .expect("get")
                 .is_some(),
@@ -129,7 +132,9 @@ mod tests {
 
         assert_eq!(outcome, Ok(()), "the job succeeds");
         assert_eq!(
-            get(&state.db, "@a:t", "DEV", "stale").await.expect("get"),
+            get(&state.db, "@a:t", "DEV", "", "stale")
+                .await
+                .expect("get"),
             None,
             "the stale row is gone"
         );
