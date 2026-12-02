@@ -4,8 +4,9 @@
 //! server is not in. It tries the candidate servers in order (see
 //! [`candidate_servers`]) until one takes the knock:
 //!
-//! 1. `GET /v1/make_knock/{room}/{user}?ver=10&ver=11&ver=12` gives a template
-//!    of the knock and the room's version;
+//! 1. `GET /v1/make_knock/{room}/{user}?ver=7&...&ver=12` gives a template
+//!    of the knock and the room's version. Only the versions with knocking
+//!    (7 and later) are offered, and a template of any other is refused;
 //! 2. the template is filled in (origin, timestamp, the user's display name,
 //!    avatar and reason), hashed, signed and named;
 //! 3. `PUT /v1/send_knock/{room}/{event}` sends it. The answer's
@@ -174,16 +175,46 @@ fn fill(
     event
 }
 
+/// Whether rooms of `version` can be knocked on: the auth rules of 7 and later.
+fn allows_knocking(version: SupportedRoomVersion) -> bool {
+    version
+        .rules()
+        .is_ok_and(|rules| rules.authorization.knocking)
+}
+
+/// The version the resident server named, if this server runs it and its rooms take knocks.
+///
+/// A room without a version is version 1, as the spec has it.
+fn knock_version(answer: &Value) -> Result<SupportedRoomVersion, Failure> {
+    let version = SupportedRoomVersion::parse(
+        answer
+            .get("room_version")
+            .and_then(Value::as_str)
+            .unwrap_or(DEFAULT_VERSION),
+    )?;
+    if allows_knocking(version) {
+        Ok(version)
+    } else {
+        Err(Failure::from(MatrixError::unsupported_room_version(
+            &format!(
+                "Room version {} does not support knocking",
+                version.as_str()
+            ),
+        )))
+    }
+}
+
 /// Asks `server` for a template of the knock, then fills it in, signs it and names it.
 ///
-/// The versions this server runs are offered as `ver`.
+/// The versions this server runs whose rooms take knocks are offered as `ver`.
 async fn make_knock(
     matrix: &MatrixState,
     server: &str,
     knock: &KnockRequest,
 ) -> Result<Pdu, Failure> {
     let versions: Vec<String> = SupportedRoomVersion::ALL
-        .iter()
+        .into_iter()
+        .filter(|version| allows_knocking(*version))
         .map(|version| format!("ver={}", version.as_str()))
         .collect();
     let path = format!(
@@ -193,12 +224,7 @@ async fn make_knock(
         versions.join("&")
     );
     let answer = matrix.federation.get_json(server, &path).await?;
-    let version = SupportedRoomVersion::parse(
-        answer
-            .get("room_version")
-            .and_then(Value::as_str)
-            .unwrap_or(DEFAULT_VERSION),
-    )?;
+    let version = knock_version(&answer)?;
     let template = answer
         .get("event")
         .and_then(Value::as_object)

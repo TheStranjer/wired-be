@@ -89,10 +89,16 @@ async fn a_knock_is_signed_sent_and_stored() {
     assert_eq!(make.method, "GET", "make_knock is a GET");
     assert!(
         make.uri.starts_with("/_matrix/federation/v1/make_knock/")
+            && make.uri.contains("ver=7")
             && make.uri.contains("ver=10")
             && make.uri.contains("ver=11")
             && make.uri.contains("ver=12"),
-        "make_knock offers the supported versions: {}",
+        "make_knock offers the supported versions with knocking: {}",
+        make.uri
+    );
+    assert!(
+        !make.uri.contains("ver=3") && !make.uri.contains("ver=6"),
+        "make_knock offers no version without knocking: {}",
         make.uri
     );
     let sent = rig.mock.sent_knock();
@@ -180,7 +186,7 @@ async fn an_unsupported_room_version_is_refused() {
     let rig = rig().await;
     rig.mock.answer_make_knock(
         400,
-        json!({"errcode": "M_INCOMPATIBLE_ROOM_VERSION", "error": "no", "room_version": "3"}),
+        json!({"errcode": "M_INCOMPATIBLE_ROOM_VERSION", "error": "no", "room_version": "1"}),
     );
     let error = knock_remote(
         &rig.state,
@@ -190,16 +196,46 @@ async fn an_unsupported_room_version_is_refused() {
     .expect_err("the room version is refused");
     assert_eq!(error.errcode, "M_UNSUPPORTED_ROOM_VERSION", "errcode");
 
-    let mut other = knock_template(&local_user(&rig));
-    other["room_version"] = json!("3");
-    rig.mock.answer_make_knock(200, other);
-    let named = knock_remote(
+    for (version, case) in [
+        ("1", "an unknown version"),
+        ("3", "v3, which has no knocking"),
+        ("6", "v6, which has no knocking"),
+    ] {
+        let mut other = knock_template(&local_user(&rig));
+        other["room_version"] = json!(version);
+        rig.mock.answer_make_knock(200, other);
+        let named = knock_remote(
+            &rig.state,
+            request(&rig, vec![rig.mock.destination.clone()]),
+        )
+        .await
+        .expect_err("a template of a version without knocking is refused");
+        assert_eq!(named.errcode, "M_UNSUPPORTED_ROOM_VERSION", "{case}");
+    }
+
+    let membership = membership_of(rig.db.pool(), ROOM_ID, &local_user(&rig))
+        .await
+        .expect("the membership reads");
+    assert_eq!(membership, None, "no membership was stored");
+}
+
+/// A template of a version from 7 on, older than the default, is knocked on.
+#[tokio::test]
+async fn a_room_of_version_seven_is_knocked_on() {
+    let rig = rig().await;
+    let mut seven = knock_template(&local_user(&rig));
+    seven["room_version"] = json!("7");
+    rig.mock.answer_make_knock(200, seven);
+    rig.mock.answer_send_knock(200, knock_answer());
+    let room = knock_remote(
         &rig.state,
         request(&rig, vec![rig.mock.destination.clone()]),
     )
     .await
-    .expect_err("a template of an unknown version is refused");
-    assert_eq!(named.errcode, "M_UNSUPPORTED_ROOM_VERSION", "named version");
+    .expect("the knock goes through");
+    assert_eq!(room, ROOM_ID, "the room ID comes back");
+    let sent = rig.mock.sent_knock();
+    assert_eq!(sent["content"]["membership"], json!("knock"), "a knock");
 }
 
 /// A template that is not the user's knock is discarded: no server gave the room, 404.
