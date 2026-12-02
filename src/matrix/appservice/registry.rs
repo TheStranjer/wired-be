@@ -119,6 +119,20 @@ impl AppServiceRegistry {
         self.any(|service| service.is_exclusive_alias(alias))
     }
 
+    /// Whether a service other than `own` claims the user `user_id` exclusively.
+    ///
+    /// `own` is the ID of the service asking, `None` for anybody else.
+    #[must_use]
+    pub fn reserves_user(&self, user_id: &str, own: Option<&str>) -> bool {
+        self.any(|service| own != Some(service.id.as_str()) && service.is_exclusive_user(user_id))
+    }
+
+    /// Whether a service other than `own` claims the alias `alias` exclusively.
+    #[must_use]
+    pub fn reserves_alias(&self, alias: &str, own: Option<&str>) -> bool {
+        self.any(|service| own != Some(service.id.as_str()) && service.is_exclusive_alias(alias))
+    }
+
     /// Whether some service claims the room ID `room_id` exclusively.
     #[must_use]
     pub fn is_exclusive_room(&self, room_id: &str) -> bool {
@@ -262,6 +276,21 @@ mod tests {
         assert!(!registry.is_exclusive_room("!c:example.org"));
         let debug = format!("{registry:?}");
         assert!(!debug.contains("-secret"), "tokens leaked: {debug}");
+    }
+
+    #[tokio::test]
+    async fn a_service_is_not_reserved_out_of_its_own_namespace() {
+        let dir = TempDir::new().unwrap();
+        let path = write(&dir, "a", &registration("a").to_string());
+        let registry = load(&[path]).await.unwrap();
+        assert!(registry.reserves_user("@_a_x:example.org", None));
+        assert!(registry.reserves_user("@_a_x:example.org", Some("b")));
+        assert!(!registry.reserves_user("@_a_x:example.org", Some("a")));
+        assert!(!registry.reserves_user("@x:example.org", None));
+        assert!(
+            !registry.reserves_alias("#_a_x:example.org", None),
+            "the alias namespace is not exclusive"
+        );
     }
 
     #[tokio::test]

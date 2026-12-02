@@ -91,7 +91,7 @@ async fn create_room(
     MatrixJson(body): MatrixJson<CreateRoomBody>,
 ) -> Result<Json<Value>, MatrixError> {
     deny_if_suspended(&caller)?;
-    let wanted = requested_alias(&state, &body).await?;
+    let wanted = requested_alias(&state, &body, caller.app_service.as_deref()).await?;
     let layout = plan::plan(&body, caller.user_id.as_str(), wanted.as_deref())?;
     let room_id = make_room(&state, &SystemEventClock, caller.user_id.as_str(), &layout).await?;
     Ok(Json(json!({ "room_id": room_id })))
@@ -119,19 +119,24 @@ pub(in crate::matrix) async fn create_room_as(
 
 /// The full alias the request's `room_alias_name` asks for, once it is valid and free.
 ///
+/// `app_service` is the ID of the application service asking, if one is.
+///
 /// # Errors
 ///
 /// 400 `M_INVALID_PARAM` for an empty name, one with a colon or NUL, or one
-/// over the byte limit, 409 `M_UNKNOWN` for an alias that exists.
+/// over the byte limit, 400 `M_EXCLUSIVE` for one an application service
+/// claims, 409 `M_UNKNOWN` for an alias that exists.
 async fn requested_alias(
     state: &AppState,
     body: &CreateRoomBody,
+    app_service: Option<&str>,
 ) -> Result<Option<String>, MatrixError> {
     let Some(name) = body.room_alias_name.as_deref() else {
         return Ok(None);
     };
     alias::check_localpart(name, &state.config.matrix.server_name)?;
     let full = alias::full(name, &state.config.matrix.server_name);
+    alias::check_exclusive(state, &full, app_service)?;
     if matrix_room_alias::get(&state.db, &full).await?.is_some() {
         return Err(alias::already_exists());
     }

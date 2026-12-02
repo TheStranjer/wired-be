@@ -4,11 +4,14 @@
 //! `MATRIX_APP_SERVICE_CONFIG_FILES`; they are the ones Synapse loads through
 //! `app_service_config_files`. [`AppServiceRegistry::load`] reads and checks
 //! them at startup, and [`MatrixState`](crate::matrix::state_handle::MatrixState)
-//! holds the result. Nothing reads it yet.
+//! holds the result. Client authentication ([`crate::matrix::auth`]),
+//! registration, login and the exclusivity checks read it, and [`account`]
+//! creates the services' users. No events are pushed to a service yet.
 //!
 //! The format is the "Registration" section of
 //! `../matrix-spec/content/application-service-api.md`.
 
+pub mod account;
 mod namespace;
 mod parse;
 mod registry;
@@ -23,6 +26,9 @@ pub use self::{
     namespace::{Namespace, Namespaces},
     registry::{AppServiceError, AppServiceRegistry},
 };
+
+/// The `type` of a registration or login made by an application service.
+pub const LOGIN_TYPE: &str = "m.login.application_service";
 
 /// One registered application service.
 ///

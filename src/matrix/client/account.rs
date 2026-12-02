@@ -54,11 +54,14 @@ pub fn router() -> Router<AppState> {
 
 /// `GET /v3/account/whoami`: who the access token belongs to.
 async fn whoami(caller: MatrixUser) -> Json<Value> {
-    Json(json!({
+    let mut answer = json!({
         "user_id": caller.user_id,
-        "device_id": caller.device_id,
         "is_guest": false,
-    }))
+    });
+    if let (Some(device_id), Some(fields)) = (&caller.device_id, answer.as_object_mut()) {
+        let _previous = fields.insert("device_id".to_owned(), json!(device_id));
+    }
+    Json(answer)
 }
 
 /// The `capabilities` object served to `caller`.

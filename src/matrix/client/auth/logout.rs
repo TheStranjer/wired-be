@@ -32,16 +32,24 @@ pub(super) async fn logout(
     MatrixUserEvenIfLocked(caller): MatrixUserEvenIfLocked,
 ) -> Result<Json<Value>, MatrixError> {
     let mut tx = state.db.begin().await.map_err(database)?;
-    let deleted = delete_device_fully(
-        &mut tx,
-        caller.user.id,
-        caller.user_id.as_str(),
-        caller.device_id.as_str(),
-    )
-    .await?;
-    oauth_token::delete_for_user(&mut *tx, caller.user.id, caller.token.id)
-        .await
-        .map(drop)?;
+    let deleted = match &caller.device_id {
+        Some(device_id) => {
+            delete_device_fully(
+                &mut tx,
+                caller.user.id,
+                caller.user_id.as_str(),
+                device_id.as_str(),
+            )
+            .await?
+        }
+        None => false,
+    };
+    // An application service's `as_token` is not a token that can be revoked.
+    if let Some(token) = &caller.token {
+        oauth_token::delete_for_user(&mut *tx, caller.user.id, token.id)
+            .await
+            .map(drop)?;
+    }
     tx.commit().await.map_err(database)?;
     if deleted {
         notify_device_list_change(&state, caller.user_id.as_str()).await;

@@ -159,6 +159,30 @@ pub(in crate::matrix::client) async fn claim(
     }
 }
 
+/// Refuses an alias an application service claims exclusively, unless it is the one asking.
+///
+/// `requester` is the ID of the application service making the request.
+///
+/// # Errors
+///
+/// 400 `M_EXCLUSIVE` for such an alias.
+pub(in crate::matrix::client) fn check_exclusive(
+    state: &AppState,
+    alias: &str,
+    requester: Option<&str>,
+) -> Result<(), MatrixError> {
+    if state
+        .matrix
+        .as_deref()
+        .is_some_and(|matrix| matrix.app_services.reserves_alias(alias, requester))
+    {
+        return Err(MatrixError::exclusive(
+            "This room alias is reserved by an application service",
+        ));
+    }
+    Ok(())
+}
+
 /// A level written as a number or a numeric string.
 fn level_of(value: &Value) -> Option<i64> {
     value

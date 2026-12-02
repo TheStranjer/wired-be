@@ -86,16 +86,16 @@ async fn write(
     user::set_password(&mut *tx, caller.user.id, &hash).await?;
     events::password_changed_in_tx(&mut tx, state, &caller.user, new_password).await?;
     if logout_devices {
-        oauth_token::delete_matrix_for_user_except(&mut *tx, caller.user.id, caller.token.id)
+        match &caller.token {
+            Some(token) => {
+                oauth_token::delete_matrix_for_user_except(&mut *tx, caller.user.id, token.id).await
+            }
+            None => oauth_token::delete_matrix_for_user(&mut *tx, caller.user.id).await,
+        }
+        .map(drop)?;
+        matrix_device::delete_all_for_user_except(&mut *tx, caller.user.id, caller.device_key())
             .await
             .map(drop)?;
-        matrix_device::delete_all_for_user_except(
-            &mut *tx,
-            caller.user.id,
-            caller.device_id.as_str(),
-        )
-        .await
-        .map(drop)?;
     }
     tx.commit().await.map_err(database)?;
     events::dispatch(state, &caller.user, AccountEvent::PasswordChanged).await;

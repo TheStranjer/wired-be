@@ -9,8 +9,10 @@
 //!
 //! [`get`] and [`get_by_localpart`] read; [`insert_new`] writes the row of a
 //! new claim with `ON CONFLICT DO NOTHING` and reports whether it wrote, so
-//! two racing claims of one localpart cannot both win. Deleting the user
-//! deletes the row (the foreign key cascades).
+//! two racing claims of one localpart cannot both win. [`insert_appservice`]
+//! does the same for an application service's account, tagging the row with
+//! the service's ID (`appservice_id`). Deleting the user deletes the row (the
+//! foreign key cascades).
 
 use chrono::{DateTime, Utc};
 use sqlx::{Executor, Postgres};
@@ -31,6 +33,12 @@ const GET_BY_LOCALPART_SQL: &str = "SELECT user_id, localpart, status, deactivat
 /// [`insert_new`]: inserts the row unless the account or the localpart already has one.
 const INSERT_NEW_SQL: &str = "INSERT INTO matrix_accounts (user_id, localpart, status)
      VALUES ($1, $2, $3)
+ON CONFLICT DO NOTHING";
+
+/// [`insert_appservice`]: [`INSERT_NEW_SQL`] for an application service's account.
+const INSERT_APPSERVICE_SQL: &str =
+    "INSERT INTO matrix_accounts (user_id, localpart, status, appservice_id)
+     VALUES ($1, $2, $3, $4)
 ON CONFLICT DO NOTHING";
 
 /// [`deactivate`]: stamps the deactivation time once and keeps `erased` once it is set.
@@ -140,6 +148,31 @@ where
         .bind(user_id)
         .bind(localpart)
         .bind(MatrixAccountStatus::Active)
+        .execute(executor)
+        .await?
+        .rows_affected();
+    Ok(inserted == 1)
+}
+
+/// [`insert_new`] for the account of the application service `appservice_id`.
+///
+/// # Errors
+///
+/// As [`insert_new`].
+pub async fn insert_appservice<'e, E>(
+    executor: E,
+    user_id: Uuid,
+    localpart: &str,
+    appservice_id: &str,
+) -> AppResult<bool>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let inserted = sqlx::query(INSERT_APPSERVICE_SQL)
+        .bind(user_id)
+        .bind(localpart)
+        .bind(MatrixAccountStatus::Active)
+        .bind(appservice_id)
         .execute(executor)
         .await?
         .rows_affected();

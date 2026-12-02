@@ -38,7 +38,8 @@
 //! # Account events
 //!
 //! [`on_account_event`](ProtocolAdapter::on_account_event) reacts to each
-//! [`AccountEvent`] as follows:
+//! [`AccountEvent`] as follows (nothing at all for a Matrix application
+//! service's account, which has no actor):
 //!
 //! - `ProfileChanged`: queues an `Update` of the actor
 //!   ([`services::federation_out::after_profile_updated`]).
@@ -256,6 +257,10 @@ impl ProtocolAdapter for ActivityPub {
         event: AccountEvent,
     ) -> BoxFuture<'a, AppResult<()>> {
         Box::pin(async move {
+            // A Matrix application service's account has no actor to announce.
+            if user.is_appservice_user() {
+                return Ok(());
+            }
             match event {
                 AccountEvent::ProfileChanged => {
                     services::federation_out::after_profile_updated(state, user).await;

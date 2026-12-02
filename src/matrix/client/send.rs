@@ -200,7 +200,7 @@ async fn send_event(
 ) -> Result<Json<Value>, MatrixError> {
     deny_if_suspended(&caller)?;
     let user_id = caller.user_id.as_str();
-    let device_id = caller.device_id.as_str();
+    let device_id = caller.device_key();
     let scope = send_scope(&room_id, &event_type);
     if let Some(event_id) =
         matrix_event_txn::get(&state.db, user_id, device_id, &scope, &txn_id).await?

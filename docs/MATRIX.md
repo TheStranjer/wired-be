@@ -164,8 +164,7 @@ invited again, one who is joined or still invited just gets the event.
 ### Application services
 
 `WiredBE` loads the registration files of application services (bridges and
-bots), but nothing uses them yet: no endpoint accepts an `as_token`, no events
-are pushed and no namespace is reserved.
+bots), which may then use the client API and own their namespaces (below).
 
 `MATRIX_APP_SERVICE_CONFIG_FILES` is a comma-separated list of file paths (so a
 path cannot hold a comma); unset or empty means no application services. The
@@ -206,6 +205,34 @@ To point a bridge at `WiredBE`:
    `app_service_config_files` in `homeserver.yaml`, and restart.
 
 The registry is `MatrixState::app_services` (`src/matrix/appservice.rs`).
+
+**Authentication.** A service's `as_token` works on every client endpoint that
+takes an access token. It acts as the sender user (created on first use), or as
+`?user_id=`, which must be the sender or in its user namespaces and must exist
+(403 `M_FORBIDDEN` otherwise). `?device_id=` selects an existing device of that
+user (400 `M_UNKNOWN_DEVICE` otherwise). Without it there is no device: key
+upload and pushers answer 400 `M_MISSING_PARAM`, and `whoami` has no
+`device_id`. `MatrixUser::app_service` marks such a request.
+
+**Registration and login.** `POST /register` and `POST /login` take
+`"type": "m.login.application_service"` with the `as_token`: no user-interactive
+auth, no password or second factor, and registration works while closed.
+`inhibit_login` is honoured. Names outside the service's namespaces, or
+exclusive to another service, answer 400 `M_EXCLUSIVE`.
+
+**Its accounts** are internal `Application` accounts with the nickname
+`as.<service>.<digest>`, no password or email, only a Matrix identity, and
+`matrix_accounts.appservice_id` set. Like the instance actor they are left out
+of WebFinger, `/users/{nick}`, search, directories and admin listings, and
+nothing about them federates over `ActivityPub`.
+
+**Exclusive namespaces.** Everyone else gets 400 `M_EXCLUSIVE` from `/register`,
+`/register/available`, shared-secret registration, `PUT /directory/room/{alias}`
+and `createRoom`'s `room_alias_name`. Fedi registration of a nickname whose
+Matrix localpart is reserved fails as already taken.
+
+Not yet: events are not pushed to services, their requests are rate limited like
+anyone's, and timestamp massaging (`?ts=`) is ignored.
 
 ### Libraries and room versions
 

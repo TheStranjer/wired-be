@@ -289,7 +289,7 @@ fn client_event(
         room_id: &event.room_id,
         room_version,
         now_ms,
-        requesting_device: Some(caller.device_id.as_str()),
+        requesting_device: Some(caller.device_key()),
         transaction: None,
         previous_state: previous
             .zip(previous_pdu.as_ref())

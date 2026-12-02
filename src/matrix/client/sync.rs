@@ -37,7 +37,7 @@ async fn sync(
     let params = SyncParams::parse(&state, caller.user.id, &raw).await?;
     let requester = Requester {
         user_id: caller.user_id.as_str(),
-        device_id: caller.device_id.as_str(),
+        device_id: caller.device_key(),
     };
     let response = run_sync(&state, caller.user.id, requester, &params).await?;
     Ok(Json(response.to_json()))

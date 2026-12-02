@@ -19,6 +19,9 @@ use crate::{
     state::AppState,
 };
 
+/// What a client is told about a name an application service claims.
+const EXCLUSIVE_USERNAME: &str = "This user ID is reserved by an application service";
+
 /// The highest `_N` suffix tried before the nickname is given up as unavailable.
 const MAX_SUFFIX: u32 = 1000;
 
@@ -40,12 +43,21 @@ pub struct Username {
 ///
 /// # Errors
 ///
-/// 400 `M_INVALID_USERNAME` for a name the Matrix rules refuse and 400
+/// 400 `M_INVALID_USERNAME` for a name the Matrix rules refuse, 400
+/// `M_EXCLUSIVE` for one an application service claims exclusively and 400
 /// `M_USER_IN_USE` for a localpart that is taken or for which no nickname is free.
 pub async fn check_username(state: &AppState, raw: &str) -> Result<Username, MatrixError> {
     let localpart = Matrix
         .validate_identifier(raw, &state.config)
         .map_err(|messages| MatrixError::invalid_username(&messages.join(", ")))?;
+    let user_id = format!("@{localpart}:{}", state.config.matrix.server_name);
+    if state
+        .matrix
+        .as_deref()
+        .is_some_and(|matrix| matrix.app_services.reserves_user(&user_id, None))
+    {
+        return Err(MatrixError::exclusive(EXCLUSIVE_USERNAME));
+    }
     if matrix_account::get_by_localpart(&state.db, &localpart)
         .await?
         .is_some()

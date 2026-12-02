@@ -12,7 +12,12 @@
 //! everyone. A registration that still awaits a moderator's approval creates
 //! the account and answers 403 with a message saying so. All three routes
 //! count in the `matrix_registration` rate-limit bucket.
+//!
+//! An application service registers its users with
+//! `m.login.application_service` (see the `appservice` submodule), which the
+//! policy does not touch.
 
+mod appservice;
 mod username;
 
 #[cfg(test)]
@@ -37,6 +42,8 @@ use crate::{
     config::MatrixRegistration,
     error::AppError,
     matrix::{
+        appservice::LOGIN_TYPE,
+        auth::BearerToken,
         client::auth::{DeviceRequest, check_device_id, session_answer},
         error::MatrixError,
         json::MatrixJson,
@@ -266,7 +273,16 @@ pub async fn insert_account(
         .map_err(registration_error)
 }
 
+/// The typed fields of a registration body.
+fn parsed_body(body: Value) -> Result<RegisterBody, MatrixError> {
+    serde_json::from_value(body)
+        .map_err(|err| MatrixError::bad_json(&format!("Invalid JSON body: {err}")))
+}
+
 /// `POST /v3/register`: registers an account behind user-interactive auth.
+///
+/// A body of type `m.login.application_service` is an application service's
+/// registration and needs no such auth.
 ///
 /// # Errors
 ///
@@ -278,12 +294,15 @@ pub async fn insert_account(
 async fn register(
     State(state): State<AppState>,
     Query(query): Query<BTreeMap<String, String>>,
+    BearerToken(token): BearerToken,
     MatrixJson(body): MatrixJson<Value>,
 ) -> Result<Json<Value>, MatrixError> {
     check_kind(&query)?;
+    if body.get("type").and_then(Value::as_str) == Some(LOGIN_TYPE) {
+        return appservice::register(&state, token.as_deref(), body).await;
+    }
     let flows = flows_for(state.config.matrix.registration)?;
-    let request = serde_json::from_value::<RegisterBody>(body.clone())
-        .map_err(|err| MatrixError::bad_json(&format!("Invalid JSON body: {err}")))?;
+    let request = parsed_body(body.clone())?;
     check_device_id(request.device_id.as_deref())?;
     let wanted = match request.username.as_deref() {
         Some(name) => Some(check_username(&state, name).await?),

@@ -157,7 +157,7 @@ async fn get_event(
         .ok_or_else(event_not_found)?;
     let requester = Requester {
         user_id: caller.user_id.as_str(),
-        device_id: caller.device_id.as_str(),
+        device_id: caller.device_key(),
     };
     let rendered = render_events_for(&mut conn, requester, &[event], now_ms()).await?;
     rendered

@@ -5,7 +5,11 @@
 //! application [`APP_NAME`]; [`crate::api::oauth::issue::issue_token`] binds
 //! the token to its `matrix_devices` row. The account is found like the
 //! password grant finds it and gated like it: readiness first, then the
-//! second factor, which Matrix has no flow for.
+//! second factor, which Matrix has no flow for. An application service signs
+//! in as one of its users with `m.login.application_service` instead (see the
+//! `appservice` submodule).
+
+mod appservice;
 
 use axum::{Json, extract::State, http::StatusCode};
 use chrono::Utc;
@@ -17,7 +21,10 @@ use crate::{
     api::oauth::{check_account_ready, issue::issue_token, mfa},
     config::MatrixConfig,
     error::AppResult,
-    matrix::{error::MatrixError, json::MatrixJson, well_known::client_document},
+    matrix::{
+        appservice::LOGIN_TYPE as APP_SERVICE_TYPE, auth::BearerToken, error::MatrixError,
+        json::MatrixJson, well_known::client_document,
+    },
     models::{
         matrix_account::{self, MatrixAccount},
         matrix_device,
@@ -145,11 +152,19 @@ pub fn check_device_id(device_id: Option<&str>) -> Result<(), MatrixError> {
 /// `GET /v3/login`: the login flows this server offers.
 ///
 /// Password login always; the external login only when the instance has a
-/// provider configured.
+/// provider configured, and the application service login only when a service
+/// is registered.
 pub(super) async fn flows(State(state): State<AppState>) -> Json<Value> {
     let mut flows = vec![json!({"type": PASSWORD_TYPE})];
     if !state.config.oauth_providers.is_empty() {
         flows.push(json!({"type": SSO_TYPE}));
+    }
+    if state
+        .matrix
+        .as_deref()
+        .is_some_and(|matrix| !matrix.app_services.services().is_empty())
+    {
+        flows.push(json!({"type": APP_SERVICE_TYPE}));
     }
     Json(json!({ "flows": flows }))
 }
@@ -231,8 +246,12 @@ async fn login_app(pool: &PgPool) -> AppResult<OauthApp> {
 /// `M_LIMIT_EXCEEDED` past the rate limit (answered before this runs).
 pub(super) async fn login(
     State(state): State<AppState>,
+    BearerToken(token): BearerToken,
     MatrixJson(body): MatrixJson<LoginBody>,
 ) -> Result<Json<Value>, MatrixError> {
+    if body.login_type.as_deref() == Some(APP_SERVICE_TYPE) {
+        return appservice::login(&state, token.as_deref(), &body).await;
+    }
     let request = body.request()?;
     let Some(localpart) = localpart_of(&state.config.matrix, request.user) else {
         return Err(invalid_credentials());

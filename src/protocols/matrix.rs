@@ -51,6 +51,22 @@ pub fn discovery_resolver_config(
     Some((parsed, ResolverConfig::udp_and_tcp(&GOOGLE)))
 }
 
+/// Whether an application service claims the local user `localpart` exclusively.
+#[cfg(feature = "matrix")]
+fn reserved_by_app_service(state: &AppState, localpart: &str) -> bool {
+    let user_id = format!("@{localpart}:{}", state.config.matrix.server_name);
+    state
+        .matrix
+        .as_deref()
+        .is_some_and(|matrix| matrix.app_services.reserves_user(&user_id, None))
+}
+
+/// Without the Matrix feature there are no application services.
+#[cfg(not(feature = "matrix"))]
+const fn reserved_by_app_service(_state: &AppState, _localpart: &str) -> bool {
+    false
+}
+
 /// The longest Matrix user ID, in bytes, sigil and server name included.
 const USER_ID_MAX_BYTES: usize = 255;
 
@@ -416,14 +432,19 @@ impl ProtocolAdapter for Matrix {
     }
 
     /// Inserts the account's `matrix_accounts` row, or answers `Taken` when it wrote nothing.
+    ///
+    /// A localpart an application service claims exclusively is `Taken` too.
     fn claim<'a>(
         &'a self,
         conn: &'a mut PgConnection,
         user: &'a User,
         identifier: &'a str,
-        _state: &'a AppState,
+        state: &'a AppState,
     ) -> BoxFuture<'a, AppResult<ClaimOutcome>> {
         Box::pin(async move {
+            if reserved_by_app_service(state, identifier) {
+                return Ok(ClaimOutcome::Taken);
+            }
             let inserted = matrix_account::insert_new(conn, user.id, identifier).await?;
             Ok(if inserted {
                 ClaimOutcome::Claimed
