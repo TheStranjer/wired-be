@@ -29,7 +29,10 @@
 //!
 //! Each room also carries a `summary` (member counts and heroes) when it is
 //! sent whole or its memberships or name changed. A device that loads
-//! members lazily is not sent a member it already has again.
+//! members lazily is not sent a member it already has again, and gets the
+//! member events of the summary's heroes in the `state` (see the `lazy`
+//! submodule). The `state` also holds the changes of events the timeline
+//! filter skipped, which the timeline does not carry.
 //!
 //! Events carry `unsigned.transaction_id` when the requesting device sent
 //! them.
@@ -58,7 +61,7 @@ use serde_json::{Map, Value, json};
 use self::{
     counts::{RoomCounts, room_counts},
     extras::{Extras, RoomExtra, gather_extras},
-    lazy::reset_device,
+    lazy::{HeroRequest, hero_members, reset_device},
     state::{StateRequest, state_at, state_events},
     summary::{SummaryRequest, build as build_summary},
     timeline::{Timeline, gather, left_out},
@@ -264,6 +267,69 @@ async fn settle(
     ))
 }
 
+/// The user IDs in the `m.heroes` of a room's `summary`, if it has any.
+fn heroes_of(summary: Option<&Value>) -> Vec<String> {
+    summary
+        .and_then(|summary| summary.get("m.heroes"))
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |names| {
+            names
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+}
+
+/// The room's `state` events in the sync form and its `summary`, if it has one.
+///
+/// With lazy loading, the heroes of the summary have their member events in the state.
+async fn state_section(
+    ctx: &SyncContext<'_>,
+    plan: &RoomPlan,
+    since_state: Option<&StateMap>,
+    timeline: &Timeline,
+) -> Result<(Vec<Value>, Option<Value>), MatrixError> {
+    let up_to = position(ctx.now.rooms);
+    let mut state_rows = state_events(
+        ctx,
+        &StateRequest {
+            room_id: &plan.room_id,
+            since_state,
+            timeline,
+            up_to,
+        },
+    )
+    .await?;
+    let summary = build_summary(
+        ctx,
+        &SummaryRequest {
+            room_id: &plan.room_id,
+            after: plan.after,
+            up_to,
+            fresh: plan.scope.is_whole(),
+            timeline: &timeline.events,
+            state: &state_rows,
+        },
+    )
+    .await?;
+    let heroes = hero_members(
+        ctx,
+        &HeroRequest {
+            room_id: &plan.room_id,
+            heroes: &heroes_of(summary.as_ref()),
+            timeline: &timeline.events,
+            state: &state_rows,
+        },
+    )
+    .await?;
+    state_rows.extend(heroes);
+    let state = finish(ctx, render(ctx, &state_rows).await?, |event| {
+        ctx.filter.room.state.matches(event)
+    });
+    Ok((state, summary))
+}
+
 /// One joined room's entry, or `None` for an incremental room with nothing to report.
 async fn build_room(
     ctx: &SyncContext<'_>,
@@ -294,31 +360,7 @@ async fn build_room(
     if newly_joined && !timeline.limited {
         timeline.limited = left_out(ctx, &range, &timeline).await?;
     }
-    let state_rows = state_events(
-        ctx,
-        &StateRequest {
-            room_id: &plan.room_id,
-            since_state: since_state.as_ref(),
-            timeline: &timeline,
-            up_to,
-        },
-    )
-    .await?;
-    let state = finish(ctx, render(ctx, &state_rows).await?, |event| {
-        ctx.filter.room.state.matches(event)
-    });
-    let summary = build_summary(
-        ctx,
-        &SummaryRequest {
-            room_id: &plan.room_id,
-            after: plan.after,
-            up_to,
-            fresh: plan.scope.is_whole(),
-            timeline: &timeline.events,
-            state: &state_rows,
-        },
-    )
-    .await?;
+    let (state, summary) = state_section(ctx, &plan, since_state.as_ref(), &timeline).await?;
     let nothing_new =
         timeline.events.is_empty() && state.is_empty() && extra.is_empty() && summary.is_none();
     if !plan.scope.is_whole() && !plan.read_moved && nothing_new {

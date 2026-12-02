@@ -7,23 +7,43 @@
 //! what each device has, and an initial or `full_state` sync (or a room sent
 //! whole) forgets it, as the client starts over then. A member whose event
 //! changed is in the state delta and is sent whatever the record says.
+//!
+//! The members the room's `summary` names as heroes are sent too, by
+//! [`hero_members`], so a client can name a room that has no name.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use ruma::events::StateEventType;
 
 use super::timeline::Timeline;
 use crate::{
     matrix::{error::MatrixError, state::StateMap, sync::context::SyncContext},
-    models::matrix_lazy_members_sent::{self, SentKey},
+    models::{
+        matrix_event::MatrixEvent,
+        matrix_lazy_members_sent::{self, SentKey},
+        matrix_room_state::current_state_event,
+    },
 };
+
+/// What [`hero_members`] needs to know about the room.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HeroRequest<'a> {
+    /// The room.
+    pub(super) room_id: &'a str,
+    /// The user IDs of the summary's heroes.
+    pub(super) heroes: &'a [String],
+    /// The room's timeline in this response.
+    pub(super) timeline: &'a [MatrixEvent],
+    /// The room's state events in this response so far.
+    pub(super) state: &'a [MatrixEvent],
+}
 
 /// What [`narrow`] needs to know about the room.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct LazyRequest<'a> {
     /// The room.
     pub(super) room_id: &'a str,
-    /// The room's state at the start of the timeline.
+    /// The room's state at the start of the timeline, with the later changes of skipped events.
     pub(super) start: &'a StateMap,
     /// The room's timeline in this response.
     pub(super) timeline: &'a Timeline,
@@ -119,6 +139,61 @@ async fn record_sent(
         matrix_lazy_members_sent::record(&ctx.state.db, key, &sent).await?;
     }
     Ok(())
+}
+
+/// The current member events of the heroes that the response does not carry yet.
+///
+/// With lazy loading the client has no member list to name an unnamed room
+/// from, so the heroes' member events join the state, as Synapse does. A hero
+/// whose event is in the timeline or the state already is skipped, and so is
+/// one the device was sent before, unless the filter sets
+/// `include_redundant_members`. The heroes returned are recorded as sent.
+pub(super) async fn hero_members(
+    ctx: &SyncContext<'_>,
+    request: &HeroRequest<'_>,
+) -> Result<Vec<MatrixEvent>, MatrixError> {
+    if !loads_members(ctx) || request.heroes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let carried: HashSet<&str> = request
+        .timeline
+        .iter()
+        .chain(request.state)
+        .map(|event| event.event_id.as_str())
+        .collect();
+    let mut members = Vec::new();
+    for hero in request.heroes {
+        let current =
+            current_state_event(&ctx.state.db, request.room_id, "m.room.member", hero).await?;
+        members.extend(current.filter(|event| !carried.contains(event.event_id.as_str())));
+    }
+    if sends_redundant(ctx) {
+        return Ok(members);
+    }
+    let key = SentKey {
+        user: ctx.user_id,
+        device: ctx.device_id,
+        room: request.room_id,
+    };
+    let asked: Vec<String> = members
+        .iter()
+        .filter_map(|event| event.state_key.clone())
+        .collect();
+    let known = matrix_lazy_members_sent::sent_among(&ctx.state.db, &key, &asked).await?;
+    members.retain(|event| {
+        event
+            .state_key
+            .as_ref()
+            .is_some_and(|state_key| !known.contains(state_key))
+    });
+    let sent: Vec<String> = members
+        .iter()
+        .filter_map(|event| event.state_key.clone())
+        .collect();
+    if !sent.is_empty() {
+        matrix_lazy_members_sent::record(&ctx.state.db, &key, &sent).await?;
+    }
+    Ok(members)
 }
 
 /// `entries` cut down to the member events the client needs, and recorded as sent.
