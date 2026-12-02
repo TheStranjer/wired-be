@@ -12,6 +12,7 @@ use tracing::warn;
 
 use super::{
     AppService, AppServiceRegistry,
+    e2ee::{Membership, membership_changed},
     interest::{RoomFacts, named_aliases},
     send::schedule,
 };
@@ -48,6 +49,17 @@ impl<'a> Subject<'a> {
     /// Whether the event is a membership event.
     fn is_member(&self) -> bool {
         self.text("/type") == Some(MEMBER)
+    }
+
+    /// The membership change of a membership event.
+    fn membership(&self) -> Option<Membership<'a>> {
+        let target = self.text("/state_key").filter(|_| self.is_member())?;
+        Some(Membership {
+            room_id: self.room_id,
+            event_id: self.event_id,
+            target,
+            joined: self.text("/content/membership") == Some("join"),
+        })
     }
 
     /// The sender and, for a membership event, the target.
@@ -112,6 +124,9 @@ pub async fn event_committed(
     let services = pushable(registry);
     if services.is_empty() {
         return;
+    }
+    if let Some(change) = subject.membership() {
+        membership_changed(state, registry, change).await;
     }
     if let Err(error) = queue_committed(state, &services, &subject).await {
         warn!(

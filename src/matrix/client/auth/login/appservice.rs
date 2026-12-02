@@ -3,14 +3,14 @@
 //! The `as_token` is the authority: no password and no second factor. The
 //! session is an ordinary one, with a device and an access token.
 
-use axum::Json;
+use axum::{Json, http::StatusCode};
 use serde_json::Value;
 
 use super::{DeviceRequest, LoginBody, check_device_id, session_answer};
 use crate::{
     api::oauth::check_account_ready,
     matrix::{
-        appservice::AppService,
+        appservice::{AppService, LOGIN_UNSUPPORTED},
         auth::{check_claim, login_account, require_app_service},
         error::MatrixError,
     },
@@ -42,7 +42,8 @@ fn localpart_for(server_name: &str, service: &AppService, given: &str) -> Option
 ///
 /// # Errors
 ///
-/// 401 without a service's `as_token`, 400 `M_EXCLUSIVE` for a user outside its
+/// 401 without a service's `as_token`, 400 `M_APPSERVICE_LOGIN_UNSUPPORTED` for
+/// a service with `io.element.msc4190`, 400 `M_EXCLUSIVE` for a user outside its
 /// namespaces, 403 `M_FORBIDDEN` for one nobody registered or one that may not
 /// sign in.
 pub(super) async fn login(
@@ -51,6 +52,14 @@ pub(super) async fn login(
     body: &LoginBody,
 ) -> Result<Json<Value>, MatrixError> {
     let service = require_app_service(state, token)?;
+    if service.msc4190.get() {
+        return Err(MatrixError::new(
+            StatusCode::BAD_REQUEST,
+            LOGIN_UNSUPPORTED,
+            "This application service has MSC4190 enabled, so application service login \
+             cannot be used",
+        ));
+    }
     let given = body
         .user_name()?
         .ok_or_else(|| MatrixError::missing_param("Missing user"))?;

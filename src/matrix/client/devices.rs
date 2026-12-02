@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use url::form_urlencoded::byte_serialize;
 
-use super::auth::account_management_uri;
+use super::auth::{account_management_uri, check_device_id};
 use crate::{
     error::AppError,
     matrix::{
@@ -127,36 +127,80 @@ struct UpdateDevice {
     display_name: Option<String>,
 }
 
+/// Whether the caller is an application service with `io.element.msc4190`.
+///
+/// Such a service creates and deletes its users' devices itself.
+fn manages_devices(state: &AppState, caller: &MatrixUser) -> bool {
+    state.matrix.as_deref().is_some_and(|matrix| {
+        matrix
+            .app_services
+            .manages_devices(caller.app_service.as_deref())
+    })
+}
+
+/// Refuses a display name longer than [`MAX_DISPLAY_NAME_CHARS`].
+fn check_display_name(name: Option<&str>) -> Result<(), MatrixError> {
+    if name.is_some_and(|name| name.chars().count() > MAX_DISPLAY_NAME_CHARS) {
+        return Err(MatrixError::new(
+            StatusCode::BAD_REQUEST,
+            "M_TOO_LARGE",
+            "Device display name is too long (max 100)",
+        ));
+    }
+    Ok(())
+}
+
+/// Creates the device `device_id` of the caller, without a token, and records the change.
+async fn create(
+    state: &AppState,
+    caller: &MatrixUser,
+    device_id: &str,
+    display_name: Option<&str>,
+) -> Result<(), MatrixError> {
+    check_device_id(Some(device_id))?;
+    check_display_name(display_name)?;
+    let mut tx = state.db.begin().await.map_err(database)?;
+    matrix_device::upsert(&mut *tx, caller.user.id, device_id, display_name)
+        .await
+        .map(drop)?;
+    record_device_update(&mut *tx, caller.user_id.as_str(), device_id, false).await?;
+    tx.commit().await.map_err(database)?;
+    notify_device_list_change(state, caller.user_id.as_str()).await;
+    Ok(())
+}
+
 /// `PUT /v3/devices/{deviceId}`: sets the display name of one device of the caller.
 ///
-/// A display name that differs from the stored one is a device-list change.
+/// A display name that differs from the stored one is a device-list change. For
+/// an application service with `io.element.msc4190` a missing device is
+/// created, answered 201.
 ///
 /// # Errors
 ///
 /// 404 `M_NOT_FOUND` for an unknown device and for another account's, 400
-/// `M_TOO_LARGE` for a name over 100 characters.
+/// `M_TOO_LARGE` for a name over 100 characters, 400 `M_INVALID_PARAM` for a
+/// new device whose id no device may have.
 async fn update_device(
     State(state): State<AppState>,
     caller: MatrixUser,
     Path(device_id): Path<String>,
     MatrixJson(body): MatrixJson<UpdateDevice>,
-) -> Result<Json<Value>, MatrixError> {
-    let device = matrix_device::get(&state.db, caller.user.id, &device_id)
-        .await?
-        .ok_or_else(unknown_device)?;
-    if let Some(name) = body.display_name.as_deref() {
-        if name.chars().count() > MAX_DISPLAY_NAME_CHARS {
-            return Err(MatrixError::new(
-                StatusCode::BAD_REQUEST,
-                "M_TOO_LARGE",
-                "Device display name is too long (max 100)",
-            ));
+) -> Result<(StatusCode, Json<Value>), MatrixError> {
+    let name = body.display_name.as_deref();
+    let Some(device) = matrix_device::get(&state.db, caller.user.id, &device_id).await? else {
+        if !manages_devices(&state, &caller) {
+            return Err(unknown_device());
         }
-        if device.display_name.as_deref() != Some(name) {
-            rename(&state, &caller, &device_id, name).await?;
-        }
+        create(&state, &caller, &device_id, name).await?;
+        return Ok((StatusCode::CREATED, Json(json!({}))));
+    };
+    check_display_name(name)?;
+    if let Some(name) = name
+        && device.display_name.as_deref() != Some(name)
+    {
+        rename(&state, &caller, &device_id, name).await?;
     }
-    Ok(Json(json!({})))
+    Ok((StatusCode::OK, Json(json!({}))))
 }
 
 /// Gives the caller's device `device_id` the display name `name` and records the change.
@@ -250,7 +294,8 @@ async fn remove_devices(
 /// `DELETE /v3/devices/{deviceId}`: deletes one device of the caller, after UIA.
 ///
 /// The body is optional on the first request. A device the caller does not
-/// have is not an error once the authentication is done, as in Synapse.
+/// have is not an error once the authentication is done, as in Synapse. An
+/// application service with `io.element.msc4190` needs no UIA.
 ///
 /// # Errors
 ///
@@ -263,6 +308,10 @@ async fn delete_device(
     body: Bytes,
 ) -> Result<Json<Value>, MatrixError> {
     let body = parse_body(&body)?;
+    if manages_devices(&state, &caller) {
+        remove_devices(&state, &caller, &[device_id]).await?;
+        return Ok(Json(json!({})));
+    }
     let encoded: String = byte_serialize(device_id.as_bytes()).collect();
     let manage_url = format!(
         "{}?action=org.matrix.session_end&device_id={encoded}",
@@ -294,6 +343,8 @@ fn device_ids(body: &Value) -> Result<Vec<String>, MatrixError> {
 
 /// `POST /v3/delete_devices`: deletes several devices of the caller, after UIA.
 ///
+/// An application service with `io.element.msc4190` needs no UIA.
+///
 /// # Errors
 ///
 /// 400 `M_MISSING_PARAM` without `devices`, 400 `M_BAD_JSON` when it is not a
@@ -304,6 +355,10 @@ async fn delete_devices(
     MatrixJson(body): MatrixJson<Value>,
 ) -> Result<Json<Value>, MatrixError> {
     let ids = device_ids(&body)?;
+    if manages_devices(&state, &caller) {
+        remove_devices(&state, &caller, &ids).await?;
+        return Ok(Json(json!({})));
+    }
     let manage_url = format!(
         "{}?action=org.matrix.sessions_list",
         account_management_uri(&state.config)

@@ -4,13 +4,13 @@
 //! `as_token` is the authority. The account is the internal, Matrix-only kind
 //! [`create_user`] writes.
 
-use axum::Json;
+use axum::{Json, http::StatusCode};
 use serde_json::{Value, json};
 
 use super::{RegisterBody, USERNAME_TAKEN, parsed_body};
 use crate::{
     matrix::{
-        appservice::{AppService, account::create_user},
+        appservice::{AppService, LOGIN_UNSUPPORTED, account::create_user},
         auth::{check_claim, require_app_service},
         client::auth::{DeviceRequest, check_device_id, session_answer},
         error::MatrixError,
@@ -42,7 +42,9 @@ fn localpart_for(
 ///
 /// 401 without a service's `as_token`, 400 `M_EXCLUSIVE` for a name outside the
 /// service's namespaces, 400 `M_USER_IN_USE` and `M_INVALID_USERNAME` for the
-/// name and 400 `M_MISSING_PARAM` without one.
+/// name, 400 `M_MISSING_PARAM` without one and 400
+/// `M_APPSERVICE_LOGIN_UNSUPPORTED` for a service with `io.element.msc4190`
+/// that does not send `inhibit_login: true`.
 pub(super) async fn register(
     state: &AppState,
     token: Option<&str>,
@@ -50,6 +52,13 @@ pub(super) async fn register(
 ) -> Result<Json<Value>, MatrixError> {
     let service = require_app_service(state, token)?;
     let request: RegisterBody = parsed_body(body)?;
+    if service.msc4190.get() && request.inhibit_login != Some(true) {
+        return Err(MatrixError::new(
+            StatusCode::BAD_REQUEST,
+            LOGIN_UNSUPPORTED,
+            "This application service has MSC4190 enabled, so inhibit_login must be true",
+        ));
+    }
     check_device_id(request.device_id.as_deref())?;
     let wanted = request
         .username

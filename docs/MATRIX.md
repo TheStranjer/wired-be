@@ -170,12 +170,23 @@ Registration, authentication, accounts, namespaces, what is pushed, user and
 alias queries, ping, `?ts=`, the rate-limit exemption and the per-network room
 directory are in [`MATRIX_APPSERVICES.md`](MATRIX_APPSERVICES.md).
 
+**Unstable flags.** Registration keys bridges set, all `false` by default;
+details under "Encryption for bridges" there.
+
+| Flag | What it does |
+|---|---|
+| `de.sorunome.msc2409.push_ephemeral` | typing, receipts and presence under `de.sorunome.msc2409.ephemeral`, and to-device messages under `de.sorunome.msc2409.to_device` (MSC4203; the stable `receive_ephemeral` sends these too) |
+| `org.matrix.msc3202` | one-time key counts, unused fallback key types and device-list changes in transactions |
+| `io.element.msc4190` | the service creates and deletes its users' devices without UIA; appservice login is refused and `/register` needs `inhibit_login: true` |
+
 **Delivery, retries, queue.** Events (and, when a registration asks,
-ephemeral data) for a service with a `url` wait in `matrix_appservice_outbox`.
+ephemeral data, to-device messages and device-list changes) for a service with
+a `url` wait in `matrix_appservice_outbox`.
 One `matrix.appservice_send` job per service, on `matrix_federation_out` (so it
 must be in `JOB_QUEUES`), sends them in order as
-`PUT {url}/_matrix/app/v1/transactions/{txnId}`, at most 100 events and 100
-ephemeral items per transaction and one transaction at a time. Transaction IDs
+`PUT {url}/_matrix/app/v1/transactions/{txnId}`, at most 100 events, 100
+ephemeral items, 100 to-device messages and 500 device-list changes per
+transaction and one transaction at a time. Transaction IDs
 increase per service (`matrix_appservice_streams`). A 2xx answer deletes the
 rows; otherwise the same rows are sent under the same ID after 2^n seconds
 (n up to 9), without limit: nothing is dropped. Startup and the minutely
@@ -373,7 +384,8 @@ gets a 401 with the flows and a `msg` pointing to the account management page.
 Every deletion, and `/logout` and `/logout/all`, goes through
 `delete_device_fully` (`src/matrix/e2ee/devices.rs`): it revokes the device's
 token, deletes its keys, to-device inbox and pushers (foreign keys cascade) and
-records a device-list change.
+records a device-list change. Application services with `io.element.msc4190`
+skip UIA and may create devices (see "Application services").
 
 ### Account events
 
@@ -502,7 +514,7 @@ src/
     synapse_admin.rs      # /_synapse/admin/v1/register: shared-secret registration (matrix_register_nonces); send_server_notice
     server_notices.rs     # server notices: the system account, per-user notice rooms (matrix_server_notice_rooms)
     appservice.rs         # application services: registration files, the registry, namespace checks
-    appservice/           # their accounts; interest, event and ephemeral queueing, transaction delivery (matrix_appservice_outbox); user/alias queries, ping
+    appservice/           # their accounts; interest, event and ephemeral queueing, transaction delivery (matrix_appservice_outbox); user/alias queries, ping; e2ee (to-device, MSC3202)
     filter.rs             # client filters: parse (id or inline), match, limit, event_fields
     client.rs             # composes the client routers
     client/<area>.rs      # one router per client-API area

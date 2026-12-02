@@ -1,11 +1,13 @@
-//! The outbound application service queue: events and ephemeral data awaiting a push.
+//! The outbound application service queue: what awaits a push.
 //!
-//! `matrix_appservice_outbox` holds one row per item and service.
+//! `matrix_appservice_outbox` holds one row per item and service: room events,
+//! ephemeral data, to-device messages and device-list changes.
 //! [`next_transaction`] freezes the oldest unsent rows into a transaction with
 //! the service's next ID (`matrix_appservice_streams`), or returns the one
 //! still unanswered, so a retry carries the same rows under the same ID.
-//! [`complete`] deletes an accepted transaction's rows and [`record_failure`]
-//! counts the failures that set the back-off.
+//! [`complete`] deletes an accepted transaction's rows, and the inbox messages
+//! its to-device rows copied, and [`record_failure`] counts the failures that
+//! set the back-off.
 
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
@@ -16,6 +18,10 @@ use crate::error::AppResult;
 pub const KIND_EVENT: &str = "event";
 /// The `kind` of a row holding ephemeral data.
 pub const KIND_EPHEMERAL: &str = "ephemeral";
+/// The `kind` of a row holding a to-device message.
+pub const KIND_TO_DEVICE: &str = "to_device";
+/// The `kind` of a row holding a device-list change.
+pub const KIND_DEVICE_LIST: &str = "device_list";
 /// The most failures in a row counted: the back-off stops growing there.
 pub const MAX_FAILURES: i32 = 9;
 
@@ -47,11 +53,22 @@ const ASSIGN_SQL: &str = "UPDATE matrix_appservice_outbox SET txn_id = $2 WHERE 
      UNION ALL
      (SELECT id FROM matrix_appservice_outbox
        WHERE appservice_id = $1 AND kind = 'ephemeral' ORDER BY id LIMIT $4)
+     UNION ALL
+     (SELECT id FROM matrix_appservice_outbox
+       WHERE appservice_id = $1 AND kind = 'to_device' ORDER BY id LIMIT $5)
+     UNION ALL
+     (SELECT id FROM matrix_appservice_outbox
+       WHERE appservice_id = $1 AND kind = 'device_list' ORDER BY id LIMIT $6)
  )";
 
 /// [`next_transaction`]: records the ID handed out.
 const ADVANCE_SQL: &str =
     "UPDATE matrix_appservice_streams SET last_txn_id = $2 WHERE appservice_id = $1";
+
+/// [`complete`]: the inbox messages an accepted transaction delivered.
+const DELETE_DELIVERED_SQL: &str = "DELETE FROM matrix_device_inbox WHERE stream_id IN (
+     SELECT inbox_stream_id FROM matrix_appservice_outbox
+      WHERE appservice_id = $1 AND txn_id = $2 AND inbox_stream_id IS NOT NULL)";
 
 /// [`complete`]: the rows of an accepted transaction.
 const DELETE_TXN_SQL: &str =
@@ -88,9 +105,10 @@ const TAKE_INVITE_SQL: &str =
 pub struct AppServiceRow {
     /// The row's id; rows leave a service's queue in this order.
     pub id: i64,
-    /// [`KIND_EVENT`] or [`KIND_EPHEMERAL`].
+    /// [`KIND_EVENT`], [`KIND_EPHEMERAL`], [`KIND_TO_DEVICE`] or [`KIND_DEVICE_LIST`].
     pub kind: String,
-    /// An event ID (a JSON string), a client-format event, or an ephemeral item.
+    /// An event ID (a JSON string), a client-format event, an ephemeral or
+    /// to-device item, or a `{user_id, left}` device-list change.
     pub payload: Value,
     /// The transaction the row is in.
     pub txn_id: Option<i64>,
@@ -103,6 +121,10 @@ pub struct Caps {
     pub events: i64,
     /// Ephemeral items.
     pub ephemeral: i64,
+    /// To-device messages.
+    pub to_device: i64,
+    /// Device-list changes.
+    pub device_lists: i64,
 }
 
 /// A transaction to send: its ID and rows.
@@ -193,6 +215,8 @@ pub async fn next_transaction(
             .bind(next)
             .bind(caps.events)
             .bind(caps.ephemeral)
+            .bind(caps.to_device)
+            .bind(caps.device_lists)
             .execute(&mut *tx)
             .await?
             .rows_affected();
@@ -213,16 +237,23 @@ pub async fn next_transaction(
 
 /// Deletes the rows of the accepted transaction `txn_id` and resets the back-off.
 ///
+/// The to-device messages the transaction carried leave their devices' inboxes
+/// in the same database transaction.
+///
 /// # Errors
 ///
 /// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
 pub async fn complete(pool: &PgPool, id: &str, txn_id: i64) -> AppResult<()> {
-    sqlx::query(DELETE_TXN_SQL)
-        .bind(id)
-        .bind(txn_id)
-        .execute(pool)
-        .await
-        .map(drop)?;
+    let mut tx = pool.begin().await?;
+    for statement in [DELETE_DELIVERED_SQL, DELETE_TXN_SQL] {
+        sqlx::query(statement)
+            .bind(id)
+            .bind(txn_id)
+            .execute(&mut *tx)
+            .await
+            .map(drop)?;
+    }
+    tx.commit().await?;
     sqlx::query(RESET_FAILURES_SQL)
         .bind(id)
         .execute(pool)
@@ -308,6 +339,8 @@ mod tests {
     const CAPS: Caps = Caps {
         events: 2,
         ephemeral: 1,
+        to_device: 1,
+        device_lists: 1,
     };
 
     /// Queues `count` rows of `kind` for the service `a`.
@@ -345,6 +378,21 @@ mod tests {
         complete(pool, "a", 2).await.expect("completes");
         assert!(next(pool).await.is_none(), "drained");
         assert_eq!(count(pool, "a").await.expect("count"), 0);
+    }
+
+    #[tokio::test]
+    async fn each_kind_has_its_own_cap() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        fill(pool, KIND_TO_DEVICE, 2).await;
+        fill(pool, KIND_DEVICE_LIST, 2).await;
+
+        let first = next(pool).await.expect("a transaction");
+        let kinds: Vec<&str> = first.rows.iter().map(|row| row.kind.as_str()).collect();
+        assert_eq!(kinds, [KIND_TO_DEVICE, KIND_DEVICE_LIST]);
+        complete(pool, "a", first.txn_id).await.expect("completes");
+        let second = next(pool).await.expect("the rest");
+        assert_eq!(second.rows.len(), 2, "one of each");
     }
 
     #[tokio::test]

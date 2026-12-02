@@ -41,7 +41,7 @@ pub struct ReadReceipt<'a> {
 }
 
 /// The services of `registry` that are pushed ephemeral data.
-fn listeners(registry: &AppServiceRegistry) -> Vec<&AppService> {
+pub(super) fn listeners(registry: &AppServiceRegistry) -> Vec<&AppService> {
     registry
         .services()
         .iter()

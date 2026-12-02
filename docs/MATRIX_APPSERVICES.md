@@ -58,7 +58,9 @@ upload and pushers answer 400 `M_MISSING_PARAM`, and `whoami` has no
 `"type": "m.login.application_service"` with the `as_token`: no user-interactive
 auth, no password or second factor, and registration works while closed.
 `inhibit_login` is honoured. Names outside the service's namespaces, or
-exclusive to another service, answer 400 `M_EXCLUSIVE`.
+exclusive to another service, answer 400 `M_EXCLUSIVE`. With
+`io.element.msc4190`, `/login` of that type and a `/register` without
+`inhibit_login: true` answer 400 `M_APPSERVICE_LOGIN_UNSUPPORTED`.
 
 **Its accounts** are internal `Application` accounts with the nickname
 `as.<service>.<digest>`, no password or email, only a Matrix identity, and
@@ -89,6 +91,33 @@ so it may be on loopback or a private network; redirects are not followed.
   holds `m.typing` and public `m.receipt` (with `room_id`) of the rooms the
   service follows, and `m.presence` of users who share a room with a user of
   its namespaces. A waiting typing or presence item is replaced by a newer one.
+
+**Encryption for bridges** (`src/matrix/appservice/e2ee.rs`).
+
+- *To-device* (MSC2409, MSC4203). With either ephemeral flag, messages for
+  users the service created and still has in its namespaces are sent under
+  `de.sorunome.msc2409.to_device`, each with `to_user_id` and `to_device_id`.
+  They leave the device's inbox when the service accepts the transaction.
+  Accounts the service did not create keep theirs for `/sync`, even if a
+  namespace matches them.
+- *Key state* (`org.matrix.msc3202`). A transaction carries
+  `org.matrix.msc3202.device_one_time_keys_count` (and the older
+  `…device_one_time_key_counts`) as `{user: {device: {algorithm: count}}}` and
+  `org.matrix.msc3202.device_unused_fallback_key_types` as
+  `{user: {device: [algorithm]}}`, for the service's sender, its users in the
+  rooms of the transaction's events and ephemeral data, and the to-device
+  recipients. Counts travel only with a transaction; none is made for them.
+- *Device lists* (`org.matrix.msc3202`).
+  `org.matrix.msc3202.device_lists` is `{changed, left}`: users who changed a
+  device or key, or newly share a room with a user of the service's namespaces,
+  and those who stopped sharing any.
+- *Devices* (`io.element.msc4190`). Acting as a user with `?user_id=`, `PUT
+  /devices/{deviceId}` creates a missing device (201), and `DELETE
+  /devices/{deviceId}` and `POST /delete_devices` need no UIA.
+- *Cross-signing.* Any service replaces its user's keys through
+  `/keys/device_signing/upload` without UIA.
+- `?device_id=` makes `/keys/upload`, `/keys/claim` and `/sendToDevice` act as
+  that device.
 
 **User and alias queries** let a service create things lazily. Looking up a
 local user that does not exist but is in a service's user namespaces (profile
