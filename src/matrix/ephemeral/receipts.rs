@@ -137,22 +137,27 @@ pub async fn receipts_since(
 }
 
 /// The `m.receipt` event for `receipts`, which all belong to one room.
+///
+/// When a user has an unthreaded and a threaded receipt on the same event, the
+/// event lists the unthreaded one, whichever was written last (MSC4102).
 fn receipt_event(receipts: &[&MatrixReceipt]) -> Value {
     let mut content: ByEvent<'_> = BTreeMap::new();
     for receipt in receipts {
-        let mut data = json!({ "ts": receipt.ts });
-        if !receipt.thread_id.is_empty()
-            && let Some(fields) = data.as_object_mut()
-        {
-            let _previous: Option<Value> =
-                fields.insert("thread_id".to_owned(), json!(receipt.thread_id));
-        }
-        let _replaced: Option<Value> = content
+        let threaded = !receipt.thread_id.is_empty();
+        let readers = content
             .entry(receipt.event_id.as_str())
             .or_default()
             .entry(receipt.receipt_type.as_str())
-            .or_default()
-            .insert(receipt.user_id.as_str(), data);
+            .or_default();
+        if threaded && readers.contains_key(receipt.user_id.as_str()) {
+            continue;
+        }
+        let mut data = json!({ "ts": receipt.ts });
+        if threaded && let Some(fields) = data.as_object_mut() {
+            let _previous: Option<Value> =
+                fields.insert("thread_id".to_owned(), json!(receipt.thread_id));
+        }
+        let _replaced: Option<Value> = readers.insert(receipt.user_id.as_str(), data);
     }
     json!({ "type": "m.receipt", "content": content })
 }

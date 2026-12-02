@@ -202,6 +202,37 @@ async fn a_thread_receipt_is_kept_apart() {
     );
 }
 
+/// An unthreaded and a threaded receipt on one event list the unthreaded one, in either order.
+#[tokio::test]
+async fn the_unthreaded_receipt_wins_a_clash_on_one_event() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = app_state(db.pool());
+    world(db.pool()).await;
+
+    set_ok(&state, &request(ALICE, READ, "$e2")).await;
+    let threaded = ReceiptRequest {
+        thread_id: Some("$e1"),
+        ..request(ALICE, READ, "$e2")
+    };
+    set_ok(&state, &threaded).await;
+    let later = ReceiptRequest {
+        thread_id: Some("$e1"),
+        ..request(BOB, READ, "$e3")
+    };
+    set_ok(&state, &later).await;
+    set_ok(&state, &request(BOB, READ, "$e3")).await;
+
+    let content = content_for(db.pool(), BOB, 0).await;
+    assert!(
+        content["$e2"]["m.read"][ALICE].get("thread_id").is_none(),
+        "unthreaded written first: {content}"
+    );
+    assert!(
+        content["$e3"]["m.read"][BOB].get("thread_id").is_none(),
+        "unthreaded written last: {content}"
+    );
+}
+
 /// `read_markers` sets the marker and both receipts; the marker is no receipt.
 #[tokio::test]
 async fn read_markers_set_both() {
