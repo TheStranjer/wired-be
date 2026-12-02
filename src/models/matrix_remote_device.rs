@@ -79,6 +79,23 @@ const STALE_SQL: &str = "INSERT INTO matrix_remote_device_stream (user_id, strea
      VALUES ($1, NULL, true)
 ON CONFLICT (user_id) DO UPDATE SET stale = true";
 
+/// [`mark_stale_all`]: says an update was missed for each user of `$1`, keeping the ids.
+const STALE_ALL_SQL: &str = "INSERT INTO matrix_remote_device_stream (user_id, stream_id, stale)
+     SELECT member, NULL, true FROM unnest($1::text[]) AS tracked(member)
+ON CONFLICT (user_id) DO UPDATE SET stale = true";
+
+/// [`tracked_elsewhere`]: the users of `$1` joined to a room other than `$3` with a local user.
+///
+/// `$2` is the `:server_name` suffix of local user IDs.
+const TRACKED_ELSEWHERE_SQL: &str = "SELECT DISTINCT theirs.user_id
+  FROM matrix_memberships theirs
+  JOIN matrix_memberships ours ON ours.room_id = theirs.room_id
+ WHERE theirs.user_id = ANY($1::text[]) AND theirs.membership = 'join'
+   AND ours.membership = 'join'
+   AND right(ours.user_id, char_length($2)) = $2
+   AND theirs.room_id <> $3
+ ORDER BY theirs.user_id";
+
 /// How fresh the cached copy of a user is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, FromRow)]
 pub struct StreamRow {
@@ -132,6 +149,43 @@ pub async fn tracked_among<'e, E: PgExecutor<'e>>(
         .fetch_all(executor)
         .await?;
     Ok(tracked)
+}
+
+/// The users among `users` who share a joined room other than `room_id` with a local user.
+///
+/// These were tracked before a join of `room_id` made a room they share with
+/// a local user. `local_suffix` is as for [`tracked_among`].
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn tracked_elsewhere<'e, E: PgExecutor<'e>>(
+    executor: E,
+    users: &[String],
+    local_suffix: &str,
+    room_id: &str,
+) -> AppResult<Vec<String>> {
+    let tracked = sqlx::query_scalar::<_, String>(TRACKED_ELSEWHERE_SQL)
+        .bind(users)
+        .bind(local_suffix)
+        .bind(room_id)
+        .fetch_all(executor)
+        .await?;
+    Ok(tracked)
+}
+
+/// Records that updates of each of `users` were missed, so their copies are not served.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn mark_stale_all<'e, E: PgExecutor<'e>>(executor: E, users: &[String]) -> AppResult<()> {
+    sqlx::query(STALE_ALL_SQL)
+        .bind(users)
+        .execute(executor)
+        .await
+        .map(drop)?;
+    Ok(())
 }
 
 /// How fresh the copy of `user_id` is; `None` when nothing is cached.

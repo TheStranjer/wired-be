@@ -32,6 +32,7 @@ use crate::{
 };
 
 mod federation_out;
+mod join;
 
 /// A room the tests share.
 const ROOM: &str = "!room:test";

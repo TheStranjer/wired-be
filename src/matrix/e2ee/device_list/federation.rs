@@ -72,7 +72,7 @@ fn put(object: &mut Map<String, Value>, key: &str, value: Value) {
 }
 
 /// Whether `user_id` belongs to this server and federation is sending.
-fn sends_for(state: &AppState, user_id: &str) -> bool {
+pub(super) fn sends_for(state: &AppState, user_id: &str) -> bool {
     state.matrix.is_some()
         && state.config.matrix.federation.get()
         && user_id.ends_with(&format!(":{}", state.config.matrix.server_name))
@@ -109,17 +109,22 @@ async fn prev_ids(pool: &PgPool, user_id: &str, stream_id: i64) -> Result<Vec<i6
     Ok(ids)
 }
 
+/// The localpart of a Matrix user ID, empty when it is not one.
+pub(super) fn localpart_of(user_id: &str) -> &str {
+    user_id
+        .strip_prefix('@')
+        .and_then(|rest| rest.split_once(':'))
+        .map_or("", |(localpart, _server)| localpart)
+}
+
 /// The keys and display name of a local user's device, `None` for a device that is gone.
 async fn device_of(
     state: &AppState,
     user_id: &str,
     device_id: &str,
 ) -> Result<Option<(Option<Value>, Option<String>)>, MatrixError> {
-    let localpart = user_id
-        .strip_prefix('@')
-        .and_then(|rest| rest.split_once(':'))
-        .map_or("", |(localpart, _server)| localpart);
-    let Some(account) = matrix_account::get_by_localpart(&state.db, localpart).await? else {
+    let Some(account) = matrix_account::get_by_localpart(&state.db, localpart_of(user_id)).await?
+    else {
         return Ok(None);
     };
     let Some(device) = matrix_device::get(&state.db, account.user_id, device_id).await? else {
@@ -142,7 +147,7 @@ async fn device_of(
 /// The `m.device_list_update` EDU for `device_id` of `user_id`, numbered `stream_id`.
 ///
 /// A deleted device (or one that no longer exists) is `deleted: true`.
-async fn device_edu(
+pub(super) async fn device_edu(
     state: &AppState,
     user_id: &str,
     row: (i64, &str, bool),
@@ -174,7 +179,7 @@ async fn device_edu(
 }
 
 /// Queues `edu` for each of `servers`.
-async fn queue_for_all(
+pub(super) async fn queue_for_all(
     state: &AppState,
     servers: &[String],
     edu: &Value,

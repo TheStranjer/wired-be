@@ -26,6 +26,10 @@
 //!    through `send_join` or `send_leave` ([`Dispatch::OnBehalfOfSender`]), to
 //!    every server but its sender's. An event with [`Dispatch::Withheld`] is
 //!    not queued.
+//! 6. A live event that makes a user join the room updates the device lists
+//!    (the `devices` submodule): the servers the join brings in learn a local
+//!    joiner's devices, and a remote user who newly shares a room with a
+//!    local user is refetched and reported as changed.
 //!
 //! An event that is already stored is [`PersistOutcome::AlreadyKnown`]; the
 //! exception is an outlier persisted again as a regular event, which is
@@ -45,6 +49,7 @@
 //! make it a moment stale. The extremities and the current state are read
 //! under the lock, so they never are.
 
+mod devices;
 mod fanout;
 mod redact;
 mod relation;
@@ -431,6 +436,7 @@ pub async fn persist_with_context(
         schedule_push(state, &pdu.event_id).await;
     }
     fanout::fan_out(&job).await;
+    devices::after_join(&job).await;
     Ok(PersistOutcome::Persisted {
         event_id: pdu.event_id.clone(),
         stream_ordering,
