@@ -1,9 +1,12 @@
 //! Tests of the account data and presence sections of a sync, and of its positions.
 
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 
-use super::support::{filter_query, joined, next_batch, ok_sync, world};
+use super::support::{filter_query, joined, next_batch, ok_sync, shared_room, world};
 use crate::{
+    config::Toggle,
     matrix::sync::{
         account_data::{AccountDataKey, set_account_data, update_tags},
         token::StreamToken,
@@ -298,5 +301,149 @@ async fn the_filters_exclude_account_data_and_presence() {
         types(&joined(&incremental, &room)["account_data"]["events"]),
         ["m.tag"],
         "an allowed type passes"
+    );
+}
+
+/// The senders of the presence events of an answer, sorted.
+fn presence_senders(body: &Value) -> Vec<String> {
+    let mut senders: Vec<String> = body["presence"]["events"]
+        .as_array()
+        .map_or_default(Vec::as_slice)
+        .iter()
+        .map(|event| event["sender"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    senders.sort();
+    senders
+}
+
+#[tokio::test]
+async fn a_newly_joined_room_reports_the_presence_of_its_members_once() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let room = world.room().await;
+    let _alice = ok_sync(&world.state, &world.alice, None, "").await;
+    let start = ok_sync(&world.state, &world.bob, None, "").await;
+    let _join = world.join(&room, &world.bob.mxid).await;
+
+    let body = ok_sync(&world.state, &world.bob, Some(&next_batch(&start)), "").await;
+
+    assert_eq!(
+        presence_senders(&body),
+        std::slice::from_ref(&world.alice.mxid),
+        "Alice's unchanged presence reaches the joiner"
+    );
+    let quiet = ok_sync(&world.state, &world.bob, Some(&next_batch(&body)), "").await;
+    assert_eq!(
+        presence_senders(&quiet),
+        Vec::<String>::new(),
+        "it is not repeated"
+    );
+}
+
+#[tokio::test]
+async fn existing_members_see_the_presence_of_a_joiner_once() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let room = world.room().await;
+    let _bob = ok_sync(&world.state, &world.bob, None, "").await;
+    let start = ok_sync(&world.state, &world.alice, None, "").await;
+    assert_eq!(
+        presence_senders(&start),
+        std::slice::from_ref(&world.alice.mxid),
+        "Bob shares no room yet"
+    );
+    let _join = world.join(&room, &world.bob.mxid).await;
+
+    let body = ok_sync(&world.state, &world.alice, Some(&next_batch(&start)), "").await;
+
+    assert_eq!(
+        presence_senders(&body),
+        std::slice::from_ref(&world.bob.mxid),
+        "Bob's unchanged presence reaches the existing member"
+    );
+    assert_eq!(
+        body["presence"]["events"][0]["content"]["presence"], "online",
+        "his current state"
+    );
+    let quiet = ok_sync(&world.state, &world.alice, Some(&next_batch(&body)), "").await;
+    assert_eq!(
+        presence_senders(&quiet),
+        Vec::<String>::new(),
+        "it is not repeated"
+    );
+}
+
+#[tokio::test]
+async fn a_changed_presence_of_a_newcomer_is_sent_once() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let room = world.room().await;
+    let start = ok_sync(&world.state, &world.alice, None, "").await;
+    let _join = world.join(&room, &world.bob.mxid).await;
+    let _bob = ok_sync(&world.state, &world.bob, None, "set_presence=unavailable").await;
+
+    let body = ok_sync(&world.state, &world.alice, Some(&next_batch(&start)), "").await;
+
+    assert_eq!(
+        presence_senders(&body),
+        std::slice::from_ref(&world.bob.mxid),
+        "one event for Bob, though two sources name him"
+    );
+}
+
+#[tokio::test]
+async fn presence_of_a_newly_shared_user_without_presence_is_not_invented() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let room = world.room().await;
+    let start = ok_sync(&world.state, &world.alice, None, "").await;
+    let _join = world.join(&room, &world.bob.mxid).await;
+
+    let body = ok_sync(&world.state, &world.alice, Some(&next_batch(&start)), "").await;
+
+    assert_eq!(
+        presence_senders(&body),
+        Vec::<String>::new(),
+        "Bob never set or synced a presence"
+    );
+}
+
+#[tokio::test]
+async fn a_message_does_not_repeat_the_presence_of_the_room() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let bob = world.bob.mxid.clone();
+    let room = shared_room(&world).await;
+    let _bob = ok_sync(&world.state, &world.bob, None, "").await;
+    let start = ok_sync(&world.state, &world.alice, None, "").await;
+    let _message = world.message(&room, &bob, "hello").await;
+
+    let body = ok_sync(&world.state, &world.alice, Some(&next_batch(&start)), "").await;
+
+    assert_eq!(
+        presence_senders(&body),
+        Vec::<String>::new(),
+        "no membership changed, so no presence is sent"
+    );
+}
+
+#[tokio::test]
+async fn presence_off_sends_no_presence_for_newcomers() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let mut world = world(db.pool()).await;
+    let mut config = (*world.state.config).clone();
+    config.matrix.presence = Toggle::new(false);
+    world.state.config = Arc::new(config);
+    let room = world.room().await;
+    let _alice = ok_sync(&world.state, &world.alice, None, "").await;
+    let start = ok_sync(&world.state, &world.bob, None, "").await;
+    let _join = world.join(&room, &world.bob.mxid).await;
+
+    let body = ok_sync(&world.state, &world.bob, Some(&next_batch(&start)), "").await;
+
+    assert_eq!(
+        presence_senders(&body),
+        Vec::<String>::new(),
+        "MATRIX_PRESENCE=false turns presence off entirely"
     );
 }

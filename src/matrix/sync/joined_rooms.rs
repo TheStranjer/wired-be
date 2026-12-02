@@ -8,7 +8,9 @@
 //!   send the room whole: the newest events up to the filter's `limit` as the
 //!   timeline (`limited` when there are older ones, with a `prev_batch` to
 //!   page back from) and the room's state at the start of the timeline, less
-//!   the events of the timeline.
+//!   the events of the timeline. A room joined since `since` is also `limited`
+//!   when the user may see an earlier event the timeline leaves out, whatever
+//!   the timeline filter dropped, since the client has none of its history.
 //! - An incremental sync sends the rooms that gained events in
 //!   `(since.rooms, now.rooms]`: those events as the timeline, and the state
 //!   changes between the state at `since` and the start of the timeline. A
@@ -53,7 +55,7 @@ use self::{
     lazy::reset_device,
     state::{StateRequest, state_at, state_events},
     summary::{SummaryRequest, build as build_summary},
-    timeline::{Timeline, gather},
+    timeline::{Timeline, gather, left_out},
 };
 use super::{context::SyncContext, token::TopologicalToken};
 use crate::{
@@ -263,7 +265,9 @@ async fn build_room(
     extra: RoomExtra,
     counts: &RoomCounts,
 ) -> Result<Option<Value>, MatrixError> {
+    let was_incremental = !plan.scope.is_whole();
     let (plan, since_state) = settle(ctx, plan).await?;
+    let newly_joined = was_incremental && plan.scope.is_whole();
     let up_to = position(ctx.now.rooms);
     let range = StreamRange {
         room_id: &plan.room_id,
@@ -272,6 +276,9 @@ async fn build_room(
     };
     let mut timeline = gather(ctx, &range).await?;
     timeline.limited |= plan.scope.forces_limited();
+    if newly_joined && !timeline.limited {
+        timeline.limited = left_out(ctx, &range, &timeline).await?;
+    }
     let state_rows = state_events(
         ctx,
         &StateRequest {

@@ -183,7 +183,13 @@ a room whole (the newest `limit` visible events, `limited`, a `prev_batch`
 topological token, and the state at the start of the timeline less the
 timeline's events); an incremental sync sends the rooms with events in
 `(since.rooms, now.rooms]`, with the state delta between `since` and the
-timeline's start. The other sections are empty until they are built. A request
+timeline's start. A room joined since `since` is also `limited` when the user
+may see an earlier event the timeline left out, including one the timeline
+filter dropped (`timeline.rs::left_out`). The `presence` section of an
+incremental sync also carries, once, the current presence of every user who
+began to share a joined room with the user in `(since.rooms, now.rooms]`, in
+both directions (`Presence::newly_shared_since`), unless presence is off.
+The other sections are empty until they are built. A request
 with a `since` and a `timeout` that finds nothing new subscribes to the
 notifier first, computes, and parks; when woken (or at the timeout, at most
 30 s) it computes once more. `unsigned.transaction_id` comes from
