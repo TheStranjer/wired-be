@@ -108,3 +108,29 @@ async fn a_preflight_is_a_204_with_the_spec_headers() {
         );
     }
 }
+
+/// The real router answers any unknown `/_matrix` path 404 `M_UNRECOGNIZED`, with CORS.
+#[tokio::test]
+async fn an_unknown_family_is_a_404_m_unrecognized_with_cors() {
+    let state = crate::test_support::lazy_state();
+    for path in ["/_matrix/unknown", "/_matrix/foo/bar", "/_matrix"] {
+        let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+        let response = router(&state)
+            .with_state(state.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            response.headers()["access-control-allow-origin"],
+            "*",
+            "{path} has CORS"
+        );
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"errcode": "M_UNRECOGNIZED", "error": "Unrecognized request"}),
+            "{path} has the spec's body"
+        );
+    }
+}

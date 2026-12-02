@@ -12,6 +12,8 @@ use wired_be::config::{
 
 use crate::common;
 
+/// The `r0` client prefix and `M_UNRECOGNIZED` for unknown `/_matrix` paths.
+mod aliases;
 /// Password login against the shared Matrix helpers.
 mod auth;
 /// The federation endpoints that read a room's events and state.

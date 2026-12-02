@@ -7,10 +7,12 @@
 //! The router also carries the conventions of every `/_matrix` route: Matrix
 //! errors ([`error::MatrixError`]), the body extractor ([`json::MatrixJson`]),
 //! CORS ([`cors`]), rate limiting ([`rate_limit::matrix_rate_limit`]), and the `M_UNRECOGNIZED` fallbacks for an unknown path
-//! (404) and a wrong method (405). The `/_synapse` family holds the
+//! (404, under any `/_matrix/` path) and a wrong method (405); `r0` client
+//! paths are aliases of `v3` ([`aliases`]). The `/_synapse` family holds the
 //! shared-secret registration only while a secret is configured.
 
 pub mod account_events;
+pub mod aliases;
 pub mod auth;
 pub mod avatar_sync;
 pub mod client;
@@ -96,9 +98,10 @@ where
 
 /// Every Matrix route, each family under its `/_matrix/...` prefix.
 ///
-/// A path under a prefix that no endpoint serves answers 404 `M_UNRECOGNIZED`
-/// from the Matrix router, not the application fallback, and a wrong method
-/// 405 `M_UNRECOGNIZED`. The CORS layer wraps the whole tree.
+/// `/_matrix/client/r0/...` is served as an alias of `v3`. A path under
+/// `/_matrix` that no endpoint serves, in a known family or not, answers 404
+/// `M_UNRECOGNIZED` from the Matrix router, not the application fallback, and
+/// a wrong method 405 `M_UNRECOGNIZED`. The CORS layer wraps the whole tree.
 ///
 /// `state` is handed to the routes that carry a rate limiter.
 pub fn router(state: &AppState) -> Router<AppState> {
@@ -108,7 +111,8 @@ pub fn router(state: &AppState) -> Router<AppState> {
             .nest(FEDERATION_PREFIX, family(federation::router()))
             .nest(KEY_PREFIX, family(keys_server::router()))
             .nest(MEDIA_PREFIX, family(media::router(state)))
-            .nest(SYNAPSE_PREFIX, family(synapse_admin::router(state))),
+            .nest(SYNAPSE_PREFIX, family(synapse_admin::router(state)))
+            .merge(aliases::router(state)),
     )
 }
 
