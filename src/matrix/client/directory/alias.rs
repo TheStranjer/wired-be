@@ -19,7 +19,6 @@ use crate::{
         push::evaluate::power,
     },
     models::{matrix_room_alias, matrix_room_state},
-    protocols::{adapter::ProtocolAdapter as _, matrix::Matrix},
     state::AppState,
 };
 
@@ -39,6 +38,9 @@ pub(in crate::matrix::client) struct Parsed<'a> {
     pub server: &'a str,
 }
 
+/// The most bytes a whole alias, `#` and server name included, may have.
+const MAX_ALIAS_BYTES: usize = 255;
+
 /// The 400 for a string that is not an alias.
 fn malformed(raw: &str) -> MatrixError {
     MatrixError::invalid_param(&format!("Invalid room alias: {raw}"))
@@ -46,16 +48,20 @@ fn malformed(raw: &str) -> MatrixError {
 
 /// Splits `raw`, which must read `#localpart:server`.
 ///
+/// The localpart may hold any character but `:` and NUL, and the whole alias
+/// is at most 255 bytes.
+///
 /// # Errors
 ///
-/// 400 `M_INVALID_PARAM` when `raw` has no leading `#`, no colon, or an empty
-/// localpart or server.
+/// 400 `M_INVALID_PARAM` when `raw` has no leading `#`, no colon, an empty
+/// localpart or server, a NUL, or more than 255 bytes.
 pub(in crate::matrix::client) fn parse(raw: &str) -> Result<Parsed<'_>, MatrixError> {
     let (localpart, server) = raw
         .strip_prefix('#')
         .and_then(|rest| rest.split_once(':'))
         .filter(|(local, server)| !local.is_empty() && !server.is_empty())
         .ok_or_else(|| malformed(raw))?;
+    check_localpart(localpart, server)?;
     Ok(Parsed { localpart, server })
 }
 
@@ -64,25 +70,65 @@ pub(in crate::matrix::client) fn full(localpart: &str, server: &str) -> String {
     format!("#{localpart}:{server}")
 }
 
-/// Requires `localpart` to follow the rules of a user localpart, unchanged.
+/// Requires `localpart` on `server` to make a valid alias.
+///
+/// The spec lets a localpart hold any codepoint but `:` and NUL; the alias
+/// `#localpart:server` is at most 255 bytes.
 ///
 /// # Errors
 ///
-/// 400 `M_INVALID_PARAM` when a rule fails, or when the rules would have
-/// changed the text (an uppercase letter, a leading space).
+/// 400 `M_INVALID_PARAM` for an empty localpart, a `:` or NUL in it, or an
+/// alias over the byte limit.
 pub(in crate::matrix::client) fn check_localpart(
-    state: &AppState,
     localpart: &str,
+    server: &str,
 ) -> Result<(), MatrixError> {
-    match Matrix.validate_identifier(localpart, &state.config) {
-        Ok(valid) if valid == localpart => Ok(()),
-        Ok(_) => Err(MatrixError::invalid_param(
-            "Room alias localparts are lowercase and have no surrounding space",
-        )),
-        Err(messages) => Err(MatrixError::invalid_param(&format!(
-            "Invalid characters in room alias: {}",
-            messages.join(", ")
-        ))),
+    if localpart.is_empty() {
+        return Err(MatrixError::invalid_param("A room alias needs a name"));
+    }
+    if localpart.contains([':', '\0']) {
+        return Err(MatrixError::invalid_param(
+            "A room alias name cannot contain a colon or a NUL",
+        ));
+    }
+    if full(localpart, server).len() > MAX_ALIAS_BYTES {
+        return Err(MatrixError::invalid_param(&format!(
+            "A room alias is at most {MAX_ALIAS_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+/// The 400 `M_BAD_ALIAS` for an alias that does not name the room.
+pub(in crate::matrix::client) fn bad_alias(alias: &str) -> MatrixError {
+    MatrixError::new(
+        StatusCode::BAD_REQUEST,
+        "M_BAD_ALIAS",
+        &format!("Room alias {alias} does not point to the room"),
+    )
+}
+
+/// Requires `raw` to be an alias that may be published by room `room_id`.
+///
+/// An alias of this server must be held for that room; one of another server
+/// is accepted without asking it.
+///
+/// # Errors
+///
+/// 400 `M_INVALID_PARAM` for a string that is not an alias; 400 `M_BAD_ALIAS`
+/// for a local alias that does not exist or names another room.
+pub(in crate::matrix::client) async fn require_names_room(
+    state: &AppState,
+    raw: &str,
+    room_id: &str,
+) -> Result<(), MatrixError> {
+    let parsed = parse(raw)?;
+    if parsed.server != state.config.matrix.server_name {
+        return Ok(());
+    }
+    match matrix_room_alias::get(&state.db, raw).await? {
+        Some(row) if row.room_id == room_id => Ok(()),
+        _ => Err(bad_alias(raw)),
     }
 }
 
@@ -311,6 +357,44 @@ mod tests {
             let err = parse(raw).expect_err("refused");
             assert_eq!(err.errcode(), "M_INVALID_PARAM", "{raw:?}");
         }
+    }
+
+    #[test]
+    fn any_codepoint_but_colon_and_nul_is_fine_in_a_localpart() {
+        for raw in [
+            "#老虎Â£я🤨👉ඞ:hs1",
+            "#Upper Case:hs1",
+            "##hash:hs1",
+            "#a/b?c:hs1",
+        ] {
+            let parsed = parse(raw).expect(raw);
+            assert_eq!(full(parsed.localpart, parsed.server), raw, "{raw:?}");
+        }
+        assert_eq!(
+            check_localpart("a:b", "hs1")
+                .expect_err("a colon")
+                .errcode(),
+            "M_INVALID_PARAM",
+            "colon"
+        );
+        assert_eq!(
+            parse("#nu\0ll:hs1").expect_err("a NUL").errcode(),
+            "M_INVALID_PARAM",
+            "NUL"
+        );
+    }
+
+    #[test]
+    fn the_whole_alias_is_at_most_255_bytes() {
+        let room = "x".repeat(255 - "#:hs1".len());
+        assert!(parse(&format!("#{room}:hs1")).is_ok(), "255 bytes");
+        assert_eq!(
+            parse(&format!("#{room}x:hs1")).expect_err("256").errcode(),
+            "M_INVALID_PARAM",
+            "256 bytes"
+        );
+        let wide = "ඞ".repeat(85);
+        assert!(check_localpart(&wide, "hs1").is_err(), "bytes, not chars");
     }
 
     #[test]

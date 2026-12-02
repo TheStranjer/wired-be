@@ -16,6 +16,7 @@ use crate::{
     config::{Config, Toggle},
     matrix::{
         ephemeral::fixtures::{Signed, join, signed},
+        federation::fetch::encode,
         media::test_rig::with_matrix,
     },
     models::{
@@ -261,7 +262,40 @@ async fn a_foreign_server_alias_is_refused_on_put() {
 }
 
 #[tokio::test]
-async fn a_localpart_a_user_could_not_have_is_refused() {
+async fn a_unicode_alias_round_trips() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let alice = signed(db.pool(), &state, "dir_unicode").await;
+    let room = make_room(&state, &alice, &json!({})).await;
+    let local = encode("老虎Â£я🤨👉ඞ");
+
+    let (put, put_body) = put_alias(&state, &alice, &local, &room).await;
+    let (get, got) = resolve(&state, &local).await;
+    let listed = call(
+        &state,
+        "GET",
+        &format!("/v3/rooms/{}/aliases", encode(&room)),
+        Some(&alice),
+        None,
+    )
+    .await;
+    let (deleted, _) = delete_alias(&state, &alice, &local).await;
+    let (after, _) = resolve(&state, &local).await;
+
+    assert_eq!((put, put_body), (StatusCode::OK, json!({})), "created");
+    assert_eq!(get, StatusCode::OK, "resolved");
+    assert_eq!(got["room_id"], room, "the room");
+    assert_eq!(
+        listed.1["aliases"],
+        json!([alias_of(&state, "老虎Â£я🤨👉ඞ")]),
+        "listed as written"
+    );
+    assert_eq!(deleted, StatusCode::OK, "deleted");
+    assert_eq!(after, StatusCode::NOT_FOUND, "gone");
+}
+
+#[tokio::test]
+async fn characters_that_were_once_refused_are_fine() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = quiet_state(db.pool());
     let alice = signed(db.pool(), &state, "dir_chars").await;
@@ -269,9 +303,39 @@ async fn a_localpart_a_user_could_not_have_is_refused() {
 
     for local in ["Upper", "sp%20ace", "a%40b"] {
         let (status, body) = put_alias(&state, &alice, local, &room).await;
+        assert_eq!(status, StatusCode::OK, "{local}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn a_nul_or_an_alias_over_the_byte_limit_is_refused() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let alice = signed(db.pool(), &state, "dir_limits").await;
+    let room = make_room(&state, &alice, &json!({})).await;
+    let server_len = state.config.matrix.server_name.len();
+    let fits = "x".repeat(255 - 2 - server_len);
+
+    for local in ["nu%00ll".to_owned(), "x".repeat(300), format!("{fits}x")] {
+        let (status, body) = put_alias(&state, &alice, &local, &room).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{local}: 400");
         assert_eq!(body["errcode"], "M_INVALID_PARAM", "{local}: errcode");
     }
+    let (status, body) = put_alias(&state, &alice, &fits, &room).await;
+    assert_eq!(status, StatusCode::OK, "255 bytes exactly: {body}");
+}
+
+#[tokio::test]
+async fn create_room_takes_a_unicode_alias_name() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let alice = signed(db.pool(), &state, "dir_unicode_room").await;
+
+    let room = make_room(&state, &alice, &json!({"room_alias_name": "老虎ඞ"})).await;
+    let (status, got) = resolve(&state, &encode("老虎ඞ")).await;
+
+    assert_eq!(status, StatusCode::OK, "resolves");
+    assert_eq!(got["room_id"], room, "the room");
 }
 
 #[tokio::test]

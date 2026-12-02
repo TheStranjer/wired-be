@@ -12,8 +12,8 @@
 //! an updated event without it.
 //!
 //! - `PUT` makes an alias for a room the caller is joined to: 400
-//!   `M_INVALID_PARAM` for another server's name or a localpart a user could
-//!   not have, 403 `M_FORBIDDEN` for a caller who is not joined, 409
+//!   `M_INVALID_PARAM` for another server's name or a localpart with a colon
+//!   or NUL (any other codepoint is fine, up to 255 bytes in all), 403 `M_FORBIDDEN` for a caller who is not joined, 409
 //!   `M_UNKNOWN` for a taken alias.
 //! - `GET` needs no token and answers the room and the servers in it, this
 //!   one first, or 404 `M_NOT_FOUND`. An alias on another server is asked of
@@ -189,7 +189,6 @@ async fn create_alias(
             "Can only create aliases for local names",
         ));
     }
-    alias::check_localpart(&state, parsed.localpart)?;
     let user_id = caller.user_id.as_str();
     if !matrix_room_state::is_joined(&state.db, &body.room_id, user_id).await? {
         return Err(MatrixError::forbidden(

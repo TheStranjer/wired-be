@@ -1,5 +1,6 @@
 //! Tests of the room state endpoints, through the create and state routers.
 
+mod canonical_alias;
 mod guards;
 mod members;
 mod rules;

@@ -164,6 +164,36 @@ async fn a_malformed_alias_is_invalid() {
     assert_eq!(body["errcode"], "M_INVALID_PARAM", "the errcode");
 }
 
+/// An alias with any codepoint but `:` and NUL in its localpart is answered.
+#[tokio::test]
+async fn a_unicode_alias_is_answered() {
+    let rig = rig_with_alias().await;
+    let ours = format!("@alice:{}", rig.own());
+    let unicode = rig.alias("老虎Â£я🤨👉ඞ");
+    let made = matrix_room_alias::insert(rig.db.pool(), &unicode, ROOM, &ours)
+        .await
+        .expect("the alias is stored");
+    assert!(made, "the alias was new");
+
+    let (status, body) = ask(&rig, &unicode).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["room_id"], ROOM, "the room the alias names");
+}
+
+/// An alias with a NUL, or over 255 bytes, is 400.
+#[tokio::test]
+async fn an_alias_with_a_nul_or_too_long_is_invalid() {
+    let rig = rig_with_alias().await;
+
+    for local in ["nu\0ll".to_owned(), "x".repeat(300)] {
+        let (status, body) = ask(&rig, &rig.alias(&local)).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["errcode"], "M_INVALID_PARAM", "the errcode");
+    }
+}
+
 /// Without `room_alias` the query is incomplete.
 #[tokio::test]
 async fn the_alias_parameter_is_required() {
