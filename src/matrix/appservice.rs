@@ -10,12 +10,14 @@
 //! service with a `url`: [`push`] and [`ephemeral`] queue them for the services
 //! [`interest`] picks, and [`send`] delivers the queue. A missing user or alias
 //! of a service's namespace is asked of it ([`query`]), and a service can have
-//! the connection checked ([`ping`]).
+//! the connection checked ([`ping`]). What bridges need for end-to-end
+//! encryption is added to the pushes by [`e2ee`].
 //!
 //! The format is the "Registration" section of
 //! `../matrix-spec/content/application-service-api.md`.
 
 pub mod account;
+pub mod e2ee;
 pub mod ephemeral;
 pub mod interest;
 mod namespace;
@@ -41,6 +43,9 @@ pub use self::{
 
 /// The `type` of a registration or login made by an application service.
 pub const LOGIN_TYPE: &str = "m.login.application_service";
+
+/// The `errcode` refusing a service with `io.element.msc4190` a signed-in session.
+pub const LOGIN_UNSUPPORTED: &str = "M_APPSERVICE_LOGIN_UNSUPPORTED";
 
 /// One registered application service.
 ///

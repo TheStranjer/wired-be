@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::{
     error::{AppError, AppResult},
     matrix::{
+        appservice,
         auth::MatrixUser,
         e2ee::to_device::{
             self, DeviceContents, Header, Messages, RemoteMessages, queue_remote_to_device,
@@ -99,8 +100,10 @@ async fn send_to_device(
         event_type: &event_type,
     };
     let woken = to_device::store_for_users(&mut tx, &plan.local, header).await?;
+    let bridged = appservice::e2ee::queue_to_device(&mut tx, &state, &woken).await?;
     tx.commit().await.map_err(AppError::from)?;
     to_device::wake(&state, woken);
+    appservice::e2ee::schedule_to_device(&state, &bridged).await;
     if state.config.matrix.federation.get() {
         let batch = Batch {
             sender: &caller.user_id,

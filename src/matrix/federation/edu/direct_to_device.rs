@@ -18,7 +18,10 @@ use serde_json::Value;
 
 use super::EduHandler;
 use crate::{
-    matrix::e2ee::to_device::{self, DeviceContents, Header, Messages},
+    matrix::{
+        appservice,
+        e2ee::to_device::{self, DeviceContents, Header, Messages},
+    },
     state::AppState,
 };
 
@@ -108,8 +111,12 @@ async fn deliver(state: &AppState, origin: &str, content: &Value) -> Result<(), 
     let woken = to_device::store_for_users(&mut tx, &recipients, header)
         .await
         .map_err(|err| err.to_string())?;
+    let bridged = appservice::e2ee::queue_to_device(&mut tx, state, &woken)
+        .await
+        .map_err(|err| err.to_string())?;
     tx.commit().await.map_err(|err| database(&err))?;
     to_device::wake(state, woken);
+    appservice::e2ee::schedule_to_device(state, &bridged).await;
     Ok(())
 }
 

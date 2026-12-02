@@ -26,7 +26,10 @@ use uuid::Uuid;
 
 use crate::{
     error::AppResult,
-    matrix::sync::{notifier::Wakeup, token::StreamToken},
+    matrix::{
+        appservice,
+        sync::{notifier::Wakeup, token::StreamToken},
+    },
     models::{matrix_account, matrix_device, matrix_room_state},
     oauth::scopes::Scopes,
     protocols::matrix::matrix_user_id,
@@ -154,6 +157,8 @@ async fn local_sharers(state: &AppState, user_id: &str) -> AppResult<Vec<String>
 ///
 /// For a local user it also queues the change for the other servers that
 /// share a room with them, as `m.device_list_update` EDUs (see [`federation`]).
+/// Application services with `org.matrix.msc3202` that follow the user are
+/// told in their next transaction.
 /// Does nothing when Matrix is not running. A failure costs a log line: the
 /// change is already recorded, and the next sync finds it.
 pub async fn notify_device_list_change(state: &AppState, user_id: &str) {
@@ -167,6 +172,7 @@ pub async fn notify_device_list_change(state: &AppState, user_id: &str) {
         }),
         Err(err) => warn!(%err, "could not find who to wake for a device list change"),
     }
+    appservice::e2ee::device_list_changed(state, user_id).await;
     if let Err(err) = federation::send_device_list_updates(state, user_id).await {
         warn!(%err, user_id, "could not queue a device list update for federation");
     }

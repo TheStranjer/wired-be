@@ -83,6 +83,15 @@ impl AppServiceRegistry {
         self.services.iter().find(|service| service.id == id)
     }
 
+    /// Whether the service registered as `id` has `io.element.msc4190`.
+    ///
+    /// `id` is `None` for a request no service made.
+    #[must_use]
+    pub fn manages_devices(&self, id: Option<&str>) -> bool {
+        id.and_then(|id| self.by_id(id))
+            .is_some_and(|service| service.msc4190.get())
+    }
+
     /// Whether `user_id` is any service's own user.
     #[must_use]
     pub fn is_sender(&self, user_id: &str) -> bool {

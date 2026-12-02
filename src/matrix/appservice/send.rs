@@ -3,10 +3,13 @@
 //! Everything queued for a service waits in `matrix_appservice_outbox` and one
 //! [`KIND_SEND`] job per service, on `matrix_federation_out`, sends it as
 //! `PUT {url}/_matrix/app/v1/transactions/{txnId}` with the `hs_token`, at
-//! most [`MAX_EVENTS`] events and [`MAX_EPHEMERAL`] ephemeral items each. A
-//! 2xx answer deletes the transaction's rows. Anything else keeps them, and
-//! the job sends the same rows under the same ID after [`retry_delay`], for as
-//! long as it takes: nothing is ever dropped.
+//! most [`MAX_EVENTS`] events, [`MAX_EPHEMERAL`] ephemeral items,
+//! [`MAX_TO_DEVICE`] to-device messages and [`MAX_DEVICE_LISTS`] device-list
+//! changes each. A 2xx answer deletes the transaction's rows. Anything else
+//! keeps them, and the job sends the same rows under the same ID after
+//! [`retry_delay`], for as long as it takes: nothing is ever dropped. What the
+//! `e2ee` module adds for encryption is described there; its key counts are
+//! read afresh for each attempt.
 //!
 //! The ephemeral list goes under `ephemeral` for a registration with
 //! `receive_ephemeral` and under `de.sorunome.msc2409.ephemeral` for one with
@@ -29,6 +32,7 @@ use tracing::warn;
 
 use super::{
     AppService,
+    e2ee::{Contents, TO_DEVICE_KEY, add_extensions},
     request::{self, Call},
 };
 use crate::{
@@ -40,7 +44,10 @@ use crate::{
     matrix::events::render::render_unviewed,
     models::{
         job::{NewJob, enqueue},
-        matrix_appservice_outbox::{self as outbox, AppServiceRow, Caps, KIND_EPHEMERAL},
+        matrix_appservice_outbox::{
+            self as outbox, AppServiceRow, Caps, KIND_DEVICE_LIST, KIND_EPHEMERAL, KIND_EVENT,
+            KIND_TO_DEVICE,
+        },
         matrix_event, matrix_federation_job as send_job,
     },
     state::AppState,
@@ -54,6 +61,10 @@ pub const KIND_SWEEP: &str = "matrix.appservice_sweep";
 pub const MAX_EVENTS: i64 = 100;
 /// The most ephemeral items one transaction carries.
 pub const MAX_EPHEMERAL: i64 = 100;
+/// The most to-device messages one transaction carries.
+pub const MAX_TO_DEVICE: i64 = 100;
+/// The most queued device-list changes one transaction carries.
+pub const MAX_DEVICE_LISTS: i64 = 500;
 
 /// The path of the transaction endpoint, up to the transaction ID.
 const SEND_PATH: &str = "/_matrix/app/v1/transactions/";
@@ -118,7 +129,7 @@ pub async fn schedule(pool: &PgPool, id: &str) -> AppResult<()> {
 async fn rendered(state: &AppState, rows: &[AppServiceRow]) -> AppResult<HashMap<String, Value>> {
     let ids: Vec<String> = rows
         .iter()
-        .filter(|row| row.kind != KIND_EPHEMERAL)
+        .filter(|row| row.kind == KIND_EVENT)
         .filter_map(|row| row.payload.as_str().map(str::to_owned))
         .collect();
     if ids.is_empty() {
@@ -141,16 +152,20 @@ async fn body(state: &AppState, service: &AppService, rows: &[AppServiceRow]) ->
     let mut views = rendered(state, rows).await?;
     let mut events = Vec::new();
     let mut ephemeral = Vec::new();
+    let mut to_device = Vec::new();
+    let mut device_lists = Vec::new();
     for row in rows {
-        if row.kind == KIND_EPHEMERAL {
-            ephemeral.push(row.payload.clone());
-        } else if let Some(event_id) = row.payload.as_str() {
-            events.extend(views.remove(event_id));
-        } else {
-            events.push(row.payload.clone());
+        match row.kind.as_str() {
+            KIND_EPHEMERAL => ephemeral.push(row.payload.clone()),
+            KIND_TO_DEVICE => to_device.push(row.payload.clone()),
+            KIND_DEVICE_LIST => device_lists.push(row.payload.clone()),
+            _ => match row.payload.as_str() {
+                Some(event_id) => events.extend(views.remove(event_id)),
+                None => events.push(row.payload.clone()),
+            },
         }
     }
-    let mut body = Map::from_iter([("events".to_owned(), Value::Array(events))]);
+    let mut body = Map::new();
     let keys = [
         (service.receive_ephemeral, EPHEMERAL_KEY),
         (service.push_ephemeral, UNSTABLE_EPHEMERAL_KEY),
@@ -160,6 +175,22 @@ async fn body(state: &AppState, service: &AppService, rows: &[AppServiceRow]) ->
             .filter(|(asked, _)| asked.get())
             .map(|(_, key)| (key.to_owned(), Value::Array(ephemeral.clone()))),
     );
+    // Queued messages are sent even if the registration since lost its flag:
+    // accepting the transaction removes them from their inboxes.
+    let asked = service.receive_ephemeral.get() || service.push_ephemeral.get();
+    if asked || !to_device.is_empty() {
+        body.extend([(TO_DEVICE_KEY.to_owned(), Value::Array(to_device.clone()))]);
+    }
+    if service.msc3202.get() {
+        let contents = Contents {
+            events: &events,
+            ephemeral: &ephemeral,
+            to_device: &to_device,
+            device_lists: &device_lists,
+        };
+        add_extensions(state, service, contents, &mut body).await?;
+    }
+    body.extend([("events".to_owned(), Value::Array(events))]);
     Ok(Value::Object(body))
 }
 
@@ -213,6 +244,8 @@ pub async fn send_queued(state: &AppState, id: &str) -> AppResult<Outcome> {
     let caps = Caps {
         events: MAX_EVENTS,
         ephemeral: MAX_EPHEMERAL,
+        to_device: MAX_TO_DEVICE,
+        device_lists: MAX_DEVICE_LISTS,
     };
     while let Some(transaction) = outbox::next_transaction(&state.db, id, caps).await? {
         let body = body(state, service, &transaction.rows).await?;

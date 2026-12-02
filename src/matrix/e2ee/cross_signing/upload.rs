@@ -2,7 +2,8 @@
 //!
 //! The first keys a user uploads need no authentication; replacing them needs
 //! user-interactive auth, unless the keys are unchanged or a reset was
-//! approved for the user (`matrix_cross_signing_reset_approvals`). The
+//! approved for the user (`matrix_cross_signing_reset_approvals`). An
+//! application service is never asked to authenticate (MSC4190). The
 //! self-signing and user-signing keys must be signed by the master key.
 //!
 //! Spec: client-server API, "Cross-signing". Reference: Synapse
@@ -55,6 +56,8 @@ enum Access {
     Open,
     /// An approved reset lets the replacement through; the approval is used up.
     Approved,
+    /// An application service replaces its user's keys: it is never asked to authenticate.
+    AppService,
     /// The client must pass user-interactive auth.
     Authenticate,
 }
@@ -295,7 +298,8 @@ async fn announce(state: &AppState, user_id: &str, uploaded: &Keys, stored: &Key
 /// # Errors
 ///
 /// 401 with the flows until the client has authenticated, when the request
-/// replaces keys and no reset is approved; 403 `M_FORBIDDEN` when that needs a
+/// replaces keys, no reset is approved and no application service made it; 403
+/// `M_FORBIDDEN` when that needs a
 /// password the account lacks; 400 `M_INVALID_PARAM` for a malformed key,
 /// 400 `M_MISSING_PARAM` for a body without keys, and 400
 /// `M_INVALID_SIGNATURE` for a self-signing or user-signing key the master key
@@ -308,7 +312,10 @@ pub async fn upload_signing_keys(
 ) -> Result<(), MatrixError> {
     let user_id = caller.user_id.as_str();
     let uploaded = uploaded_keys(user_id, body)?;
-    let needed = access(state, user_id, &uploaded, now).await?;
+    let mut needed = access(state, user_id, &uploaded, now).await?;
+    if needed == Access::Authenticate && caller.app_service.is_some() {
+        needed = Access::AppService;
+    }
     let session = authenticate(state, caller, body, now, needed).await?;
     write_keys(state, user_id, &uploaded, needed).await?;
     if let Some(id) = session {

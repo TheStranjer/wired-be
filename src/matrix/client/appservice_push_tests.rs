@@ -1,6 +1,7 @@
 //! Pushing to an application service: requests through the client router, and a
 //! mock service on loopback that records the transactions it is sent.
 
+mod e2ee;
 mod ephemeral;
 
 use std::{
@@ -139,21 +140,30 @@ async fn start_mock() -> (String, Arc<MockState>) {
 
 /// A rig whose registration has `(receive_ephemeral, push_ephemeral)`.
 async fn rig(flags: (bool, bool)) -> Rig {
+    rig_with(&json!({
+        "receive_ephemeral": flags.0,
+        "de.sorunome.msc2409.push_ephemeral": flags.1,
+    }))
+    .await
+}
+
+/// A rig whose registration also has the fields of `extra`.
+async fn rig_with(extra: &Value) -> Rig {
     let db = test_db().await.expect("test database slot");
     let (url, mock) = start_mock().await;
-    let registration = json!({
+    let mut registration = json!({
         "id": ID,
         "url": url,
         "as_token": "bridge-as-secret",
         "hs_token": "bridge-hs-secret",
         "sender_localpart": "bridgebot",
-        "receive_ephemeral": flags.0,
-        "de.sorunome.msc2409.push_ephemeral": flags.1,
         "namespaces": {
             "users": [{"exclusive": true, "regex": "@_bridge_.*:.*"}],
             "aliases": [{"exclusive": false, "regex": "#_bridge_.*:.*"}],
         },
     });
+    let fields = registration.as_object_mut().expect("an object");
+    fields.extend(extra.as_object().cloned().expect("an object"));
     let mut state = quiet_state(db.pool());
     let dir = TempDir::new().expect("a directory");
     let path = dir.path().join("bridge.yaml");
