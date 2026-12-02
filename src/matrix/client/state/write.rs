@@ -6,13 +6,14 @@ use axum::{
 };
 use serde_json::{Map, Value, json};
 
-use super::{MEMBER, NOT_IN_ROOM_MESSAGE, Slot, member};
+use super::{MEMBER, NOT_IN_ROOM_MESSAGE, Slot, guard, member};
 use crate::{
     matrix::{
         auth::{MatrixUser, deny_if_suspended},
+        client::send::build_checked,
         error::MatrixError,
         events::{
-            builder::{BuildRequest, build_event},
+            builder::BuildRequest,
             check::Verdict,
             clock::SystemEventClock,
             persist::{PersistOptions, PersistOutcome, persist_event},
@@ -61,6 +62,11 @@ fn is_own_profile_change(
         && without_profile(content) == without_profile(existing)
 }
 
+/// Whether `event` is `sender`'s state event with exactly `content`.
+fn is_duplicate(event: &MatrixEvent, sender: &str, content: &Value) -> bool {
+    event.sender == sender && event.json.get("content") == Some(content)
+}
+
 /// The answer `{event_id}`.
 fn answer(event_id: &str) -> Json<Value> {
     Json(json!({ "event_id": event_id }))
@@ -87,13 +93,14 @@ async fn send_state(
     if !matrix_room_state::is_joined(&state.db, slot.room_id, sender).await? {
         return Err(MatrixError::forbidden(NOT_IN_ROOM_MESSAGE));
     }
+    guard::check_content(state, slot, &content).await?;
     let unchanged = current
         .as_ref()
-        .filter(|event| event.json.get("content") == Some(&content));
+        .filter(|event| is_duplicate(event, sender, &content));
     if let Some(event) = unchanged {
         return Ok(answer(&event.event_id));
     }
-    let pdu = build_event(
+    let pdu = build_checked(
         state,
         &SystemEventClock,
         &BuildRequest {

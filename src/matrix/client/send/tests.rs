@@ -471,3 +471,46 @@ async fn sends_are_rate_limited_per_user() {
         "another user has their own window"
     );
 }
+
+#[tokio::test]
+async fn a_transaction_id_is_scoped_to_the_room_and_the_event_type() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let alice = user(db.pool(), &state, "snd_scope").await;
+    let room_a = make_room(&state, &alice).await;
+    let room_b = make_room(&state, &alice).await;
+
+    let in_a = send(&state, &alice, &room_a, "abc", &text("first")).await;
+    let in_a_again = send(&state, &alice, &room_a, "abc", &text("second")).await;
+    let in_b = send(&state, &alice, &room_b, "abc", &text("first")).await;
+    let other_type = send_kind(
+        &state,
+        &alice,
+        (&room_a, "m.room.notice", "abc"),
+        &text("third"),
+    )
+    .await;
+
+    assert_eq!(in_a.0, StatusCode::OK, "room A: {}", in_a.1);
+    assert_eq!(
+        in_a_again.1, in_a.1,
+        "the same path and transaction id gives the first event, whatever the content"
+    );
+    assert_eq!(in_b.0, StatusCode::OK, "room B: {}", in_b.1);
+    assert_ne!(in_b.1, in_a.1, "another room is another transaction");
+    assert_eq!(other_type.0, StatusCode::OK, "other type: {}", other_type.1);
+    assert_ne!(
+        other_type.1, in_a.1,
+        "another event type is another one too"
+    );
+    assert_eq!(
+        message_count(&state, &room_a).await,
+        1,
+        "room A: one message"
+    );
+    assert_eq!(
+        message_count(&state, &room_b).await,
+        1,
+        "room B: one message"
+    );
+}
