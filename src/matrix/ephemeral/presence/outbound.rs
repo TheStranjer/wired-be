@@ -5,12 +5,15 @@
 //! for every server that has a user joined to one of the user's rooms, through
 //! the federation [`Sender`].
 //!
-//! Presence is coalesced: a user's presence goes to a destination at most once
-//! per [`COALESCE_WINDOW`]. A change inside the window is only noted
-//! (`matrix_presence_outbound.pending`); [`Presence::flush_pending`], run by
-//! the presence sweep, queues the user's state as it is by then once the window
-//! is over. An EDU still waiting in the outbox when a newer state is queued is
-//! replaced by it.
+//! A change of state (`online`/`unavailable`/`offline`) or status message is
+//! [`Urgency::Immediate`]: it is queued for every destination at once, as
+//! Synapse does. Updates that change nothing else, such as keep-alives, are
+//! [`Urgency::Coalesced`]: a user's presence goes to a destination at most once
+//! per [`COALESCE_WINDOW`], counted from the last EDU sent. A coalesced update
+//! inside the window is only noted (`matrix_presence_outbound.pending`);
+//! [`Presence::flush_pending`], run by the presence sweep, queues the user's
+//! state as it is by then once the window is over. An EDU still waiting in the
+//! outbox when a newer state is queued is replaced by it.
 //!
 //! With presence off, or without federation, nothing is queued.
 
@@ -38,6 +41,27 @@ pub const COALESCE_WINDOW: Duration = Duration::from_secs(30);
 /// How long a throttle row with nothing pending is kept after its last send.
 const THROTTLE_KEEP: Duration = Duration::from_mins(60);
 
+/// How soon a presence change must reach other servers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Urgency {
+    /// The state or status message changed: send to every destination now.
+    Immediate,
+    /// Nothing but activity changed: send at most once per [`COALESCE_WINDOW`].
+    Coalesced,
+}
+
+impl Urgency {
+    /// How urgent a change is, given whether the state or status message changed.
+    #[must_use]
+    pub const fn of(visible_change: bool) -> Self {
+        if visible_change {
+            Self::Immediate
+        } else {
+            Self::Coalesced
+        }
+    }
+}
+
 /// The `m.presence` EDU announcing `row`, as of `now`.
 fn edu(row: &MatrixPresence, now: DateTime<Utc>) -> Value {
     let mut entry = content(row, now);
@@ -50,14 +74,21 @@ fn edu(row: &MatrixPresence, now: DateTime<Utc>) -> Value {
 impl Presence<'_> {
     /// Queues `user`'s presence, as of `now`, for the servers that share a room with them.
     ///
-    /// Each destination gets at most one EDU per [`COALESCE_WINDOW`]; a change
-    /// inside the window waits for [`Presence::flush_pending`]. Does nothing
-    /// when presence is off or this component has no sender.
+    /// An [`Urgency::Immediate`] change goes to every destination at once. A
+    /// [`Urgency::Coalesced`] one gives each destination at most one EDU per
+    /// [`COALESCE_WINDOW`]; inside the window it waits for
+    /// [`Presence::flush_pending`]. Does nothing when presence is off or this
+    /// component has no sender.
     ///
     /// # Errors
     ///
     /// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
-    pub async fn on_presence_changed(&self, user: &str, now: DateTime<Utc>) -> AppResult<()> {
+    pub async fn on_presence_changed(
+        &self,
+        user: &str,
+        now: DateTime<Utc>,
+        urgency: Urgency,
+    ) -> AppResult<()> {
         let Some(sender) = self.sender else {
             return Ok(());
         };
@@ -67,7 +98,16 @@ impl Presence<'_> {
         let window_start = now - delta(COALESCE_WINDOW);
         let mut announcement: Option<Value> = None;
         for destination in self.destinations_of(&sender, user).await? {
-            if !throttle::claim(self.db, user, &destination, now, window_start).await? {
+            let may_send = match urgency {
+                Urgency::Immediate => {
+                    throttle::record_send(self.db, user, &destination, now).await?;
+                    true
+                }
+                Urgency::Coalesced => {
+                    throttle::claim(self.db, user, &destination, now, window_start).await?
+                }
+            };
+            if !may_send {
                 continue;
             }
             if announcement.is_none() {

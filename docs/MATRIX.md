@@ -683,10 +683,13 @@ tests/api/
   every 30 seconds moves an `online` user idle for 5 minutes to `unavailable`
   and one with no sync for 30 seconds to `offline`, and `presence_since` reads
   the changes of the users who share a room. `on_presence_changed` queues an
-  `m.presence` EDU for every server sharing a room with the user, at most one
-  per user per destination per 30 seconds (`matrix_presence_outbound`; a
-  change inside the window waits, the sweep flushes it, and a queued EDU is
-  replaced by a newer state). Inbound `m.presence` EDUs
+  `m.presence` EDU for every server sharing a room with the user. A change
+  of state or `status_msg` (an explicit set, a `set_presence` that changes
+  the state, or a sweep timeout) is queued at once; only an update that
+  changes nothing but activity is coalesced to at most one per user per
+  destination per 30 seconds (`matrix_presence_outbound`, whose window runs
+  from the last EDU sent; such an update inside the window waits and the
+  sweep flushes it). A queued EDU is replaced by a newer state. Inbound `m.presence` EDUs
   (`federation/edu/presence.rs`) are stored in `matrix_presence` for users on
   the origin who share a room with a local user, and wake those users; the
   sweep leaves remote users alone. `ephemeral/typing.rs` keeps one

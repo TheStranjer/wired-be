@@ -29,6 +29,7 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use tracing::debug;
 
+use self::outbound::Urgency;
 use crate::{
     config::MatrixConfig,
     error::AppResult,
@@ -209,6 +210,9 @@ impl<'a> Presence<'a> {
                 || row.status_msg != status
                 || row.currently_active != online
         });
+        let visible = previous
+            .as_ref()
+            .is_none_or(|row| row.state != state.as_str() || row.status_msg != status);
         let write = PresenceWrite {
             user_id: user,
             state: state.as_str(),
@@ -220,20 +224,20 @@ impl<'a> Presence<'a> {
         };
         matrix_presence::upsert(self.db, &write).await?;
         if changed {
-            self.announce(user, now).await?;
+            self.announce(user, now, Urgency::of(visible)).await?;
         }
         Ok(())
     }
 
     /// Tells the users who can see `user`'s presence, and other servers, that it changed at `now`.
-    async fn announce(&self, user: &str, now: DateTime<Utc>) -> AppResult<()> {
+    async fn announce(&self, user: &str, now: DateTime<Utc>, urgency: Urgency) -> AppResult<()> {
         let mut users = matrix_presence::peers(self.db, user, &self.config.server_name).await?;
         users.push(user.to_owned());
         self.notifier.notify(Wakeup {
             users,
             rooms: Vec::new(),
         });
-        self.on_presence_changed(user, now).await
+        self.on_presence_changed(user, now, urgency).await
     }
 
     /// The `m.presence` content of `user` at `now`.
@@ -338,7 +342,7 @@ impl<'a> Presence<'a> {
                 continue;
             };
             if matrix_presence::demote(self.db, &row.user_id, &row.state, target.as_str()).await? {
-                self.announce(&row.user_id, now).await?;
+                self.announce(&row.user_id, now, Urgency::Immediate).await?;
                 changed = changed.saturating_add(1);
             }
         }
