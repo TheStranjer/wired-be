@@ -81,6 +81,14 @@ const PEERS_SQL: &str = "SELECT DISTINCT theirs.user_id
         AND substr(theirs.user_id, strpos(theirs.user_id, ':') + 1) = $2
    ORDER BY theirs.user_id";
 
+/// [`room_mates`]: everyone joined to a room `$1` is joined to, `$1` included.
+const ROOM_MATES_SQL: &str = "SELECT DISTINCT theirs.user_id
+       FROM matrix_memberships mine
+       JOIN matrix_memberships theirs ON theirs.room_id = mine.room_id
+      WHERE mine.user_id = $1 AND mine.membership = 'join'
+        AND theirs.membership = 'join'
+   ORDER BY theirs.user_id";
+
 /// [`shares_room`]: whether the users `$1` and `$2` are joined to one room.
 const SHARES_ROOM_SQL: &str = "SELECT EXISTS (
     SELECT 1 FROM matrix_memberships mine
@@ -273,6 +281,22 @@ pub async fn peers<'e, E: PgExecutor<'e>>(
     let users = sqlx::query_scalar::<_, String>(PEERS_SQL)
         .bind(user_id)
         .bind(server_name)
+        .fetch_all(executor)
+        .await?;
+    Ok(users)
+}
+
+/// Everyone, local or remote, joined to a room `user_id` is joined to, them included.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn room_mates<'e, E: PgExecutor<'e>>(
+    executor: E,
+    user_id: &str,
+) -> AppResult<Vec<String>> {
+    let users = sqlx::query_scalar::<_, String>(ROOM_MATES_SQL)
+        .bind(user_id)
         .fetch_all(executor)
         .await?;
     Ok(users)

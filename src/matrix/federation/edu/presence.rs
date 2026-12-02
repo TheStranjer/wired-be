@@ -27,7 +27,8 @@ use crate::{
     config::MatrixConfig,
     error::AppResult,
     matrix::{
-        ephemeral::presence::PresenceState,
+        appservice::ephemeral::{presence_changed, wanted},
+        ephemeral::presence::{Presence, PresenceState},
         sync::notifier::{MatrixNotifier, Wakeup},
     },
     models::matrix_presence::{self, PresenceWrite},
@@ -100,11 +101,22 @@ impl PresenceHandler {
         content: &Value,
         now: DateTime<Utc>,
     ) -> Result<(), String> {
+        self.apply(origin, content, now).await.map(drop)
+    }
+
+    /// [`Self::receive`], returning the users whose presence changed.
+    async fn apply(
+        &self,
+        origin: &str,
+        content: &Value,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<String>, String> {
+        let mut changed = Vec::new();
         let Some(inbound) = &self.inbound else {
-            return Ok(());
+            return Ok(changed);
         };
         if !inbound.enabled {
-            return Ok(());
+            return Ok(changed);
         }
         let pushes = content
             .get("push")
@@ -119,12 +131,15 @@ impl PresenceHandler {
                 );
                 continue;
             };
-            inbound
+            let stored = inbound
                 .store(&entry, now)
                 .await
                 .map_err(|err| err.to_string())?;
+            if stored {
+                changed.push(entry.user_id.to_owned());
+            }
         }
-        Ok(())
+        Ok(changed)
     }
 }
 
@@ -132,14 +147,15 @@ impl Inbound {
     /// Stores `entry` and wakes the local users who share a room with its user.
     ///
     /// An entry about a user no local user shares a room with is dropped.
-    async fn store(&self, entry: &Entry<'_>, now: DateTime<Utc>) -> AppResult<()> {
+    /// Returns whether the stored presence changed.
+    async fn store(&self, entry: &Entry<'_>, now: DateTime<Utc>) -> AppResult<bool> {
         let watchers = matrix_presence::peers(&self.db, entry.user_id, &self.server_name).await?;
         if watchers.is_empty() {
             debug!(
                 user = entry.user_id,
                 "ignored presence nobody here shares a room with"
             );
-            return Ok(());
+            return Ok(false);
         }
         let previous = matrix_presence::get(&self.db, entry.user_id).await?;
         let state = entry.state.as_str();
@@ -164,19 +180,45 @@ impl Inbound {
                 rooms: Vec::new(),
             });
         }
-        Ok(())
+        Ok(changed)
     }
 }
 
 impl EduHandler for PresenceHandler {
     fn handle_edu<'a>(
         &'a self,
-        _state: &'a AppState,
+        state: &'a AppState,
         origin: &'a str,
         content: &'a Value,
     ) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move { self.receive(origin, content, Utc::now()).await })
+        Box::pin(async move {
+            let now = Utc::now();
+            let changed = self.apply(origin, content, now).await?;
+            push_to_app_services(state, &changed, now).await
+        })
     }
+}
+
+/// Queues the presence of the remote `users` for the application services that want it.
+async fn push_to_app_services(
+    state: &AppState,
+    users: &[String],
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    let Some(presence) = Presence::from_state(state) else {
+        return Ok(());
+    };
+    let Some(registry) = presence.app_services.filter(|registry| wanted(registry)) else {
+        return Ok(());
+    };
+    for user in users {
+        let content = presence
+            .content_of(user, now)
+            .await
+            .map_err(|err| err.to_string())?;
+        presence_changed(&state.db, registry, user, &content).await;
+    }
+    Ok(())
 }
 
 /// The server part of the Matrix user ID `user_id`, or `None` when it is not one.

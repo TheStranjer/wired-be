@@ -200,7 +200,9 @@ pub fn periodic_jobs() -> Vec<PeriodicJob> {
 /// ([`KIND_SWEEP`](crate::matrix::ephemeral::presence::KIND_SWEEP)) and typing
 /// sweep ([`KIND_SWEEP`](crate::matrix::ephemeral::typing::KIND_SWEEP)),
 /// sent-event transaction sweep
-/// ([`KIND_SWEEP`](crate::matrix::client::send::KIND_SWEEP)) and the daily
+/// ([`KIND_SWEEP`](crate::matrix::client::send::KIND_SWEEP)), application
+/// service send sweep
+/// ([`KIND_SWEEP`](crate::matrix::appservice::send::KIND_SWEEP)) and the daily
 /// push-action cleanup
 /// ([`KIND_CLEANUP`](crate::matrix::push::actions::KIND_CLEANUP)), on
 /// `matrix_background`. [`serve`](crate::serve) schedules only the
@@ -213,6 +215,7 @@ fn protocol_jobs() -> Vec<PeriodicJob> {
         crate::matrix::ephemeral::typing::sweep_job(),
         crate::matrix::client::send::sweep_job(),
         crate::matrix::push::actions::cleanup_job(),
+        crate::matrix::appservice::send::sweep_job(),
     ]
 }
 

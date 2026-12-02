@@ -21,7 +21,10 @@ use tracing::debug;
 use super::{EduHandler, applies_to, queue_to_room};
 use crate::{
     error::AppResult,
-    matrix::ephemeral::typing::{MAX_TIMEOUT, start_typing, stop_typing, wake_rooms},
+    matrix::{
+        appservice::ephemeral::typing_changed,
+        ephemeral::typing::{MAX_TIMEOUT, start_typing, stop_typing, wake_rooms},
+    },
     state::AppState,
 };
 
@@ -116,6 +119,7 @@ async fn receive(state: &AppState, origin: &str, content: &Value) -> Result<(), 
         "stored a remote typing state"
     );
     if changed && let Some(matrix) = state.matrix.as_deref() {
+        typing_changed(state, &typing.room_id).await;
         wake_rooms(&matrix.notifier, vec![typing.room_id]);
     }
     Ok(())

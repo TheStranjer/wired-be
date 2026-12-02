@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use crate::{
     error::AppError,
     matrix::{
+        appservice,
         auth::MatrixUser,
         ephemeral::{
             presence::{Presence, PresenceState},
@@ -191,6 +192,7 @@ async fn put_typing(
         typing::on_typing_changed(&state, &room_id, &user_id, body.typing).await;
     }
     if changed {
+        appservice::ephemeral::typing_changed(&state, &room_id).await;
         typing::wake_rooms(notifier, vec![room_id]);
     }
     Ok(Json(json!({})))

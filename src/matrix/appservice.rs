@@ -6,15 +6,21 @@
 //! them at startup, and [`MatrixState`](crate::matrix::state_handle::MatrixState)
 //! holds the result. Client authentication ([`crate::matrix::auth`]),
 //! registration, login and the exclusivity checks read it, and [`account`]
-//! creates the services' users. No events are pushed to a service yet.
+//! creates the services' users. Events and ephemeral data are pushed to a
+//! service with a `url`: [`push`] and [`ephemeral`] queue them for the services
+//! [`interest`] picks, and [`send`] delivers the queue.
 //!
 //! The format is the "Registration" section of
 //! `../matrix-spec/content/application-service-api.md`.
 
 pub mod account;
+pub mod ephemeral;
+pub mod interest;
 mod namespace;
 mod parse;
+pub mod push;
 mod registry;
+pub mod send;
 
 use std::fmt;
 
@@ -22,6 +28,7 @@ use url::Url;
 
 use crate::config::Toggle;
 
+use self::interest::RoomFacts;
 pub use self::{
     namespace::{Namespace, Namespaces},
     registry::{AppServiceError, AppServiceRegistry},
@@ -108,6 +115,28 @@ impl AppService {
     #[must_use]
     pub fn is_exclusive_room(&self, room_id: &str) -> bool {
         namespace::is_exclusive(&self.namespaces.rooms, room_id)
+    }
+
+    /// Whether the service follows the room, by its ID, aliases or members.
+    #[must_use]
+    pub fn follows_room(&self, room: &RoomFacts) -> bool {
+        self.is_interested_in_room(&room.room_id)
+            || room
+                .aliases
+                .iter()
+                .any(|alias| self.is_interested_in_alias(alias))
+            || room
+                .members
+                .iter()
+                .any(|member| self.is_interested_in_user(member))
+    }
+
+    /// Whether the service is sent an event of `room`.
+    ///
+    /// `users` are the event's sender and, for a membership event, its target.
+    #[must_use]
+    pub fn follows_event(&self, room: &RoomFacts, users: &[&str]) -> bool {
+        users.iter().any(|user| self.is_interested_in_user(user)) || self.follows_room(room)
     }
 }
 

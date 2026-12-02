@@ -34,6 +34,8 @@ pub mod user_directory;
 pub mod versions;
 
 #[cfg(test)]
+mod appservice_push_tests;
+#[cfg(test)]
 mod appservice_tests;
 #[cfg(test)]
 mod suspension_tests;

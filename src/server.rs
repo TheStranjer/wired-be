@@ -125,6 +125,8 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
     let state = with_matrix(state).await?;
     #[cfg(feature = "matrix")]
     crate::matrix::federation::sender::resume_pending(&state).await;
+    #[cfg(feature = "matrix")]
+    crate::matrix::appservice::send::resume_pending(&state).await;
     let listener = TcpListener::bind(state.config.bind_addr).await?;
     info!(addr = %state.config.bind_addr, "listening");
     let registry = Arc::new(job_registry(&state.config));
