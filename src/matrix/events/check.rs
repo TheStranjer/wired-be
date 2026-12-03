@@ -14,6 +14,10 @@
 //!    at all, or only an invite or knock stub): this server has no state to be
 //!    stale against.
 //!
+//! Our own join of a room whose state is partial passes check 1 only
+//! ([`check_against_auth_events`]): the state it would be checked against
+//! lacks members the rules read.
+//!
 //! [`check_event`] never fetches from federation: an auth event that is not
 //! stored is a rejection. It does not log: the persist step logs every
 //! verdict once, as an `event_persisted` line (see [`crate::matrix::telemetry`]).
@@ -191,6 +195,41 @@ async fn current_state(db: &PgPool, room_id: &str) -> AppResult<StateMap> {
     Ok(state)
 }
 
+/// Reads `pdu` and runs check 1: the parsed event, or the verdict that rejects it.
+async fn first_check(
+    db: &PgPool,
+    version: SupportedRoomVersion,
+    pdu: &IncomingPdu<'_>,
+) -> AppResult<Result<AuthEvent, Verdict>> {
+    let event = match AuthEvent::from_pdu(pdu.event_id, pdu.json, false) {
+        Ok(event) => event,
+        Err(failure) => {
+            return Ok(Err(Verdict::Rejected {
+                reason: blame(&failure)?,
+            }));
+        }
+    };
+    let failed = check_own_auth_events(db, version, pdu, &event).await?;
+    Ok(failed.map_or(Ok(event), |reason| Err(Verdict::Rejected { reason })))
+}
+
+/// Decides on `pdu` by check 1 alone: against the events its own `auth_events` name.
+///
+/// For an event whose room state is known to be incomplete (our own join of a
+/// partial-state room): checks 2 and 3 would refuse it for want of state.
+///
+/// # Errors
+///
+/// As [`check_event`].
+pub async fn check_against_auth_events(
+    db: &PgPool,
+    version: SupportedRoomVersion,
+    pdu: &IncomingPdu<'_>,
+) -> AppResult<Verdict> {
+    let checked = first_check(db, version, pdu).await?;
+    Ok(checked.err().unwrap_or(Verdict::Accepted))
+}
+
 /// Runs the checks in order and returns the verdict, without logging it.
 async fn decide(
     db: &PgPool,
@@ -198,17 +237,10 @@ async fn decide(
     pdu: &IncomingPdu<'_>,
     context: &EventContext,
 ) -> AppResult<Verdict> {
-    let event = match AuthEvent::from_pdu(pdu.event_id, pdu.json, false) {
+    let event = match first_check(db, version, pdu).await? {
         Ok(event) => event,
-        Err(failure) => {
-            return Ok(Verdict::Rejected {
-                reason: blame(&failure)?,
-            });
-        }
+        Err(rejected) => return Ok(rejected),
     };
-    if let Some(reason) = check_own_auth_events(db, version, pdu, &event).await? {
-        return Ok(Verdict::Rejected { reason });
-    }
     if let Err(failure) = check_auth(version, &event, &context.state_before, db).await {
         return Ok(Verdict::Rejected {
             reason: blame(&failure)?,
