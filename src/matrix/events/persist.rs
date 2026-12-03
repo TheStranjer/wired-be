@@ -1,7 +1,7 @@
 //! The persist pipeline's entry point: check an event, store it, wake the waiters.
 //!
 //! Every local send and every received federation event goes through
-//! [`persist_event`], which runs the pipeline's three steps in order:
+//! [`persist_event`], which runs the pipeline's steps in order:
 //!
 //! 1. [`compute_context`] gives the state before the event, and
 //!    [`check_event`] decides whether it is accepted, rejected or
@@ -10,6 +10,10 @@
 //! 2. [`write`] stores the event and every consequence in one transaction
 //!    under a per-room advisory lock, so the events of one room persist one at
 //!    a time across processes.
+//!    A live event is evaluated against the local members' push rules before
+//!    the transaction ([`evaluate_new_event`]), and the transaction stores its
+//!    push actions, so `/sync` sees the event and its unread counts together. A
+//!    failed evaluation is logged and the event is stored without them.
 //!    The same transaction indexes the event's `m.relates_to` in
 //!    `matrix_event_relations` (see the `relation` submodule).
 //!    The same transaction applies redactions (see the `redact` submodule): a
@@ -18,11 +22,8 @@
 //! 3. After the commit the room's joined local users, and the target of a
 //!    membership event, are woken through the
 //!    [`MatrixNotifier`](crate::matrix::sync::notifier::MatrixNotifier).
-//!    For a join, step 6 runs first, so a woken `/sync` sees its changes.
-//! 4. A live event is queued for push evaluation on `matrix_background`
-//!    ([`schedule`](crate::matrix::push::actions::schedule)), not evaluated
-//!    inline, so a send stays fast.
-//! 5. A live event sent by a local user is queued for the room's other
+//!    For a join, step 5 runs first, so a woken `/sync` sees its changes.
+//! 4. A live event sent by a local user is queued for the room's other
 //!    servers (`fanout`), and so is a membership event another server sent
 //!    through `send_join` or `send_leave` ([`Dispatch::OnBehalfOfSender`]), to
 //!    every server but its sender's. An event with [`Dispatch::Withheld`] is
@@ -30,7 +31,7 @@
 //!    A live event, local or remote, is also queued for the application
 //!    services interested in it
 //!    ([`appservice::push`](crate::matrix::appservice::push)).
-//! 6. A live event that makes a user join the room updates the device lists
+//! 5. A live event that makes a user join the room updates the device lists
 //!    (the `devices` submodule): the servers the join brings in learn a local
 //!    joiner's devices, and a remote user who newly shares a room with a
 //!    local user is refetched and reported as changed.
@@ -68,6 +69,7 @@ use std::{collections::BTreeSet, time::Instant};
 use ruma::{CanonicalJsonValue, OwnedEventId, events::StateEventType};
 use serde_json::Value;
 use sqlx::PgPool;
+use tracing::warn;
 
 use super::{
     builder::Pdu,
@@ -78,7 +80,10 @@ use crate::{
     error::{AppError, AppResult},
     matrix::{
         appservice::push::{Subject, event_committed},
-        push::actions::schedule as schedule_push,
+        push::{
+            actions::{Evaluation, evaluate_new_event},
+            evaluate::EventToEvaluate,
+        },
         room_version::SupportedRoomVersion,
         state::StateMap,
         state_handle::MatrixState,
@@ -317,6 +322,32 @@ async fn wakeup_for(job: &Job<'_>) -> AppResult<Wakeup> {
     })
 }
 
+/// The push actions a live event is to be stored with; none for any other event.
+///
+/// A failed evaluation costs a log line and the event's push actions, never
+/// the event.
+async fn push_actions_of(job: &Job<'_>) -> Evaluation {
+    if !job.live() {
+        return Evaluation::default();
+    }
+    let server = job.matrix.signing_key.server_name.as_str();
+    let event = EventToEvaluate {
+        sender: job.fields.sender,
+        json: job.json,
+    };
+    evaluate_new_event(&job.state.db, server, &job.pdu.room_id, event)
+        .await
+        .unwrap_or_else(|error| {
+            warn!(
+                room_id = %job.pdu.room_id,
+                event_id = %job.pdu.event_id,
+                %error,
+                "push evaluation failed; storing the event without push actions"
+            );
+            Evaluation::default()
+        })
+}
+
 /// Wakes the waiters of a committed event that moved the room.
 ///
 /// A failure costs a log line: the event is stored either way, and a waiter
@@ -496,7 +527,9 @@ async fn persist_from(
         context: &context,
         verdict: &verdict,
     };
-    let Some(stream_ordering) = write::write(&job).await? else {
+    // Evaluated before the room lock is taken; boxed to keep this future small.
+    let push_actions = Box::pin(push_actions_of(&job)).await;
+    let Some(stream_ordering) = write::write(&job, &push_actions).await? else {
         log_outcome(pdu, EventOutcome::Duplicate, None, started);
         return Ok(PersistOutcome::AlreadyKnown);
     };
@@ -506,7 +539,6 @@ async fn persist_from(
     devices::after_join(&job).await;
     notify(&job).await;
     if job.live() {
-        schedule_push(state, &pdu.event_id).await;
         let subject = Subject {
             room_id: &pdu.room_id,
             event_id: &pdu.event_id,

@@ -92,6 +92,24 @@ impl Actions {
     }
 }
 
+/// What the evaluation reads of an event, which need not be stored yet.
+#[derive(Clone, Copy, Debug)]
+pub struct EventToEvaluate<'a> {
+    /// The user ID that sent the event.
+    pub sender: &'a str,
+    /// The whole PDU.
+    pub json: &'a Value,
+}
+
+impl<'a> From<&'a MatrixEvent> for EventToEvaluate<'a> {
+    fn from(stored: &'a MatrixEvent) -> Self {
+        Self {
+            sender: &stored.sender,
+            json: &stored.json,
+        }
+    }
+}
+
 /// Evaluates `event` in `room_id` for every local joined member except its sender.
 ///
 /// `server_name` is this server's name, which decides which members are local.
@@ -106,7 +124,7 @@ impl Actions {
 pub async fn evaluate_for_room(
     db: &PgPool,
     server_name: &str,
-    event: &MatrixEvent,
+    event: EventToEvaluate<'_>,
     room_id: &str,
 ) -> Result<Vec<(OwnedUserId, Actions)>, MatrixError> {
     let counts = queries::member_counts(db, room_id, server_name).await?;
@@ -118,14 +136,14 @@ pub async fn evaluate_for_room(
         );
         return Ok(Vec::new());
     }
-    let members = queries::local_members(db, room_id, server_name, &event.sender).await?;
-    let power = power::load(db, room_id, &event.sender).await?;
+    let members = queries::local_members(db, room_id, server_name, event.sender).await?;
+    let power = power::load(db, room_id, event.sender).await?;
     let room = RoomContext {
         room_id: room_id.to_owned(),
         member_count: counts.joined,
         power,
     };
-    let mut matcher = Matcher::new(&event.json, &event.sender, &room);
+    let mut matcher = Matcher::new(event.json, event.sender, &room);
     evaluate_members(db, &mut matcher, &members).await
 }
 

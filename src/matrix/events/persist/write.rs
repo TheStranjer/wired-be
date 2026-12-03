@@ -3,8 +3,8 @@
 //! [`write`] stores the event, the state group after it and its
 //! `matrix_event_state` row; for an event that moves the room it also updates
 //! the forward extremities, recomputes the room's current state and applies
-//! the difference to the current-state and membership tables. All of it
-//! commits together or not at all.
+//! the difference to the current-state and membership tables, and it stores the
+//! event's push actions. All of it commits together or not at all.
 //!
 //! State resolution reads through the pool, which cannot see this
 //! transaction's uncommitted event. When the event is a state event and the
@@ -22,6 +22,7 @@ use crate::{
     error::{AppError, AppResult},
     matrix::{
         events::context::state_after,
+        push::actions::Evaluation,
         state::{StateMap, diff_maps},
     },
     models::{
@@ -257,9 +258,10 @@ async fn advance_room(
 
 /// Writes the event and its consequences in one transaction under the room lock.
 ///
-/// Returns the event's stream position, or `None` when it is already stored,
-/// in which case nothing was written.
-pub(super) async fn write(job: &Job<'_>) -> AppResult<Option<i64>> {
+/// `push_actions` are stored with the event, at its position. Returns the
+/// event's stream position, or `None` when it is already stored, in which case
+/// nothing was written.
+pub(super) async fn write(job: &Job<'_>, push_actions: &Evaluation) -> AppResult<Option<i64>> {
     let mut tx = job.state.db.begin().await?;
     lock_room(&mut tx, &job.pdu.room_id).await?;
     let extremities = if job.live() {
@@ -284,6 +286,10 @@ pub(super) async fn write(job: &Job<'_>) -> AppResult<Option<i64>> {
             advance_room(&mut tx, job, ids, &after).await?;
         }
     }
+    let (event_id, room_id) = (&job.pdu.event_id, &job.pdu.room_id);
+    push_actions
+        .store(&mut tx, event_id, room_id, stream_ordering)
+        .await?;
     tx.commit().await?;
     Ok(Some(stream_ordering))
 }

@@ -1,8 +1,9 @@
 //! The `matrix_event_push_actions` table: which events notify which local users.
 //!
-//! The push job writes a row with [`insert`] for every local member an event
-//! notifies or highlights. `/sync` reads [`unread_counts`]; `GET /notifications`
-//! reads [`list`]; a daily job calls [`delete_older_than`].
+//! The persist pipeline writes a row with [`insert`], in the transaction that
+//! stores the event, for every local member it notifies or highlights. `/sync`
+//! reads [`unread_counts`]; `GET /notifications` reads [`list`]; a daily job
+//! calls [`delete_older_than`].
 //!
 //! A row is unread while its `stream_ordering` is after the user's latest
 //! `m.read` or `m.read.private` receipt in the room (compared by the stream
