@@ -150,6 +150,7 @@ pub async fn build_invited_rooms(ctx: &SyncContext<'_>) -> Result<Map<String, Va
         memberships: &["invite"],
         after: ctx.since.map_or(0, |since| position(since.rooms)),
         up_to: position(ctx.now.rooms),
+        include_forgotten: false,
     };
     let mut rooms = Map::new();
     for row in changed_in_range(&ctx.state.db, &range).await? {

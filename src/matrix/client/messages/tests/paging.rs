@@ -3,7 +3,7 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::paging_support::{Timeline, World, chunk_ids, encode, state_ids};
+use super::paging_support::{ROOM, Timeline, World, chunk_ids, encode, state_ids};
 use crate::{
     matrix::{
         client::messages::{page_limit, parse_direction},
@@ -13,6 +13,7 @@ use crate::{
     models::{
         matrix_event::{Direction, MatrixEvent},
         matrix_filter,
+        matrix_room_state::forget_room,
     },
 };
 
@@ -418,6 +419,26 @@ async fn a_former_member_sees_history_up_to_their_leave() {
         ids(&["carol_leave", "m2", "m1", "carol_join"]),
         "nothing after the leave"
     );
+}
+
+/// A former member who forgets the room can no longer page it.
+#[tokio::test]
+async fn a_forgotten_room_cannot_be_paged() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = World::new(db.pool()).await;
+    let mut room = world.room(db.pool(), None).await;
+    let carol = world.who("carol");
+    let _join = room.member("carol_join", &carol, &carol, "join").await;
+    let _before = alice_says(&world, &mut room, &["m1"]).await;
+    let _leave = room.member("carol_leave", &carol, &carol, "leave").await;
+
+    let readable = world.get(&world.carol.token, "dir=b").await;
+    let forgot = forget_room(db.pool(), ROOM, &carol).await.expect("forgets");
+    let refused = world.get(&world.carol.token, "dir=b").await;
+
+    assert_eq!(readable.0, StatusCode::OK, "left: {}", readable.1);
+    assert!(forgot, "the left room was forgotten");
+    assert_rejected(&refused, StatusCode::FORBIDDEN, "M_FORBIDDEN");
 }
 
 /// Hidden events are skipped across batches, up to five of them per request.

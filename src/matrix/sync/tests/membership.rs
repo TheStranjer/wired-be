@@ -276,22 +276,27 @@ async fn include_leave_lists_left_rooms_on_an_initial_sync_only_when_asked() {
 }
 
 #[tokio::test]
-async fn a_forgotten_room_is_never_listed() {
+async fn a_forgotten_room_is_listed_by_incremental_syncs_only() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let world = world(db.pool()).await;
     let bob = world.bob.mxid.clone();
     let room = world.room().await;
     let _join = world.join(&room, &bob).await;
     let first = ok_sync(&world.state, &world.bob, None, "").await;
-    let _leave = member_event(&world, &room, &bob, "leave").await;
+    let leave = member_event(&world, &room, &bob, "leave").await;
     let forgot = forget_room(db.pool(), &room.id, &bob)
         .await
         .expect("forgets");
     assert!(forgot, "the left room was forgotten");
 
-    let incremental = ok_sync(&world.state, &world.bob, Some(&next_batch(&first)), "").await;
-    assert_eq!(incremental["rooms"]["leave"], json!({}), "incremental");
     let filter = filter_query(&json!({"room": {"include_leave": true}}));
+    let since = next_batch(&first);
+    let incremental = ok_sync(&world.state, &world.bob, Some(&since), &filter).await;
+    assert_eq!(
+        left_timeline_ids(&incremental, &room),
+        vec![leave],
+        "the leave since the token"
+    );
     let initial = ok_sync(&world.state, &world.bob, None, &filter).await;
     assert_eq!(initial["rooms"]["leave"], json!({}), "initial");
 }

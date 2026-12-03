@@ -11,8 +11,9 @@
 //! Refused:
 //! - any send by a suspended account (403 `M_USER_SUSPENDED`; it may still
 //!   redact its own events);
-//! - a state event type (400 `M_INVALID_PARAM`; those belong on the state
-//!   endpoint), and `m.room.redaction` (it has its own endpoint);
+//! - `m.room.create` and `m.room.member` (400 `M_INVALID_PARAM`; their auth
+//!   rules need a `state_key`, so they belong on the state endpoint), and
+//!   `m.room.redaction` (it has its own endpoint);
 //! - an event whose whole PDU, signatures included, is over
 //!   [`MAX_PDU_BYTES`] (413 `M_TOO_LARGE`);
 //! - an event the room's auth rules reject (403 `M_FORBIDDEN` with the
@@ -20,6 +21,10 @@
 //!
 //! An application service may set an event's `origin_server_ts` with `?ts=`
 //! (see `request_clock`); the event still goes at the tip of the room.
+//!
+//! Any other type is accepted, including one usually set as state such as
+//! `m.room.join_rules`: the event has no `state_key`, so it leaves the room's
+//! state alone (as Synapse).
 //!
 //! `m.room.encrypted` is an ordinary message type with opaque content. Sends
 //! count against the message bucket, [`MATRIX_MESSAGE`]. Two retries that
@@ -73,26 +78,8 @@ pub const MAX_PDU_BYTES: usize = 65_536;
 /// size can be read; the fields around the content are well under this.
 const NEAR_LIMIT_MARGIN: usize = 8_192;
 
-/// The event types that are state events: they are set through the state endpoint.
-const STATE_TYPES: &[&str] = &[
-    "m.room.create",
-    "m.room.member",
-    "m.room.power_levels",
-    "m.room.join_rules",
-    "m.room.history_visibility",
-    "m.room.guest_access",
-    "m.room.name",
-    "m.room.topic",
-    "m.room.avatar",
-    "m.room.canonical_alias",
-    "m.room.encryption",
-    "m.room.server_acl",
-    "m.room.tombstone",
-    "m.room.third_party_invite",
-    "m.room.pinned_events",
-    "m.space.child",
-    "m.space.parent",
-];
+/// The event types whose auth rules need a `state_key`: only the state endpoint sets them.
+const STATE_KEY_TYPES: &[&str] = &["m.room.create", "m.room.member"];
 
 /// The send area's routes.
 ///
@@ -108,7 +95,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
 
 /// Refuses an event type that does not belong on this endpoint.
 fn check_type(event_type: &str) -> Result<(), MatrixError> {
-    if STATE_TYPES.contains(&event_type) {
+    if STATE_KEY_TYPES.contains(&event_type) {
         return Err(MatrixError::invalid_param(&format!(
             "{event_type} is a state event type: set it with the state endpoint"
         )));

@@ -1,17 +1,19 @@
 //! Membership rows that changed within a stream range, for `/sync`.
 //!
 //! `rooms.invite` and `rooms.leave` list the rooms where the user's current
-//! membership event was persisted after the client's position. A room the user
-//! forgot is never listed: forgetting hides it from every sync.
+//! membership event was persisted after the client's position. The caller says
+//! whether rooms the user forgot count: as in Synapse, forgetting hides a room
+//! from initial syncs, while an incremental sync still reports a leave in its
+//! range.
 
 use sqlx::PgExecutor;
 
 use super::matrix_room_state::MatrixMembership;
 use crate::error::AppResult;
 
-/// [`changed_in_range`]: the user's unforgotten memberships set in `($3, $4]`.
+/// [`changed_in_range`]: the user's memberships set in `($3, $4]`; `$5` keeps forgotten ones.
 const CHANGED_SQL: &str = "SELECT * FROM matrix_memberships
-     WHERE user_id = $1 AND membership = ANY($2::text[]) AND NOT forgotten
+     WHERE user_id = $1 AND membership = ANY($2::text[]) AND ($5 OR NOT forgotten)
        AND stream_ordering > $3 AND stream_ordering <= $4
   ORDER BY stream_ordering, room_id";
 
@@ -26,6 +28,8 @@ pub struct MembershipRange<'a> {
     pub after: i64,
     /// The last stream position of the range.
     pub up_to: i64,
+    /// Whether rooms the user forgot count.
+    pub include_forgotten: bool,
 }
 
 /// The user's memberships of the wanted kinds whose event is in the range, oldest first.
@@ -42,6 +46,7 @@ pub async fn changed_in_range<'e, E: PgExecutor<'e>>(
         .bind(range.memberships)
         .bind(range.after)
         .bind(range.up_to)
+        .bind(range.include_forgotten)
         .fetch_all(executor)
         .await?;
     Ok(rows)
@@ -69,14 +74,19 @@ mod tests {
         .expect("the membership inserts");
     }
 
-    /// The room IDs of the memberships in the range.
-    async fn rooms(pool: &sqlx::PgPool, wanted: &[&str], after: i64, up_to: i64) -> Vec<String> {
-        let range = MembershipRange {
+    /// A range over `@bob:example.test`'s memberships, forgotten rooms left out.
+    fn range<'a>(wanted: &'a [&'a str], after: i64, up_to: i64) -> MembershipRange<'a> {
+        MembershipRange {
             user_id: "@bob:example.test",
             memberships: wanted,
             after,
             up_to,
-        };
+            include_forgotten: false,
+        }
+    }
+
+    /// The room IDs of the memberships in the range.
+    async fn rooms(pool: &sqlx::PgPool, range: MembershipRange<'_>) -> Vec<String> {
         changed_in_range(pool, &range)
             .await
             .expect("the range reads")
@@ -85,9 +95,9 @@ mod tests {
             .collect()
     }
 
-    /// Only the wanted memberships inside the range, oldest first, and not forgotten ones.
+    /// Only the wanted memberships inside the range, oldest first; forgotten ones when asked.
     #[tokio::test]
-    async fn the_range_holds_wanted_unforgotten_memberships_oldest_first() {
+    async fn the_range_holds_wanted_memberships_oldest_first() {
         let db = test_db().await.expect("test database slot");
         let pool = db.pool();
         insert(pool, "!late:example.test", "invite", 30).await;
@@ -101,22 +111,31 @@ mod tests {
         assert!(forgot, "the left room was forgotten");
 
         assert_eq!(
-            rooms(pool, &["invite"], 0, 100).await,
+            rooms(pool, range(&["invite"], 0, 100)).await,
             ["!early:example.test", "!late:example.test"],
             "invites by position"
         );
         assert_eq!(
-            rooms(pool, &["leave", "ban"], 0, 100).await,
+            rooms(pool, range(&["leave", "ban"], 0, 100)).await,
             ["!left:example.test"],
             "the forgotten room is left out"
         );
+        let everything = MembershipRange {
+            include_forgotten: true,
+            ..range(&["leave", "ban"], 0, 100)
+        };
         assert_eq!(
-            rooms(pool, &["invite"], 10, 29).await,
+            rooms(pool, everything).await,
+            ["!left:example.test", "!forgotten:example.test"],
+            "the forgotten room counts when asked"
+        );
+        assert_eq!(
+            rooms(pool, range(&["invite"], 10, 29)).await,
             Vec::<String>::new(),
             "the start is exclusive and the end inclusive"
         );
         assert_eq!(
-            rooms(pool, &["invite"], 10, 30).await,
+            rooms(pool, range(&["invite"], 10, 30)).await,
             ["!late:example.test"],
             "the end position is included"
         );

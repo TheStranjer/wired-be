@@ -3,7 +3,9 @@
 //! A room is listed when the user's membership is `leave` (they left, were
 //! kicked or rejected an invite) or `ban` and the member event was persisted
 //! after the client's position. An initial sync lists them only when the
-//! filter asks for `include_leave`. A room the user forgot is never listed.
+//! filter asks for `include_leave`, and leave out the rooms the user forgot;
+//! an incremental sync lists a leave in its range whether or not the room was
+//! forgotten since.
 //!
 //! Each room has the `timeline` up to and including the member event, and the
 //! `state` at that point as [`build_joined_rooms`] would
@@ -152,6 +154,7 @@ pub async fn build_left_rooms(ctx: &SyncContext<'_>) -> Result<Map<String, Value
         memberships: &["leave", "ban"],
         after: ctx.since.map_or(0, |since| position(since.rooms)),
         up_to: position(ctx.now.rooms),
+        include_forgotten: ctx.since.is_some(),
     };
     for row in changed_in_range(&ctx.state.db, &range).await? {
         if !ctx.filter.room.matches_room(&row.room_id) {
