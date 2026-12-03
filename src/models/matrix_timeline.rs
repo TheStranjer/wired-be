@@ -59,7 +59,10 @@ const GAP_FROM_SQL: &str = "SELECT EXISTS (
        AND EXISTS (
            SELECT 1 FROM matrix_event_edges g
             WHERE g.event_id = e.event_id
-              AND NOT EXISTS (SELECT 1 FROM matrix_events p WHERE p.event_id = g.prev_event_id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM matrix_events p
+                   WHERE p.event_id = g.prev_event_id AND NOT p.outlier
+              )
        )
 )";
 
@@ -163,7 +166,8 @@ pub async fn page<'e, E: PgExecutor<'e>>(
 /// Whether an event of `room_id` stamped at or after `ts` has a prev event this server lacks.
 ///
 /// Such an event sits next to a gap in the history: events that belong
-/// before it may be missing. Outliers and rejected events do not count.
+/// before it may be missing. A prev held only as an outlier is lacking too.
+/// Outliers and rejected events do not count as events next to a gap.
 ///
 /// # Errors
 ///
@@ -464,6 +468,23 @@ mod tests {
         let gap = has_gap_from(pool, ROOM, 0).await.expect("reads");
 
         assert!(!gap, "every prev is stored");
+    }
+
+    #[tokio::test]
+    async fn a_prev_that_is_only_an_outlier_is_a_gap() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        put_after(pool, "$first", 10, &[]).await;
+        put_after(pool, "$second", 20, &["$first".to_owned()]).await;
+        sqlx::query("UPDATE matrix_events SET outlier = true WHERE event_id = '$first'")
+            .execute(pool)
+            .await
+            .map(drop)
+            .expect("the event becomes an outlier");
+
+        let gap = has_gap_from(pool, ROOM, 0).await.expect("reads");
+
+        assert!(gap, "history before the second event is missing");
     }
 
     #[test]

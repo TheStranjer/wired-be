@@ -93,8 +93,8 @@ async fn stage(job: &Job<'_>) -> AppResult<()> {
 /// Stores the event row and returns its stream position.
 ///
 /// `None` when the event is already stored. A stored outlier is promoted
-/// instead when the event does not arrive as an outlier itself, and keeps its
-/// position.
+/// instead when the event does not arrive as an outlier itself. It keeps its
+/// position, unless the event is backfilled: then it takes a negative one.
 async fn store_event(conn: &mut PgConnection, job: &Job<'_>) -> AppResult<Option<i64>> {
     let new = new_event(job, job.opts.outlier);
     let inserted = if job.opts.backfilled {
@@ -113,6 +113,7 @@ async fn store_event(conn: &mut PgConnection, job: &Job<'_>) -> AppResult<Option
         rejected_reason: new.rejected_reason,
         soft_failed: new.soft_failed,
         topological_ordering: new.topological_ordering,
+        backfilled: job.opts.backfilled,
     };
     let promoted = matrix_event::promote_outlier(&mut *conn, &promotion).await?;
     Ok(promoted.map(|row| row.stream_ordering))

@@ -370,6 +370,7 @@ mod tests {
             rejected_reason: None,
             soft_failed: false,
             topological_ordering: 1,
+            backfilled: false,
         };
         let promoted = matrix_event::promote_outlier(&mut conn, &promotion)
             .await
