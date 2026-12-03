@@ -23,7 +23,9 @@
 //! 6. the room is recorded with its version, the auth chain and then the state
 //!    are persisted as outliers, each after its own auth events, and the join
 //!    is persisted as an ordinary event whose state before it is the returned
-//!    state (module `store`). A retry checks again the events an earlier
+//!    state (module `store`). A full state must also allow the join; a partial
+//!    one may lack members the rules read, so the join is then authorised
+//!    against its own `auth_events`. A retry checks again the events an earlier
 //!    attempt stored as rejected, and a failed attempt leaves no room record.
 //!
 //! A server that is down, answers with an error or sends unusable data is

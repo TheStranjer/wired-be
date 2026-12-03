@@ -28,7 +28,10 @@
 //!
 //! A partial join (the members were left out) marks the room
 //! `partial_state` right after recording it, with the servers the answer
-//! named, so that the join's own fan-out already reaches them.
+//! named, so that the join's own fan-out already reaches them. Its state is
+//! known to be incomplete, so the join is authorised against its own
+//! `auth_events` instead (as Synapse does); it still takes the returned
+//! state as its context.
 
 use std::collections::HashSet;
 
@@ -50,6 +53,7 @@ use crate::{
             context::EventContext,
             persist::{
                 Dispatch, PersistOptions, PersistOutcome, persist_event, persist_with_context,
+                persist_with_partial_state,
             },
         },
         room_version::SupportedRoomVersion,
@@ -147,6 +151,10 @@ fn state_map(state: &[Pdu], rejected: &HashSet<String>) -> Result<StateMap, Fail
 }
 
 /// Persists the join with `before` as the state before it.
+///
+/// A full state also authorises the join. A partial one cannot (it lacks,
+/// say, the member who authorised a restricted join), so the join is then
+/// checked against its own `auth_events`, all of them in the auth chain.
 async fn persist_join(
     state: &AppState,
     accepted: &Accepted,
@@ -157,17 +165,16 @@ async fn persist_join(
         state_before_group: None,
         prev_state_groups: Vec::new(),
     };
-    let outcome = persist_with_context(
-        state,
-        accepted.version,
-        &accepted.join,
-        PersistOptions {
-            dispatch: Dispatch::Withheld,
-            ..PersistOptions::default()
-        },
-        Some(context),
-    )
-    .await
+    let options = PersistOptions {
+        dispatch: Dispatch::Withheld,
+        ..PersistOptions::default()
+    };
+    let (version, join) = (accepted.version, &accepted.join);
+    let outcome = if accepted.partial_servers.is_some() {
+        persist_with_partial_state(state, version, join, options, context).await
+    } else {
+        persist_with_context(state, version, join, options, Some(context)).await
+    }
     .map_err(internal)?;
     match outcome {
         PersistOutcome::Persisted {

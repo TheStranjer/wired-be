@@ -38,7 +38,10 @@
 //! exception is an outlier persisted again as a regular event, which is
 //! promoted in place and keeps its position. [`persist_with_context`] is
 //! the entry for an event whose prevs are not stored: the caller gives the
-//! state before it. Backfilled events take negative
+//! state before it. [`persist_with_partial_state`] is
+//! that entry for a state known to be incomplete (our own join of a
+//! partial-state room): the event is then checked against its own
+//! `auth_events` only. Backfilled events take negative
 //! stream positions and never change the extremities or the current state.
 //! Shape follows Synapse's `EventsPersistenceStorageController` and
 //! `PersistEventsStore`.
@@ -66,7 +69,7 @@ use sqlx::PgPool;
 
 use super::{
     builder::Pdu,
-    check::{IncomingPdu, Verdict, check_event, implied_create},
+    check::{IncomingPdu, Verdict, check_against_auth_events, check_event, implied_create},
     context::{ContextError, EventContext, compute_context},
 };
 use crate::{
@@ -134,6 +137,17 @@ pub enum PersistOutcome {
         /// What the checks decided; it is stored with the event.
         verdict: Verdict,
     },
+}
+
+/// Where the state before an event comes from, which also decides what it is checked against.
+#[derive(Debug)]
+enum Before {
+    /// Computed from the event's prevs, or from its auth events for an outlier.
+    Computed,
+    /// Given by the caller; the event is checked against it.
+    Given(EventContext),
+    /// Given by the caller but incomplete; the event is checked against its auth events only.
+    Partial(EventContext),
 }
 
 /// The fields of a PDU the pipeline stores and keys on.
@@ -381,6 +395,62 @@ pub async fn persist_with_context(
     opts: PersistOptions,
     given: Option<EventContext>,
 ) -> AppResult<PersistOutcome> {
+    let before = given.map_or(Before::Computed, Before::Given);
+    persist_from(state, version, pdu, opts, before).await
+}
+
+/// Persists `pdu` with `partial`, an incomplete state, as the state before it.
+///
+/// The event is checked against its own `auth_events` only: the rules would
+/// refuse it for what `partial` lacks, such as the member who authorised a
+/// restricted join. `partial` is still stored as the state before the event,
+/// and the event moves the room like any other. For our own join of a room
+/// whose members the resident server left out.
+///
+/// # Errors
+///
+/// As [`persist_event`].
+pub async fn persist_with_partial_state(
+    state: &AppState,
+    version: SupportedRoomVersion,
+    pdu: &Pdu,
+    opts: PersistOptions,
+    partial: EventContext,
+) -> AppResult<PersistOutcome> {
+    persist_from(state, version, pdu, opts, Before::Partial(partial)).await
+}
+
+/// The state before `pdu` as its `prev_events` make it.
+async fn prev_context(
+    db: &PgPool,
+    matrix: &MatrixState,
+    version: SupportedRoomVersion,
+    pdu: &Pdu,
+) -> AppResult<EventContext> {
+    compute_context(
+        db,
+        &matrix.state_res_permits,
+        version,
+        &pdu.room_id,
+        &pdu.prev_events,
+    )
+    .await
+    .map_err(|error| {
+        if let ContextError::MissingPrevState { event_ids } = &error {
+            telemetry::missing_prev_state(&pdu.room_id, &pdu.event_id, event_ids);
+        }
+        context_error(error)
+    })
+}
+
+/// The pipeline behind every `persist_*` entry; `before` says what the state before `pdu` is.
+async fn persist_from(
+    state: &AppState,
+    version: SupportedRoomVersion,
+    pdu: &Pdu,
+    opts: PersistOptions,
+    before: Before,
+) -> AppResult<PersistOutcome> {
     let started = Instant::now();
     let matrix = state
         .matrix
@@ -399,25 +469,19 @@ pub async fn persist_with_context(
         json: &json,
         outlier: opts.outlier || opts.backfilled,
     };
-    let context = match given {
-        Some(known) => known,
-        None if opts.outlier => outlier_context(&state.db, version, pdu, &incoming).await?,
-        None => compute_context(
-            &state.db,
-            &matrix.state_res_permits,
-            version,
-            &pdu.room_id,
-            &pdu.prev_events,
-        )
-        .await
-        .map_err(|error| {
-            if let ContextError::MissingPrevState { event_ids } = &error {
-                telemetry::missing_prev_state(&pdu.room_id, &pdu.event_id, event_ids);
-            }
-            context_error(error)
-        })?,
+    let own_auth_only = matches!(before, Before::Partial(_));
+    let context = match before {
+        Before::Given(known) | Before::Partial(known) => known,
+        Before::Computed if opts.outlier => {
+            outlier_context(&state.db, version, pdu, &incoming).await?
+        }
+        Before::Computed => prev_context(&state.db, matrix, version, pdu).await?,
     };
-    let verdict = check_event(&state.db, version, &incoming, &context).await?;
+    let verdict = if own_auth_only {
+        check_against_auth_events(&state.db, version, &incoming).await?
+    } else {
+        check_event(&state.db, version, &incoming, &context).await?
+    };
     let job = Job {
         state,
         matrix,
