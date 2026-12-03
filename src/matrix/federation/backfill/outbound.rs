@@ -3,7 +3,8 @@
 //! A room we joined remotely has only its recent events; the older ones are
 //! fetched on demand, when `/messages` pages back to the start of what we
 //! hold. The backward extremities are the oldest events we hold whose
-//! `prev_events` we lack. [`backfill_room`] asks the room's other servers,
+//! `prev_events` we lack or hold only as outliers, which are not part of the
+//! timeline. [`backfill_room`] asks the room's other servers,
 //! those that joined first before the later ones and skipping any that are
 //! backing off, for up to [`BACKFILL_LIMIT`] events before them. Every event
 //! that verifies is persisted as backfilled, oldest first, so each is stored
@@ -47,13 +48,16 @@ const BACKFILL_LIMIT: u32 = 100;
 /// The most backward extremities one backfill asks from.
 const EXTREMITY_LIMIT: i64 = 5;
 
-/// The oldest events of a room, not outliers, whose prevs are not all stored.
+/// The oldest events of a room, not outliers, with a prev not stored as other than an outlier.
 const EXTREMITIES_SQL: &str = "SELECT e.event_id FROM matrix_events e
      WHERE e.room_id = $1 AND NOT e.outlier AND e.rejected_reason IS NULL
        AND EXISTS (
            SELECT 1 FROM matrix_event_edges g
             WHERE g.event_id = e.event_id
-              AND NOT EXISTS (SELECT 1 FROM matrix_events p WHERE p.event_id = g.prev_event_id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM matrix_events p
+                   WHERE p.event_id = g.prev_event_id AND NOT p.outlier
+              )
        )
   ORDER BY e.depth, e.event_id
      LIMIT $2";
@@ -326,4 +330,69 @@ pub async fn backfill_room(state: &AppState, room_id: &str) -> AppResult<Outcome
         return Ok(Outcome::default());
     };
     fetch_and_persist(state, matrix, room_id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::models::matrix_event::{self, NewMatrixEvent, Promotion};
+
+    /// The room the test stores events in.
+    const ROOM: &str = "!extremities:example.test";
+
+    /// Stores `id` following `prev`, as an outlier or not.
+    async fn put(db: &PgPool, id: &str, prev: &str, outlier: bool) {
+        let body = json!({"type": "m.room.message", "content": {}});
+        let prevs = [prev.to_owned()];
+        let new = NewMatrixEvent {
+            event_id: id,
+            room_id: ROOM,
+            kind: "m.room.message",
+            state_key: None,
+            sender: "@alice:example.test",
+            origin_server_ts: 1,
+            depth: 1,
+            topological_ordering: 1,
+            json: &body,
+            outlier,
+            rejected_reason: None,
+            soft_failed: false,
+            prev_events: &prevs,
+            auth_events: &[],
+        };
+        let mut conn = db.acquire().await.expect("a connection");
+        let stored = matrix_event::insert(&mut conn, &new)
+            .await
+            .expect("the event inserts");
+        assert!(stored.is_some(), "{id} is new");
+    }
+
+    #[tokio::test]
+    async fn a_prev_held_only_as_an_outlier_is_missing() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        put(pool, "$older", "$oldest", true).await;
+        put(pool, "$prev", "$older", true).await;
+        put(pool, "$join", "$prev", false).await;
+
+        let before = backward_extremities(pool, ROOM).await.expect("reads");
+        let promotion = Promotion {
+            event_id: "$prev",
+            rejected_reason: None,
+            soft_failed: false,
+            topological_ordering: 1,
+            backfilled: true,
+        };
+        let mut conn = pool.acquire().await.expect("a connection");
+        let promoted = matrix_event::promote_outlier(&mut conn, &promotion)
+            .await
+            .expect("the promotion runs");
+        let after = backward_extremities(pool, ROOM).await.expect("reads");
+
+        assert_eq!(before, ["$join"], "the join's prev is only an outlier");
+        assert!(promoted.is_some(), "the prev is promoted");
+        assert_eq!(after, ["$prev"], "now the prev's own prev is missing");
+    }
 }

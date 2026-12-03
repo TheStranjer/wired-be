@@ -36,10 +36,11 @@
 //!
 //! An event that is already stored is [`PersistOutcome::AlreadyKnown`]; the
 //! exception is an outlier persisted again as a regular event, which is
-//! promoted in place and keeps its position. [`persist_with_context`] is
-//! the entry for an event whose prevs are not stored: the caller gives the
-//! state before it. Backfilled events take negative
-//! stream positions and never change the extremities or the current state.
+//! promoted in place and keeps its position, unless it arrives backfilled.
+//! [`persist_with_context`] is the entry for an event whose prevs are not
+//! stored: the caller gives the state before it. Backfilled events, promoted
+//! ones included, take negative stream positions and never change the
+//! extremities or the current state.
 //! Shape follows Synapse's `EventsPersistenceStorageController` and
 //! `PersistEventsStore`.
 //!
