@@ -23,7 +23,7 @@ use super::{MAX_PDU_BYTES, router, txn_id_for};
 use crate::{
     config::{Config, Toggle},
     matrix::{
-        client::{messages, rooms::create},
+        client::{membership, messages, rooms::create},
         media::test_rig::with_matrix,
         rate_limit::MATRIX_MESSAGE,
     },
@@ -140,9 +140,10 @@ async fn user(pool: &PgPool, state: &AppState, nickname: &str) -> Signed {
     signed(pool, state, &account, nickname, "DEVICE1").await
 }
 
-/// The routes under test, with the room creation and reading ones the tests use.
+/// The routes under test, with the room creation, joining and reading ones the tests use.
 fn app(state: &AppState) -> Router {
     create::router(state)
+        .merge(membership::router(state))
         .merge(router(state))
         .merge(messages::router())
         .with_state(state.clone())
@@ -256,6 +257,58 @@ async fn a_sent_event_reads_back_with_its_transaction_id() {
     assert_eq!(
         event["unsigned"]["transaction_id"], "t1",
         "the sending device sees its transaction id"
+    );
+}
+
+/// The event `event_id` in the `chunk` of a `/messages` page read as `who`.
+async fn paged(state: &AppState, who: &Signed, room_id: &str, event_id: &str) -> Value {
+    let path = format!("/v3/rooms/{room_id}/messages?dir=b&limit=50");
+    let (status, page) = call(state, "GET", &path, &who.bearer, &json!({})).await;
+    assert_eq!(status, StatusCode::OK, "/messages answers: {page}");
+    page["chunk"]
+        .as_array()
+        .expect("a chunk")
+        .iter()
+        .find(|event| event["event_id"] == event_id)
+        .expect("the event is in the chunk")
+        .clone()
+}
+
+#[tokio::test]
+async fn messages_shows_the_transaction_id_to_the_sending_device_only() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let account = account(db.pool(), "snd_paged").await;
+    let phone = signed(db.pool(), &state, &account, "snd_paged", "PHONE").await;
+    let laptop = signed(db.pool(), &state, &account, "snd_paged", "LAPTOP").await;
+    let bob = user(db.pool(), &state, "snd_reader").await;
+    let public = json!({"preset": "public_chat"});
+    let (created, room_answer) =
+        call(&state, "POST", "/v3/createRoom", &phone.bearer, &public).await;
+    assert_eq!(created, StatusCode::OK, "createRoom answers: {room_answer}");
+    let room = room_answer["room_id"].as_str().expect("a room_id");
+    let join = format!("/v3/rooms/{room}/join");
+    let (joined, join_answer) = call(&state, "POST", &join, &bob.bearer, &json!({})).await;
+    assert_eq!(joined, StatusCode::OK, "bob joins: {join_answer}");
+    let (sent, answer) = send(&state, &phone, room, "t1", &text("hi")).await;
+    assert_eq!(sent, StatusCode::OK, "the send answers: {answer}");
+    let event_id = answer["event_id"].as_str().expect("an event_id");
+
+    let own = paged(&state, &phone, room, event_id).await;
+    let other_device = paged(&state, &laptop, room, event_id).await;
+    let other_user = paged(&state, &bob, room, event_id).await;
+
+    assert_eq!(
+        own["unsigned"]["transaction_id"], "t1",
+        "the sending device sees its transaction id"
+    );
+    assert!(
+        other_device["unsigned"].get("transaction_id").is_none(),
+        "another device does not see it: {other_device}"
+    );
+    assert!(
+        other_user["unsigned"].get("transaction_id").is_none(),
+        "another user does not see it: {other_user}"
     );
 }
 
