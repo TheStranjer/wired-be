@@ -147,6 +147,39 @@ async fn a_state_change_in_the_timeline_is_not_repeated_in_the_state() {
 }
 
 #[tokio::test]
+async fn a_state_value_the_timeline_replaces_is_in_the_state() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let room = world.room().await;
+    let since = next_batch(&ok_sync(&world.state, &world.alice, None, "").await);
+    let old = world.topic(&room, "the first topic").await;
+    let new = world.topic(&room, "the second topic").await;
+    let filter = filter_query(&json!({"room": {"timeline": {"limit": 1}}}));
+
+    let delta = ok_sync(&world.state, &world.alice, Some(&since), &filter).await;
+    let whole = ok_sync(&world.state, &world.alice, None, &filter).await;
+
+    assert_eq!(
+        timeline_ids(&delta, &room),
+        vec![new.clone()],
+        "the second topic only"
+    );
+    assert_eq!(
+        state_ids(&delta, &room),
+        vec![old.clone()],
+        "the topic at the start of the timeline"
+    );
+    assert_eq!(timeline_ids(&whole, &room), vec![new], "the same timeline");
+    let mut expected = room.setup.clone();
+    expected.push(old);
+    assert_eq!(
+        state_ids(&whole, &room),
+        sorted(expected),
+        "the whole state at the start, without the timeline's event"
+    );
+}
+
+#[tokio::test]
 async fn full_state_sends_the_whole_state_of_every_room() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let world = world(db.pool()).await;

@@ -195,6 +195,35 @@ async fn a_changed_member_event_is_sent_again() {
 }
 
 #[tokio::test]
+async fn a_senders_member_change_in_the_timeline_comes_with_the_old_one() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let bob = world.bob.mxid.clone();
+    let room = world.room().await;
+    let bob_join = world.join(&room, &bob).await;
+    let _first = world.message(&room, &bob, "one").await;
+    let filter = lazy_filter(&json!({"include_redundant_members": true}));
+    let initial = ok_sync(&world.state, &world.alice, None, &filter).await;
+    let _renamed = world
+        .send(
+            &room,
+            &bob,
+            Slot::state("m.room.member", &bob),
+            &json!({"membership": "join", "displayname": "Bobby"}),
+        )
+        .await;
+
+    let since = next_batch(&initial);
+    let body = ok_sync(&world.state, &world.alice, Some(&since), &filter).await;
+
+    assert_eq!(
+        state_ids(&body, &room),
+        vec![bob_join],
+        "Bob as he was at the start of the timeline"
+    );
+}
+
+#[tokio::test]
 async fn a_full_sync_sends_the_members_again() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let world = world(db.pool()).await;

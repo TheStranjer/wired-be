@@ -149,6 +149,7 @@ async fn a_forked_branchs_state_change_is_sent_when_the_filter_skips_the_merge()
     let room = world.room().await;
     let _first = world.message(&room, &alice, "E1").await;
     let initial = ok_sync(&world.state, &world.alice, None, "").await;
+    // S2 forks at E1: it is built before E3 is stored and stored after it.
     let name = world
         .build(
             &room,
@@ -157,12 +158,14 @@ async fn a_forked_branchs_state_change_is_sent_when_the_filter_skips_the_merge()
             &json!({"name": "S2"}),
         )
         .await;
+    let _third = world.message(&room, &alice, "E3").await;
+    // E4 follows E3 only: it is built before S2 is stored.
     let side = world
         .build(
             &room,
             &alice,
             Slot::event("m.room.message"),
-            &json!({"msgtype": "m.text", "body": "E3"}),
+            &json!({"msgtype": "m.text", "body": "E4"}),
         )
         .await;
     let name_id = world.accept(&name).await;

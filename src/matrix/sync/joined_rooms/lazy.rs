@@ -43,8 +43,9 @@ pub(super) struct HeroRequest<'a> {
 pub(super) struct LazyRequest<'a> {
     /// The room.
     pub(super) room_id: &'a str,
-    /// The room's state at the start of the timeline, with the later changes of skipped events.
-    pub(super) start: &'a StateMap,
+    /// The state a sender's member event is taken from: that at the start of the
+    /// timeline, filled in from the end of the range.
+    pub(super) members: &'a StateMap,
     /// The room's timeline in this response.
     pub(super) timeline: &'a Timeline,
     /// Whether the room is sent whole: the client has nothing of it.
@@ -95,10 +96,10 @@ fn wanted(ctx: &SyncContext<'_>, entries: StateMap, senders: &BTreeSet<&str>) ->
         .collect()
 }
 
-/// The members of `senders` in the start state that `kept` lacks.
+/// The members of `senders` in the request's member state that `kept` lacks.
 fn from_start(request: &LazyRequest<'_>, senders: &BTreeSet<&str>, kept: &StateMap) -> StateMap {
     request
-        .start
+        .members
         .iter()
         .filter(|((kind, state_key), _)| is_member(kind) && senders.contains(state_key.as_str()))
         .filter(|(slot, _)| !kept.contains_key(*slot))
