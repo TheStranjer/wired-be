@@ -2,7 +2,8 @@
 //!
 //! The body may be empty, as in Synapse; its keys other than `reason` go into
 //! the join event's content too (never `membership`, and the profile's
-//! `displayname` and `avatar_url` only where the body sets none).
+//! `displayname` and `avatar_url` only where the body sets none). A number
+//! in the body that canonical JSON cannot hold is 400 `M_BAD_JSON`.
 //!
 //! A room this server is in gets a join event built and persisted for the
 //! caller, with the caller's current display name and avatar in its content;
@@ -54,6 +55,7 @@ use crate::{
         appservice::query,
         auth::{MatrixUser, deny_if_suspended},
         client::{
+            content::check_object_numbers,
             directory::alias,
             profile::{LocalProfile, local_profile},
             upgrade_state::copy_after_join,
@@ -303,6 +305,7 @@ async fn join(
     body: JoinBody,
 ) -> Result<Json<Value>, MatrixError> {
     deny_if_suspended(caller)?;
+    check_object_numbers(&body.extra)?;
     let Destination {
         room_id,
         via,

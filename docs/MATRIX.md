@@ -329,7 +329,7 @@ applies; the join rate limit does not (the route has none).
 
 ### Sending and state conformance
 
-A transaction ID is scoped to the device and the endpoint path (`matrix_event_txns.scope`: `send/<room>/<type>`, `redact/<room>/<target>`), so one ID in two rooms is two events. A state event over 65536 bytes is 413 `M_TOO_LARGE`, as on `/send`. A state PUT that repeats the current content from the current event's sender sends nothing and answers that event's ID. `m.room.create` through the state API, and (v12) an `m.room.power_levels` whose `users` names a creator, are 400 `M_BAD_JSON` (`client/state/guard.rs`).
+A transaction ID is scoped to the device and the endpoint path (`matrix_event_txns.scope`: `send/<room>/<type>`, `redact/<room>/<target>`), so one ID in two rooms is two events. A state event over 65536 bytes is 413 `M_TOO_LARGE`, as on `/send`. A state PUT that repeats the current content from the current event's sender sends nothing and answers that event's ID. `m.room.create` through the state API is 400 `M_BAD_JSON` (`client/state/guard.rs`). Content a client sends (send, state, join, server notices, createRoom's `creation_content`, `initial_state` and override) holding a float or an integer outside ±(2^53 − 1) is 400 `M_BAD_JSON`; malformed `m.room.power_levels` (state PUT, createRoom's override) are too, and a v12 creator in their `users` is 400 `M_INVALID_PARAM` (`client/content.rs`). Inbound federation events keep their own checks.
 
 ### Room summary
 

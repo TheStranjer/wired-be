@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use crate::{
     matrix::{
         auth::MatrixUser,
+        client::content::check_numbers,
         error::MatrixError,
         json::MatrixJson,
         server_notices::{Notice, NoticeTxn, send_notice},
@@ -69,8 +70,8 @@ fn missing(name: &str) -> MatrixError {
 ///
 /// 403 `M_FORBIDDEN` for a caller who is not an admin, then the body's own
 /// rejection (see [`MatrixJson`]), 400 `M_MISSING_PARAM` for a body without
-/// `user_id` or `content`, 400 `M_BAD_JSON` for content that is no object,
-/// otherwise as [`send_notice`].
+/// `user_id` or `content`, 400 `M_BAD_JSON` for content that is no object or
+/// holds a number canonical JSON cannot, otherwise as [`send_notice`].
 async fn send(
     state: &AppState,
     caller: &MatrixUser,
@@ -86,6 +87,7 @@ async fn send(
     if !content.is_object() {
         return Err(MatrixError::bad_json("content must be a JSON object"));
     }
+    check_numbers(&content)?;
     let notice = Notice {
         user_id: &user_id,
         event_type: body.kind.as_deref().unwrap_or(DEFAULT_TYPE),

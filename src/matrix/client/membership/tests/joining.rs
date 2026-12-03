@@ -188,6 +188,27 @@ async fn joining_a_public_room_adds_the_caller() {
 }
 
 #[tokio::test]
+async fn a_join_with_a_huge_integer_is_bad_json() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let alice = signed(db.pool(), &state, "mj_big_a").await;
+    let bob = signed(db.pool(), &state, "mj_big_b").await;
+    let room = public_room(&state, &alice).await;
+    let uri = format!("/v3/rooms/{}/join", path_of(&room));
+    let body = json!({"org.example.n": 9_007_199_254_740_992_i64});
+
+    let (status, answer) = call(&state, "POST", &uri, &bob.bearer, &body).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "400: {answer}");
+    assert_eq!(answer["errcode"], "M_BAD_JSON", "errcode");
+    assert_eq!(
+        member_events(&state, &room, &bob.user_id).await,
+        0,
+        "nothing was sent"
+    );
+}
+
+#[tokio::test]
 async fn joining_by_id_or_alias_route_takes_a_room_id_and_via() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = quiet_state(db.pool());

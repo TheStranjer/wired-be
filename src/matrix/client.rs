@@ -8,6 +8,7 @@ pub mod account_data;
 pub mod admin;
 pub mod appservice;
 pub mod auth;
+pub(in crate::matrix) mod content;
 pub mod devices;
 pub mod directory;
 pub mod ephemeral;
