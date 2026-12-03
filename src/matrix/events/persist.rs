@@ -18,6 +18,7 @@
 //! 3. After the commit the room's joined local users, and the target of a
 //!    membership event, are woken through the
 //!    [`MatrixNotifier`](crate::matrix::sync::notifier::MatrixNotifier).
+//!    For a join, step 6 runs first, so a woken `/sync` sees its changes.
 //! 4. A live event is queued for push evaluation on `matrix_background`
 //!    ([`schedule`](crate::matrix::push::actions::schedule)), not evaluated
 //!    inline, so a send stays fast.
@@ -435,6 +436,9 @@ pub async fn persist_with_context(
         return Ok(PersistOutcome::AlreadyKnown);
     };
     log_outcome(pdu, EventOutcome::from(&verdict), verdict.reason(), started);
+    // Before the wakeup: a `/sync` that sees a join must also see the change it records,
+    // or its next one reports the joiner again.
+    devices::after_join(&job).await;
     notify(&job).await;
     if job.live() {
         schedule_push(state, &pdu.event_id).await;
@@ -446,7 +450,6 @@ pub async fn persist_with_context(
         event_committed(state, &matrix.app_services, subject).await;
     }
     fanout::fan_out(&job).await;
-    devices::after_join(&job).await;
     Ok(PersistOutcome::Persisted {
         event_id: pdu.event_id.clone(),
         stream_ordering,

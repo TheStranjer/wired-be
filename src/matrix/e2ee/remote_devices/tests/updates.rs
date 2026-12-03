@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// The users of the device-list stream's rows, oldest first.
-async fn stream_users(pool: &PgPool) -> Vec<String> {
+pub(super) async fn stream_users(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar("SELECT user_id FROM matrix_device_list_stream ORDER BY stream_id")
         .fetch_all(pool)
         .await
@@ -40,7 +40,12 @@ async fn row_of(pool: &PgPool, user: &OwnedUserId) -> Option<StreamRow> {
 }
 
 /// An update of `device` of `user` numbered `stream_id` that follows `prev_id`, with no keys.
-fn update(user: &OwnedUserId, device: &str, stream_id: i64, prev_id: &[i64]) -> DeviceListUpdate {
+pub(super) fn update(
+    user: &OwnedUserId,
+    device: &str,
+    stream_id: i64,
+    prev_id: &[i64],
+) -> DeviceListUpdate {
     DeviceListUpdate {
         user_id: user.to_string(),
         device_id: device.to_owned(),
@@ -53,7 +58,7 @@ fn update(user: &OwnedUserId, device: &str, stream_id: i64, prev_id: &[i64]) -> 
 }
 
 /// The `/user/devices` answer for `user` at `stream_id` listing the device `id`.
-fn devices_answer(user: &OwnedUserId, stream_id: i64, id: &str) -> serde_json::Value {
+pub(super) fn devices_answer(user: &OwnedUserId, stream_id: i64, id: &str) -> serde_json::Value {
     json!({
         "user_id": user,
         "stream_id": stream_id,

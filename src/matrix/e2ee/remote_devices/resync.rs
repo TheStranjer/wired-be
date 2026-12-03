@@ -5,8 +5,11 @@
 //! ids it follows in `prev_id`. [`apply_device_list_update`] applies one in
 //! place when it follows the last one we applied, and otherwise marks the
 //! copy stale and calls [`resync_user_devices`], which replaces the copy by a
-//! fresh `GET /user/devices/{user}`. Either way the local users who share a
-//! room with the user are told, so their clients query the keys again.
+//! fresh `GET /user/devices/{user}`. Either way, when the cached devices or
+//! keys end up different, the local users who share a room with the user are
+//! told, so their clients query the keys again. A copy that was never filled
+//! holds nothing. An update whose `stream_id` is the one last applied to a
+//! current copy changes nothing.
 //!
 //! The caller, the EDU handler, must have checked that the EDU's `user_id`
 //! belongs to the server that sent it.
@@ -17,7 +20,7 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use url::form_urlencoded;
 
-use super::{V1, contact_failed, wire};
+use super::{V1, contact_failed, held_keys, wire};
 use crate::{
     matrix::{
         e2ee::{device_list::mark_device_list_changed, keys::db_error},
@@ -58,6 +61,8 @@ pub enum UpdateOutcome {
     Applied,
     /// An update was missed: the copy was marked stale and fetched anew.
     Resynced,
+    /// The copy already is at the update's `stream_id`: nothing was done.
+    AlreadyApplied,
 }
 
 /// `user_id` as a user of another server.
@@ -83,9 +88,10 @@ pub(super) fn encode(segment: &str) -> String {
 ///
 /// Fetches `GET /user/devices/{user_id}`, stores the devices, the master and
 /// self-signing keys and the `stream_id` it answers with, and clears the
-/// copy's stale mark. Then the local users who share a room with the user
-/// are told their device list changed. Devices whose keys do not name the
-/// user and device are dropped.
+/// copy's stale mark. When the devices or keys differ from those cached
+/// before, the local users who share a room with the user are told their
+/// device list changed. Devices whose keys do not name the user and device
+/// are dropped.
 ///
 /// # Errors
 ///
@@ -107,6 +113,8 @@ pub async fn resync_user_devices(state: &AppState, user_id: &str) -> Result<(), 
         .map_err(|err| contact_failed(user.server_name().as_str(), &err))?;
     let (stream_id, keys) = wire::from_devices(&user, &body)?;
     let mut tx = state.db.begin().await.map_err(db_error)?;
+    let _locked = matrix_remote_device::stream_row_for_update(&mut tx, user.as_str()).await?;
+    let before = held_keys(&mut tx, user.as_str()).await?;
     matrix_remote_device::replace(
         &mut tx,
         user.as_str(),
@@ -118,9 +126,17 @@ pub async fn resync_user_devices(state: &AppState, user_id: &str) -> Result<(), 
         },
     )
     .await?;
+    let changed = held_keys(&mut tx, user.as_str()).await? != before;
     tx.commit().await.map_err(db_error)?;
-    mark_device_list_changed(state, user.as_str()).await?;
+    if changed {
+        mark_device_list_changed(state, user.as_str()).await?;
+    }
     Ok(())
+}
+
+/// Whether the current copy described by `row` already is at `stream_id`.
+fn already_applied(row: Option<StreamRow>, stream_id: i64) -> bool {
+    row.is_some_and(|current| !current.stale && current.stream_id == Some(stream_id))
 }
 
 /// Whether an update naming `prev_id` follows the copy described by `row`.
@@ -153,13 +169,16 @@ fn update_device(edu: &DeviceListUpdate) -> Result<Option<CachedDevice>, MatrixE
 }
 
 /// Applies the change `edu` describes to the cached copy of `user`.
+///
+/// Says whether the cached devices differ afterwards.
 async fn apply_in_place(
     tx: &mut PgConnection,
     user: &OwnedUserId,
     edu: &DeviceListUpdate,
     device: Option<&CachedDevice>,
-) -> Result<(), MatrixError> {
+) -> Result<bool, MatrixError> {
     let name = user.as_str();
+    let before = held_keys(tx, name).await?;
     if edu.deleted {
         matrix_remote_device::delete_device(tx, name, &edu.device_id).await?;
     } else if let Some(device) = device {
@@ -180,17 +199,19 @@ async fn apply_in_place(
         .await?;
     }
     matrix_remote_device::set_stream(tx, name, edu.stream_id).await?;
-    Ok(())
+    Ok(held_keys(tx, name).await? != before)
 }
 
 /// Applies an `m.device_list_update` EDU to the cached device list of its user.
 ///
-/// When `prev_id` names the `stream_id` of the last update applied, and the
-/// copy is not stale, the device is stored, renamed or deleted in place and
-/// the copy's `stream_id` becomes the update's. Otherwise an update was
-/// missed (or nothing is cached): the copy is marked stale and
-/// [`resync_user_devices`] replaces it. Either way the local users who share a
-/// room with the user are told.
+/// An update whose `stream_id` is that of a current copy was applied already
+/// and does nothing. When `prev_id` names the `stream_id` of the last update
+/// applied, and the copy is not stale, the device is stored, renamed or
+/// deleted in place and the copy's `stream_id` becomes the update's.
+/// Otherwise an update was missed (or nothing is cached): the copy is marked
+/// stale and [`resync_user_devices`] replaces it. Either way the local users
+/// who share a room with the user are told only if the cached devices or keys
+/// changed.
 ///
 /// # Errors
 ///
@@ -206,10 +227,15 @@ pub async fn apply_device_list_update(
     let device = update_device(edu)?;
     let mut tx = state.db.begin().await.map_err(db_error)?;
     let row = matrix_remote_device::stream_row_for_update(&mut tx, user.as_str()).await?;
+    if already_applied(row, edu.stream_id) {
+        return Ok(UpdateOutcome::AlreadyApplied);
+    }
     if follows(row, &edu.prev_id) {
-        apply_in_place(&mut tx, &user, edu, device.as_ref()).await?;
+        let changed = apply_in_place(&mut tx, &user, edu, device.as_ref()).await?;
         tx.commit().await.map_err(db_error)?;
-        mark_device_list_changed(state, user.as_str()).await?;
+        if changed {
+            mark_device_list_changed(state, user.as_str()).await?;
+        }
         return Ok(UpdateOutcome::Applied);
     }
     matrix_remote_device::mark_stale(&mut *tx, user.as_str()).await?;
