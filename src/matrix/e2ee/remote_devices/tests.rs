@@ -1,7 +1,9 @@
 //! Tests of the remote key hooks: cache hits, fetches, failures and claims.
 //!
-//! The cache's upkeep (resync and EDUs) is tested in [`updates`].
+//! The cache's upkeep (resync and EDUs) is tested in [`updates`], and when it
+//! reports a change in [`changes`].
 
+mod changes;
 mod support;
 mod updates;
 
@@ -9,6 +11,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use ruma::{OwnedDeviceId, OwnedUserId};
 use serde_json::{Value, json};
+use sqlx::PgPool;
 
 use self::support::{
     CLAIM_PATH, Mock, QUERY_PATH, all_devices, closed_destination, device_keys, rig, seed,
@@ -31,6 +34,14 @@ fn device_of<'a>(answer: &'a RemoteQueryAnswer, user: &OwnedUserId, id: &str) ->
         .get(user)
         .and_then(|devices| devices.get(&OwnedDeviceId::from(id)))
         .expect("the device is in the answer")
+}
+
+/// The number of device-list changes recorded.
+async fn stream_rows(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM matrix_device_list_stream")
+        .fetch_one(pool)
+        .await
+        .expect("the stream counts")
 }
 
 /// What a server answers to a query for `user`'s device `D1`, named `Phone`.
@@ -143,6 +154,11 @@ async fn a_tracked_user_is_fetched_and_cached() {
 
     assert_eq!(second, first, "the same answer");
     assert_eq!(mock.seen().len(), 1, "the second query made no request");
+    assert_eq!(
+        stream_rows(rig.pool()).await,
+        0,
+        "a first copy is no change"
+    );
 }
 
 /// A user nobody local shares a room with is fetched every time and not cached.
@@ -260,6 +276,11 @@ async fn a_stale_cache_is_fetched_again() {
             stale: false
         }),
         "the copy is fresh again"
+    );
+    assert_eq!(
+        stream_rows(rig.pool()).await,
+        1,
+        "local users are told the copy differs"
     );
 }
 

@@ -100,6 +100,19 @@ async fn an_update_replaces_only_the_keys_it_carries() {
     assert_eq!(changes(&rig).await, 2, "marked changed each time");
 }
 
+/// Keys that are already cached do not mark the user changed again.
+#[tokio::test]
+async fn a_repeated_update_marks_nothing() {
+    let rig = rig().await;
+    track(&rig).await;
+    let content = json!({"user_id": BOB, "master_key": key(BOB, "master", "m1")});
+
+    handle(&rig, ORIGIN, &content).await.expect("first");
+    handle(&rig, ORIGIN, &content).await.expect("repeated");
+
+    assert_eq!(changes(&rig).await, 1, "marked changed once");
+}
+
 /// A user who is not on the origin is refused and nothing is cached.
 #[tokio::test]
 async fn a_user_not_on_the_origin_is_refused() {

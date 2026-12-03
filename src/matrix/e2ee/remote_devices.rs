@@ -15,6 +15,8 @@
 //!   server's, and [`apply_device_list_update`] applies an
 //!   `m.device_list_update` EDU in place when it follows the last one
 //!   applied, and resyncs when one was missed.
+//! * Local users are told a remote user's device list changed only when the
+//!   cached devices or keys do.
 //!
 //! Spec: server-server API, "Device Management" and "End-to-End Encryption".
 //! Reference: Synapse `DeviceListUpdater` and `E2eKeysHandler`.
@@ -29,11 +31,12 @@ use std::{collections::BTreeSet, time::Duration};
 
 use ruma::{OwnedDeviceId, OwnedUserId, ServerName};
 use serde_json::json;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use tracing::warn;
 
 use self::wire::UserKeys;
 use super::{
+    device_list::mark_device_list_changed,
     keys::db_error,
     query::with_display_name,
     remote::{ClaimRequest, DeviceFilter, KeysByDevice, RemoteKeys, RemoteQueryAnswer},
@@ -148,28 +151,37 @@ async fn cached_keys(pool: &PgPool, user: &OwnedUserId) -> Result<Option<UserKey
     if !fresh {
         return Ok(None);
     }
-    let devices = matrix_remote_device::devices(pool, user.as_str()).await?;
+    let mut conn = pool.acquire().await.map_err(db_error)?;
+    Ok(Some(held_keys(&mut conn, user.as_str()).await?))
+}
+
+/// Everything cached for `user_id`, stale or not; empty when nothing is.
+async fn held_keys(conn: &mut PgConnection, user_id: &str) -> Result<UserKeys, MatrixError> {
     let mut keys = UserKeys {
-        devices,
+        devices: matrix_remote_device::devices(&mut *conn, user_id).await?,
         ..UserKeys::default()
     };
-    for (key_type, key) in matrix_remote_device::cross_signing_keys(pool, user.as_str()).await? {
+    for (key_type, key) in matrix_remote_device::cross_signing_keys(conn, user_id).await? {
         match key_type.as_str() {
             "master" => keys.master = Some(key),
             "self_signing" => keys.self_signing = Some(key),
             _ => {}
         }
     }
-    Ok(Some(keys))
+    Ok(keys)
 }
 
 /// Caches `keys` as the whole copy of `user`, which carries no stream id.
+///
+/// Says whether a copy that held keys now holds different ones.
 async fn store_snapshot(
     pool: &PgPool,
     user: &OwnedUserId,
     keys: &UserKeys,
-) -> Result<(), MatrixError> {
+) -> Result<bool, MatrixError> {
     let mut tx = pool.begin().await.map_err(db_error)?;
+    let _locked = matrix_remote_device::stream_row_for_update(&mut tx, user.as_str()).await?;
+    let before = held_keys(&mut tx, user.as_str()).await?;
     matrix_remote_device::replace(
         &mut tx,
         user.as_str(),
@@ -181,8 +193,25 @@ async fn store_snapshot(
         },
     )
     .await?;
+    let after = held_keys(&mut tx, user.as_str()).await?;
     tx.commit().await.map_err(db_error)?;
-    Ok(())
+    Ok(before != UserKeys::default() && before != after)
+}
+
+/// Caches the `keys` a query fetched for `user`; a failure costs a log line.
+///
+/// When they differ from an older copy, local users may have been served
+/// that one, and a later resync would find nothing new: they are told now.
+async fn cache_fetched(state: &AppState, user: &OwnedUserId, keys: &UserKeys) {
+    match store_snapshot(&state.db, user, keys).await {
+        Ok(false) => {}
+        Ok(true) => {
+            if let Err(err) = mark_device_list_changed(state, user.as_str()).await {
+                warn!(%err, %user, "recording a device list change failed");
+            }
+        }
+        Err(err) => warn!(%err, %user, "caching the devices of a remote user failed"),
+    }
 }
 
 /// Asks `server` for the keys of `asked`.
@@ -211,10 +240,8 @@ async fn fetch_from(
     let mut answer = RemoteQueryAnswer::default();
     for user in asked.keys() {
         let keys = wire::from_query(user, &response);
-        if tracked.contains(user.as_str())
-            && let Err(err) = store_snapshot(&state.db, user, &keys).await
-        {
-            warn!(%err, %user, "caching the devices of a remote user failed");
+        if tracked.contains(user.as_str()) {
+            cache_fetched(state, user, &keys).await;
         }
         absorb(&mut answer, answer_for(user, keys, &[]));
     }

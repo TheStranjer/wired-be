@@ -80,14 +80,16 @@ pub async fn user_devices(
     if account.deactivated_at.is_some() {
         return Ok(None);
     }
-    let rows: Vec<DeviceRow> = sqlx::query_as(DEVICES_WITH_KEYS_SQL)
-        .bind(account.user_id)
-        .fetch_all(pool)
-        .await
-        .map_err(db_error)?;
+    // The id first: a change in between leaves the list newer than its id, so
+    // its update is not taken as already applied.
     let stream_id: i64 = sqlx::query_scalar(LATEST_STREAM_ID_SQL)
         .bind(user.as_str())
         .fetch_one(pool)
+        .await
+        .map_err(db_error)?;
+    let rows: Vec<DeviceRow> = sqlx::query_as(DEVICES_WITH_KEYS_SQL)
+        .bind(account.user_id)
+        .fetch_all(pool)
         .await
         .map_err(db_error)?;
     let users = [user.to_string()];

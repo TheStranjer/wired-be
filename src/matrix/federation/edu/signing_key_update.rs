@@ -3,9 +3,9 @@
 //! The content is `{user_id, master_key?, self_signing_key?}`. The user must
 //! belong to the origin, and each key must be that user's. An update of a
 //! user who shares no room with a local user is ignored. Otherwise the keys
-//! replace the ones cached for the user and the user is marked changed, so
-//! the `/sync` of the local users who share a room with them reports it and
-//! their clients query the keys again.
+//! replace the ones cached for the user and, when that changes any of them,
+//! the user is marked changed, so the `/sync` of the local users who share a
+//! room with them reports it and their clients query the keys again.
 //!
 //! Spec: server-server API, "End-to-End Encryption". Reference: Synapse
 //! `SigningKeyEduUpdater.incoming_signing_key_update`.
@@ -91,12 +91,21 @@ async fn apply(state: &AppState, origin: &str, content: &Value) -> Result<(), St
         return Ok(());
     }
     let mut tx = state.db.begin().await.map_err(|err| err.to_string())?;
+    let before = matrix_remote_device::cross_signing_keys(&mut *tx, user.as_str())
+        .await
+        .map_err(|err| err.to_string())?;
     for (key_type, key) in keys {
         matrix_remote_device::insert_cross_signing(&mut tx, user.as_str(), key_type, key)
             .await
             .map_err(|err| err.to_string())?;
     }
+    let after = matrix_remote_device::cross_signing_keys(&mut *tx, user.as_str())
+        .await
+        .map_err(|err| err.to_string())?;
     tx.commit().await.map_err(|err| err.to_string())?;
+    if before == after {
+        return Ok(());
+    }
     mark_device_list_changed(state, user.as_str())
         .await
         .map_err(|err| err.to_string())
