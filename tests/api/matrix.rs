@@ -44,6 +44,8 @@ mod leaving;
 mod room_versions;
 /// Server notices: the admin send endpoint, the notices room and the leave rule.
 mod server_notices;
+/// Who the user directory finds through rooms.
+mod user_directory;
 
 /// The test configuration with `PROTOCOLS` set to `protocols`.
 ///

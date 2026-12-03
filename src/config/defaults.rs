@@ -416,6 +416,8 @@ pub const DEFAULT_PROTOCOLS: &str = "activitypub";
 pub const DEFAULT_MATRIX_PRESENCE: bool = true;
 /// Matrix URL previews state used when `MATRIX_URL_PREVIEWS` is unset: on.
 pub const DEFAULT_MATRIX_URL_PREVIEWS: bool = true;
+/// Whether the user directory searches every local user when `MATRIX_USER_DIRECTORY_SEARCH_ALL_USERS` is unset: no.
+pub const DEFAULT_MATRIX_USER_DIRECTORY_SEARCH_ALL_USERS: bool = false;
 /// Matrix federation state used when `MATRIX_FEDERATION` is unset: on.
 pub const DEFAULT_MATRIX_FEDERATION: bool = true;
 /// Member count above which a remote join is refused when

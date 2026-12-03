@@ -138,6 +138,7 @@ below.
 | `MATRIX_SERVER_NOTICES_ROOM_NAME` | no | `Server Notices` | The name of each user's server-notices room |
 | `MATRIX_PRESENCE` | no | `true` | Whether Matrix presence is on (`true`/`false`, or `1`/`0`) |
 | `MATRIX_URL_PREVIEWS` | no | `true` | Whether the Matrix URL preview endpoint (`preview_url`) fetches pages for clients (`true`/`false`, or `1`/`0`); while `false` it is refused with 403 `M_FORBIDDEN` and the `m.preview_url` capability is off |
+| `MATRIX_USER_DIRECTORY_SEARCH_ALL_USERS` | no | `false` | Whether the Matrix user directory search finds every local user (`true`/`false`, or `1`/`0`); while `false` it finds only users who share a room with the searcher or are in a public or world-readable room |
 | `MATRIX_FEDERATION` | no | `true` | Whether the Matrix homeserver federates; while `false` nothing goes out and inbound federation is refused with 403 |
 | `MATRIX_MAX_JOIN_MEMBERS` | no | `20000` | Remote joins to rooms with more members than this are refused (a whole number of at least 1) |
 | `MATRIX_TRUSTED_KEY_SERVERS` | no | empty | Comma-separated server names of the notary servers key lookups go through |

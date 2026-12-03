@@ -354,6 +354,10 @@ pub const MATRIX_PRESENCE_VAR: &str = "MATRIX_PRESENCE";
 /// Environment variable holding whether the Matrix URL preview endpoint
 /// (`preview_url`) fetches pages: `false` refuses every request.
 pub const MATRIX_URL_PREVIEWS_VAR: &str = "MATRIX_URL_PREVIEWS";
+/// Environment variable holding whether the Matrix user directory searches
+/// every local user, not only those the searcher can see through rooms.
+pub const MATRIX_USER_DIRECTORY_SEARCH_ALL_USERS_VAR: &str =
+    "MATRIX_USER_DIRECTORY_SEARCH_ALL_USERS";
 /// Environment variable holding whether Matrix federates: `false` sends
 /// nothing out and answers inbound federation with 403.
 pub const MATRIX_FEDERATION_VAR: &str = "MATRIX_FEDERATION";
