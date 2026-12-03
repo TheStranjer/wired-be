@@ -328,6 +328,21 @@ async fn knocking_needs_federation() {
     assert!(rig.mock.seen().is_empty(), "nobody was asked");
 }
 
+/// The content of the stored event that is the membership of `user_id` in [`ROOM_ID`].
+async fn leave_content(rig: &Rig, user_id: &str) -> Value {
+    let pool = rig.db.pool();
+    let membership = membership_of(pool, ROOM_ID, user_id)
+        .await
+        .expect("the membership reads")
+        .expect("the user has a membership");
+    matrix_event::get(pool, &membership.event_id)
+        .await
+        .expect("the event reads")
+        .expect("the leave event is stored")
+        .json["content"]
+        .clone()
+}
+
 /// Rescinding goes through the server that took the knock and leaves the user in `leave`.
 #[tokio::test]
 async fn a_knock_is_rescinded_through_the_same_server() {
@@ -345,9 +360,14 @@ async fn a_knock_is_rescinded_through_the_same_server() {
         .expect("the stub is stored");
     rig.mock.answer_make_leave(200, template(ROOM_ID, &user_id));
 
-    rescind_remote_knock(&rig.state, &stub)
+    rescind_remote_knock(&rig.state, &stub, Some("changed my mind"))
         .await
         .expect("the knock is rescinded");
+
+    let expected = json!({"membership": "leave", "reason": "changed my mind"});
+    assert_eq!(rig.mock.sent_leave()["content"], expected, "sent");
+    let content = leave_content(&rig, &user_id).await;
+    assert_eq!(content, expected, "stored");
 
     let uris: Vec<String> = rig.mock.seen().into_iter().map(|seen| seen.uri).collect();
     assert!(
@@ -383,9 +403,15 @@ async fn a_knock_is_rescinded_locally_when_the_server_is_gone() {
         .await
         .expect("the stub stores");
 
-    rescind_remote_knock(&rig.state, &stub)
+    rescind_remote_knock(&rig.state, &stub, None)
         .await
         .expect("an unreachable server does not stop the rescinding");
+
+    assert_eq!(
+        leave_content(&rig, &user_id).await,
+        json!({"membership": "leave"}),
+        "no reason was given"
+    );
 
     let membership = membership_of(pool, ROOM_ID, &user_id)
         .await
