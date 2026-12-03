@@ -190,7 +190,7 @@ use self::{
     },
     c2s_misc::{ap_upload_media, whoami},
     inbox::{inbox, read_inbox, user_inbox},
-    negotiation::{frontend_redirect, wants_activity_json, wants_html},
+    negotiation::{frontend_redirect, wants_activity_json, wants_html, wants_page},
     objects::{get_context, get_notice, get_object, get_replies, get_scoped_object},
     outbox_create::update_outbox,
     quote_authorizations::get_quote_authorization,
@@ -355,57 +355,85 @@ pub(super) enum Reader {
     Redirect(Response),
 }
 
-/// The shared front half of every `ActivityPub` `GET` under
-/// `/users/{nickname}` — the actor document and the four collections
-/// beside it: content negotiation (a browser leaves with the frontend
-/// redirect, anyone else with the 404), the `AUTHORIZED_FETCH` gate
-/// (after the negotiation, before the account is read, so a client that
-/// never speaks `ActivityPub` stays a 404 and no existence leaks to an
-/// unsigned caller), and the account checks: unknown or remote is the
-/// 404, deactivated the 410.
+/// Which kind of user-keyed `ActivityPub` route a gate serves.
+#[derive(Clone, Copy)]
+enum ActorRoute {
+    /// `GET /users/{nickname}`, the actor document.
+    ///
+    /// A page ask ([`wants_page`]: `text/html`, `*/*`, `text/*` or a
+    /// missing or blank `Accept`) gets the frontend profile redirect, as
+    /// Pleroma's `:accepts_html_xml_json` pipeline serves it HTML, and a
+    /// deactivated account still resolves.
+    Document,
+    /// The outbox, followers, following, featured and tags collections.
+    ///
+    /// Only `text/html` ([`wants_html`]) gets the frontend redirect, since
+    /// Pleroma answers `*/*` there with the JSON collection, and a
+    /// deactivated account is the 410.
+    Collection,
+}
+
+/// The shared front half of the `ActivityPub` collection `GET`s under `/users/{nickname}`.
+///
+/// Covers the outbox, followers, following, featured and tags collections:
+/// content negotiation (a browser's `text/html` leaves with the frontend
+/// redirect; anyone else, `*/*` included, with the 404), the
+/// `AUTHORIZED_FETCH` gate (after the negotiation, before the account is
+/// read, so a client that never speaks `ActivityPub` stays a 404 and no
+/// existence leaks to an unsigned caller), and the account checks: unknown
+/// or remote is the 404, deactivated the 410.
 pub(super) async fn gate_actor_read(
     state: &AppState,
     nickname: &str,
     headers: &HeaderMap,
     uri: &Uri,
 ) -> AppResult<Reader> {
-    gate(state, nickname, headers, uri, false).await
+    gate(state, nickname, headers, uri, ActorRoute::Collection).await
 }
 
-/// [`gate_actor_read`] for the actor document, which a suspended account keeps serving.
+/// [`gate_actor_read`] for the actor document, which also sends page asks to the profile.
 ///
-/// A deactivated account still resolves (its document says `suspended`),
-/// and only an account whose deletion started is the 410.
+/// `text/html`, `*/*`, `text/*` and a missing or blank `Accept` (browsers,
+/// link-preview fetchers, `HEAD` probes) get the 302 to the frontend
+/// profile page; other non-`ActivityPub` types stay the 404. A deactivated
+/// account still resolves (its document says `suspended`), and only an
+/// account whose deletion started is the 410.
 pub(super) async fn gate_actor_document_read(
     state: &AppState,
     nickname: &str,
     headers: &HeaderMap,
     uri: &Uri,
 ) -> AppResult<Reader> {
-    gate(state, nickname, headers, uri, true).await
+    gate(state, nickname, headers, uri, ActorRoute::Document).await
 }
 
-/// The body of the two gates; `resolvable` keeps a deactivated account
-/// readable instead of the 410.
+/// The body of the two gates; `route` picks the page negotiation and the account check.
+///
+/// [`ActorRoute::Document`] redirects every [`wants_page`] ask and keeps a
+/// deactivated account readable; [`ActorRoute::Collection`] redirects only
+/// [`wants_html`] and makes a deactivated account the 410.
 async fn gate(
     state: &AppState,
     nickname: &str,
     headers: &HeaderMap,
     uri: &Uri,
-    resolvable: bool,
+    route: ActorRoute,
 ) -> AppResult<Reader> {
     if !wants_activity_json(headers) {
-        if wants_html(headers) {
+        let page = match route {
+            ActorRoute::Document => wants_page(headers),
+            ActorRoute::Collection => wants_html(headers),
+        };
+        if page {
             let redirect = frontend_redirect(&state.config, &format!("users/{nickname}"))?;
             return Ok(Reader::Redirect(redirect));
         }
         return Err(AppError::RouteNotFound);
     }
     fetch_allowed(state, &Method::GET, uri, headers).await?;
-    let user = if resolvable {
-        require_local_resolvable(&state.db, nickname).await?
-    } else {
-        require_local_active(&state.db, nickname).await?
+    let user = match route {
+        ActorRoute::Document => require_local_resolvable(&state.db, nickname).await?,
+        ActorRoute::Collection => require_local_active(&state.db, nickname).await?,
     };
     Ok(Reader::Account(Box::new(user)))
 }
