@@ -33,7 +33,7 @@ use crate::{
         auth::MatrixUser,
         error::MatrixError,
         events::{
-            client_format::{EventRef, SerializeContext, to_client_event},
+            client_format::{EventRef, SerializeContext, StoredTransaction, to_client_event},
             state_context::StateContext,
             visibility,
         },
@@ -44,7 +44,7 @@ use crate::{
     },
     models::{
         matrix_event::{self, MatrixEvent},
-        matrix_room_state,
+        matrix_event_txn, matrix_room_state,
         matrix_state_group::{self, StateAt},
     },
     state::AppState,
@@ -230,16 +230,57 @@ pub(in crate::matrix::client) async fn room_version_of(
     Ok(version)
 }
 
+/// What serializing events reads besides the events: the batched lookups.
+struct Lookups {
+    /// The replaced events and the caller's membership at each event.
+    around: StateContext,
+    /// The redaction events of the redacted events, by event ID.
+    redactions: HashMap<String, MatrixEvent>,
+    /// The transaction ids of the events the caller's device sent, by event ID.
+    transactions: HashMap<String, String>,
+}
+
 /// The client form of the stored member `events`, each with its redaction if it has one.
 ///
 /// Reads the redactions, the replaced member events and the caller's
-/// membership at each event in one batch, not per event.
+/// membership at each event in one batch, not per event. No event carries
+/// `unsigned.transaction_id`; see [`timeline_events`] for that.
 pub(in crate::matrix::client) async fn client_events(
     state: &AppState,
     caller: &MatrixUser,
     events: &[MatrixEvent],
     room_version: SupportedRoomVersion,
     now_ms: i64,
+) -> Result<Vec<Value>, MatrixError> {
+    let at = (room_version, now_ms);
+    serialize(state, caller, events, at, HashMap::new()).await
+}
+
+/// [`client_events`] for a timeline: what the caller's device sent has its `transaction_id`.
+///
+/// The transactions are read in one query for all of `events`.
+pub(in crate::matrix::client) async fn timeline_events(
+    state: &AppState,
+    caller: &MatrixUser,
+    events: &[MatrixEvent],
+    room_version: SupportedRoomVersion,
+    now_ms: i64,
+) -> Result<Vec<Value>, MatrixError> {
+    let ids: Vec<String> = events.iter().map(|event| event.event_id.clone()).collect();
+    let user_id = caller.user_id.as_str();
+    let transactions =
+        matrix_event_txn::txn_id_for(&state.db, user_id, caller.device_key(), &ids).await?;
+    let at = (room_version, now_ms);
+    serialize(state, caller, events, at, transactions).await
+}
+
+/// The client form of `events` for `caller`, adding the `transactions` given.
+async fn serialize(
+    state: &AppState,
+    caller: &MatrixUser,
+    events: &[MatrixEvent],
+    at: (SupportedRoomVersion, i64),
+    transactions: HashMap<String, String>,
 ) -> Result<Vec<Value>, MatrixError> {
     let redaction_ids: Vec<String> = events
         .iter()
@@ -258,31 +299,32 @@ pub(in crate::matrix::client) async fn client_events(
     };
     let mut conn = state.db.acquire().await.map_err(AppError::from)?;
     let around = StateContext::load(&mut conn, Some(caller.user_id.as_str()), events).await?;
+    let lookups = Lookups {
+        around,
+        redactions,
+        transactions,
+    };
     let mut rendered = Vec::with_capacity(events.len());
     for event in events {
-        rendered.push(client_event(
-            &around,
-            &redactions,
-            event,
-            (room_version, now_ms),
-            caller,
-        )?);
+        rendered.push(client_event(&lookups, event, at, caller)?);
     }
     Ok(rendered)
 }
 
-/// The client form of the stored member `event`, given the batched lookups.
+/// The client form of the stored `event`, given the batched lookups.
 fn client_event(
-    around: &StateContext,
-    redactions: &HashMap<String, MatrixEvent>,
+    lookups: &Lookups,
     event: &MatrixEvent,
     (room_version, now_ms): (SupportedRoomVersion, i64),
     caller: &MatrixUser,
 ) -> Result<Value, MatrixError> {
     let pdu = pdu_of(event)?;
-    let redaction = event.redacted_by.as_ref().and_then(|id| redactions.get(id));
+    let redaction = event
+        .redacted_by
+        .as_ref()
+        .and_then(|id| lookups.redactions.get(id));
     let redaction_pdu = redaction.map(pdu_of).transpose()?;
-    let previous = around.previous(&event.event_id);
+    let previous = lookups.around.previous(&event.event_id);
     let previous_pdu = previous.map(pdu_of).transpose()?;
     let ctx = SerializeContext {
         event_id: &event.event_id,
@@ -290,14 +332,20 @@ fn client_event(
         room_version,
         now_ms,
         requesting_device: Some(caller.device_key()),
-        transaction: None,
+        transaction: lookups
+            .transactions
+            .get(&event.event_id)
+            .map(|txn_id| StoredTransaction {
+                device_id: caller.device_key(),
+                txn_id,
+            }),
         previous_state: previous
             .zip(previous_pdu.as_ref())
             .map(|(stored, raw)| EventRef {
                 event_id: &stored.event_id,
                 pdu: raw,
             }),
-        membership: around.membership(&event.event_id),
+        membership: lookups.around.membership(&event.event_id),
         redaction: redaction
             .zip(redaction_pdu.as_ref())
             .map(|(stored, raw)| EventRef {

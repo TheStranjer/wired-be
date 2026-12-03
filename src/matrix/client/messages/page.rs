@@ -23,7 +23,7 @@ use crate::{
     error::AppError,
     matrix::{
         auth::MatrixUser,
-        client::rooms::members::{client_events, room_version_of},
+        client::rooms::members::{room_version_of, timeline_events},
         error::MatrixError,
         events::{
             aggregations::{Viewer, attach_bundle, bundled_for},
@@ -178,7 +178,7 @@ impl Scan<'_> {
     async fn shown(&self, rows: &[MatrixEvent]) -> Result<Vec<Option<Value>>, MatrixError> {
         let timeline = &self.request.filter.room.timeline;
         let rendered =
-            client_events(self.state, self.caller, rows, self.version, self.now_ms).await?;
+            timeline_events(self.state, self.caller, rows, self.version, self.now_ms).await?;
         let events: Vec<Option<Value>> = rendered
             .into_iter()
             .map(|event| timeline.matches(&event).then_some(event))
