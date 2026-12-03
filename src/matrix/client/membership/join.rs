@@ -150,11 +150,11 @@ fn via_servers(query: Option<&str>) -> Vec<String> {
 
 /// Where a join is headed: the room, and the servers that may have it.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Destination {
+pub(in crate::matrix::client) struct Destination {
     /// The room ID.
-    pub(super) room_id: String,
+    pub(in crate::matrix::client) room_id: String,
     /// The servers the client or the alias lookup named, in order.
-    pub(super) via: Vec<String>,
+    pub(in crate::matrix::client) via: Vec<String>,
     /// The server of the alias the client joined by, if any.
     pub(super) alias_server: Option<String>,
 }
@@ -209,7 +209,7 @@ async fn resolve_alias(
 /// # Errors
 ///
 /// 400 `M_INVALID_PARAM` when it is neither; see [`resolve_alias`].
-pub(super) async fn destination(
+pub(in crate::matrix::client) async fn destination(
     state: &AppState,
     target: &str,
     query: Option<&str>,

@@ -231,6 +231,56 @@ fn remote_allowed_rooms(summary: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Whether `requester` may see the room another server described with `summary`.
+async fn can_see_remote(
+    state: &AppState,
+    requester: Requester<'_>,
+    summary: &Value,
+) -> AppResult<bool> {
+    if remote_open_to_all(summary) {
+        return Ok(true);
+    }
+    match requester {
+        Requester::User(user_id) => {
+            in_allowed_room(state, user_id, &remote_allowed_rooms(summary)).await
+        }
+        Requester::Server(_) => Ok(false),
+    }
+}
+
+/// The summary of one room as `user_id` may see it, for the room summary endpoint.
+///
+/// A room this server is not in is asked of the servers `via` names. Such a
+/// room is shown as the walk shows it, and also to a user who holds an invite
+/// to it. `None` when the room is not known or the user may not see it.
+///
+/// # Errors
+///
+/// Any database failure arrives as an [`AppError`](crate::error::AppError).
+pub async fn single_summary(
+    state: &AppState,
+    user_id: &str,
+    room_id: &str,
+    via: &[String],
+) -> AppResult<Option<Value>> {
+    let requester = Requester::User(user_id);
+    match local_summary(state, requester, room_id, false).await? {
+        Local::Visible(summary) => return Ok(Some(summary.json)),
+        Local::Hidden => return Ok(None),
+        Local::NotHere => {}
+    }
+    let Some(json) = fetch_remote_hierarchy(state, room_id, via).await else {
+        return Ok(None);
+    };
+    if can_see_remote(state, requester, &json).await? {
+        return Ok(Some(json));
+    }
+    let membership = matrix_room_state::membership_of(&state.db, room_id, user_id).await?;
+    Ok(membership
+        .is_some_and(|row| row.membership == "invite")
+        .then_some(json))
+}
+
 /// The summary of a room this server is not in, if a server gave it and the requester may see it.
 ///
 /// A remote room is shown when it is open to all, or when a user is joined
@@ -244,14 +294,7 @@ async fn remote_summary(
     let Some(json) = fetch_remote_hierarchy(state, &entry.room_id, &entry.via).await else {
         return Ok(None);
     };
-    let visible = if remote_open_to_all(&json) {
-        true
-    } else if let Requester::User(user_id) = requester {
-        in_allowed_room(state, user_id, &remote_allowed_rooms(&json)).await?
-    } else {
-        false
-    };
-    if !visible {
+    if !can_see_remote(state, requester, &json).await? {
         return Ok(None);
     }
     if json.get("room_type").and_then(Value::as_str) != Some(SPACE) {

@@ -55,7 +55,7 @@ pub(in crate::matrix::client) mod remote_invite;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::matrix::client) use join::{JoinBody, join_here};
+pub(in crate::matrix::client) use join::{Destination, JoinBody, destination, join_here};
 pub(in crate::matrix::client) use knock::knock_here;
 pub(in crate::matrix::client) use leave::leave_room;
 

@@ -331,6 +331,16 @@ applies; the join rate limit does not (the route has none).
 
 A transaction ID is scoped to the device and the endpoint path (`matrix_event_txns.scope`: `send/<room>/<type>`, `redact/<room>/<target>`), so one ID in two rooms is two events. A state event over 65536 bytes is 413 `M_TOO_LARGE`, as on `/send`. A state PUT that repeats the current content from the current event's sender sends nothing and answers that event's ID. `m.room.create` through the state API, and (v12) an `m.room.power_levels` whose `users` names a creator, are 400 `M_BAD_JSON` (`client/state/guard.rs`).
 
+### Room summary
+
+`GET /_matrix/client/v1/room_summary/{roomIdOrAlias}` (`client/rooms/room_summary.rs`;
+also at `unstable/im.nheko.summary/rooms/{roomIdOrAlias}/summary`) previews one
+room, with the fields and visibility rules of `/hierarchy` plus the caller's
+`membership`. It requires an access token (the spec allows anonymous requests).
+Aliases resolve as for a join. A room this server is not in is asked of the
+`via` servers over the federation hierarchy, and is also shown to a user
+invited to it. Unknown and hidden rooms are 404 `M_NOT_FOUND`.
+
 ### Knocking
 
 `POST /v3/knock/{roomIdOrAlias}` (`client/membership/knock.rs`; optional
