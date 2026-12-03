@@ -21,6 +21,7 @@ use futures::future::{BoxFuture, ready};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::{net::TcpListener, sync::Semaphore};
+use url::form_urlencoded;
 
 use super::Backfills;
 use crate::{
@@ -414,30 +415,66 @@ impl World {
     ///
     /// If a delete fails.
     pub async fn forget(&self, events: &[Pdu]) {
+        self.run_on(
+            events,
+            &[
+                "DELETE FROM matrix_events WHERE event_id = ANY($1)",
+                "DELETE FROM matrix_event_edges WHERE event_id = ANY($1)",
+                "DELETE FROM matrix_event_auth WHERE event_id = ANY($1)",
+                "DELETE FROM matrix_event_state WHERE event_id = ANY($1)",
+            ],
+        )
+        .await;
+    }
+
+    /// Turns `events` into outliers, as a remote join leaves the events it was sent.
+    ///
+    /// # Panics
+    ///
+    /// If a statement fails.
+    pub async fn demote(&self, events: &[Pdu]) {
+        self.run_on(
+            events,
+            &[
+                "UPDATE matrix_events SET outlier = true WHERE event_id = ANY($1)",
+                "DELETE FROM matrix_event_state WHERE event_id = ANY($1)",
+            ],
+        )
+        .await;
+    }
+
+    /// Runs each of `statements` with the IDs of `events` as `$1`.
+    async fn run_on(&self, events: &[Pdu], statements: &[&'static str]) {
         let ids: Vec<String> = events.iter().map(|pdu| pdu.event_id.clone()).collect();
-        for statement in [
-            "DELETE FROM matrix_events WHERE event_id = ANY($1)",
-            "DELETE FROM matrix_event_edges WHERE event_id = ANY($1)",
-            "DELETE FROM matrix_event_auth WHERE event_id = ANY($1)",
-            "DELETE FROM matrix_event_state WHERE event_id = ANY($1)",
-        ] {
+        for &statement in statements {
             sqlx::query(statement)
                 .bind(ids.as_slice())
                 .execute(self.db.pool())
                 .await
                 .map(drop)
-                .expect("the rows delete");
+                .expect("the statement runs");
         }
     }
 
     /// Makes server number `server` answer `/backfill` with `pdus`, as it would: newest first.
     pub fn serve_backfill(&self, server: usize, pdus: &[Value]) {
+        self.answer_backfill(server, "/backfill/", pdus);
+    }
+
+    /// As [`Self::serve_backfill`], but only when asked from the event `from`.
+    pub fn serve_backfill_from(&self, server: usize, from: &str, pdus: &[Value]) {
+        let encoded: String = form_urlencoded::byte_serialize(from.as_bytes()).collect();
+        self.answer_backfill(server, &format!("v={encoded}"), pdus);
+    }
+
+    /// Makes server number `server` answer requests containing `fragment` with `pdus`.
+    fn answer_backfill(&self, server: usize, fragment: &str, pdus: &[Value]) {
         let answer = json!({
             "origin": self.name_of(server),
             "origin_server_ts": NOW,
             "pdus": pdus,
         });
-        self.mock_of(server).serve("/backfill/", answer);
+        self.mock_of(server).serve(fragment, answer);
     }
 
     /// Makes server number `server` answer `/state` with `pdus` as the state and no auth chain.

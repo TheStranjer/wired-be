@@ -18,10 +18,13 @@
 //! server has not stored yet (backfill gaps, outliers), so a missing id is data,
 //! not an error.
 
+mod outlier;
+
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{PgConnection, PgExecutor};
 
+pub use self::outlier::{Promotion, forget_rejected_outliers, promote_outlier};
 use crate::error::AppResult;
 
 /// [`insert`]: the event row.
@@ -41,12 +44,6 @@ const INSERT_SQL: &str = "INSERT INTO matrix_events
 ON CONFLICT (event_id) DO NOTHING
   RETURNING *";
 
-/// [`promote_outlier`]: gives a stored outlier its place in the graph.
-const PROMOTE_SQL: &str = "UPDATE matrix_events
-       SET outlier = false, rejected_reason = $2, soft_failed = $3, topological_ordering = $4
-     WHERE event_id = $1 AND outlier
- RETURNING *";
-
 /// [`insert`]: one edge row per distinct parent in `$2`.
 const INSERT_EDGES_SQL: &str = "INSERT INTO matrix_event_edges (event_id, prev_event_id)
      SELECT $1::text, prev_event_id FROM unnest($2::text[]) AS prev_event_id
@@ -56,21 +53,6 @@ ON CONFLICT DO NOTHING";
 const INSERT_AUTH_SQL: &str = "INSERT INTO matrix_event_auth (event_id, auth_id)
      SELECT $1::text, auth_id FROM unnest($2::text[]) AS auth_id
 ON CONFLICT DO NOTHING";
-
-/// [`forget_rejected_outliers`]: deletes the rejected outliers of a room among `$2`, with their links.
-///
-/// Returns the number of events deleted.
-const FORGET_REJECTED_OUTLIERS_SQL: &str = "WITH gone AS (
-    DELETE FROM matrix_events
-     WHERE room_id = $1 AND event_id = ANY($2::text[])
-       AND outlier AND rejected_reason IS NOT NULL
- RETURNING event_id
-), edges AS (
-    DELETE FROM matrix_event_edges WHERE event_id IN (SELECT event_id FROM gone)
-), auth AS (
-    DELETE FROM matrix_event_auth WHERE event_id IN (SELECT event_id FROM gone)
-)
-SELECT count(*) FROM gone";
 
 /// [`get`]: one event by id.
 const GET_SQL: &str = "SELECT * FROM matrix_events WHERE event_id = $1";
@@ -128,16 +110,18 @@ const FIRST_OF_KIND_SQL: &str = "SELECT * FROM matrix_events
 /// [`timeline_page`]: events before `($2, $3)`, newest first.
 ///
 /// An event is before the position when it sorts before it by `(topological,
-/// stream)`, or when it was persisted before it (a lower stream ordering) at a
-/// greater depth: a fork whose branches were persisted in another order than
-/// their depths put them in. A token made at the first event of a `/sync`
-/// timeline then still reaches the older events of a branch that is deeper.
+/// stream)`, or when it was persisted live before it (a lower, positive stream
+/// ordering) at a greater depth: a fork whose branches were persisted in
+/// another order than their depths put them in. A token made at the first event
+/// of a `/sync` timeline then still reaches the older events of a branch that
+/// is deeper. Backfilled positions count downwards while a batch is persisted
+/// oldest first, so they say nothing of the sort and would repeat the batch.
 ///
 /// `$4`/`$5` (both NULL for none) bound the page below, exclusively.
 const TIMELINE_BACKWARDS_SQL: &str = "SELECT * FROM matrix_events
      WHERE room_id = $1 AND NOT outlier AND rejected_reason IS NULL AND NOT soft_failed
        AND ((topological_ordering, stream_ordering) < ($2, $3)
-            OR (topological_ordering > $2 AND stream_ordering < $3))
+            OR (topological_ordering > $2 AND stream_ordering < $3 AND stream_ordering > 0))
        AND ($4::bigint IS NULL OR (topological_ordering, stream_ordering) > ($4, $5))
   ORDER BY topological_ordering DESC, stream_ordering DESC
      LIMIT $6";
@@ -283,66 +267,6 @@ async fn insert_at(
         insert_links(&mut *conn, INSERT_AUTH_SQL, new.event_id, new.auth_events).await?;
     }
     Ok(stored)
-}
-
-/// What [`promote_outlier`] sets on the stored outlier.
-#[derive(Clone, Copy, Debug)]
-pub struct Promotion<'a> {
-    /// The event to promote.
-    pub event_id: &'a str,
-    /// Why the event failed the auth rules, if it did.
-    pub rejected_reason: Option<&'a str>,
-    /// Whether the event is soft-failed.
-    pub soft_failed: bool,
-    /// The event's new topological ordering.
-    pub topological_ordering: i64,
-}
-
-/// Turns the stored outlier `promotion.event_id` into an event with a place in the graph.
-///
-/// Only the flags, the rejection and the topological ordering change; the
-/// event keeps its position, its PDU and its links. The answer is the updated
-/// row, or `None` when no event with that ID is stored or it is not an outlier.
-///
-/// # Errors
-///
-/// Any database failure (connection, encoding) arrives as
-/// [`AppError::Database`](crate::error::AppError).
-pub async fn promote_outlier(
-    conn: &mut PgConnection,
-    promotion: &Promotion<'_>,
-) -> AppResult<Option<MatrixEvent>> {
-    let promoted = sqlx::query_as::<_, MatrixEvent>(PROMOTE_SQL)
-        .bind(promotion.event_id)
-        .bind(promotion.rejected_reason)
-        .bind(promotion.soft_failed)
-        .bind(promotion.topological_ordering)
-        .fetch_optional(&mut *conn)
-        .await?;
-    Ok(promoted)
-}
-
-/// Deletes the stored outliers among `event_ids` of `room_id` that are flagged rejected.
-///
-/// A rejected outlier moved nothing (no state, extremity or timeline), so
-/// removing it leaves the room as it was; persisting the same event again
-/// checks it afresh. Returns how many were deleted.
-///
-/// # Errors
-///
-/// Any database failure (connection, encoding) arrives as
-/// [`AppError::Database`](crate::error::AppError).
-pub async fn forget_rejected_outliers<'e, E: PgExecutor<'e>>(
-    executor: E,
-    room_id: &str,
-    event_ids: &[String],
-) -> AppResult<i64> {
-    let deleted = sqlx::query_scalar::<_, i64>(FORGET_REJECTED_OUTLIERS_SQL)
-        .bind(room_id)
-        .bind(event_ids)
-        .fetch_one(executor)
-        .await?;
-    Ok(deleted)
 }
 
 /// Runs one of the link-insert statements for `event_id` and `ids`.

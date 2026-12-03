@@ -605,6 +605,8 @@ tests/api/
   `GET /v1/timestamp_to_event/{roomId}`. Outbound `backfill_room` (older events
   from the room's other servers, persisted as backfilled) and
   `pull_event_for_timestamp` (the one event a server names for a timestamp).
+  A prev stored only as an outlier counts as missing; an outlier that arrives
+  backfilled is promoted to a negative stream position.
 - **`federation/hierarchy.rs`.** Space trees across servers. Inbound
   `GET /v1/hierarchy/{roomId}?suggested_only=` answers `{room, children,
   inaccessible_children}` for one room, with the summaries of the client
