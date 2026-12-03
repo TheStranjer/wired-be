@@ -4,6 +4,8 @@
 //! `127.0.0.1:<port>`, which the resolver takes without DNS, and its signing
 //! key is trusted in the key ring of the test state.
 
+mod full_state;
+
 use std::sync::{Arc, Mutex};
 
 use axum::{
@@ -221,10 +223,8 @@ async fn a_countersigned_invite_is_stored_and_sent_with_the_room_state() {
         "the join rules: {types:?}"
     );
     assert!(
-        types
-            .iter()
-            .all(|kind| *kind != "m.room.member" && *kind != "m.room.power_levels"),
-        "nothing beyond the stripped types: {types:?}"
+        !types.contains(&"m.room.power_levels"),
+        "nothing beyond the invite state types: {types:?}"
     );
 }
 

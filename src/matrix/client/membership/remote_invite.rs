@@ -8,9 +8,10 @@
 //! 1. checks the auth rules against the room's state, so no server is asked
 //!    to sign an invite the sender may not send;
 //! 2. sends it with `PUT /v2/invite/{roomId}/{eventId}`, together with the
-//!    room version and the stripped state of the room (`m.room.create`,
-//!    `join_rules`, `name`, `avatar`, `canonical_alias`, `encryption` and
-//!    `topic`);
+//!    room version and the room's state as full PDUs, in every room version
+//!    (MSC4311): `m.room.create`, `join_rules`, `name`, `avatar`,
+//!    `canonical_alias`, `encryption`, `topic` and the inviter's
+//!    `m.room.member`;
 //! 3. checks what comes back: the same event, apart from `signatures` and
 //!    `unsigned`, carrying this server's signature and the invitee server's,
 //!    both of which verify.
@@ -34,10 +35,9 @@ use crate::{
         events::{
             builder::Pdu,
             check::{IncomingPdu, Verdict, check_event},
-            client_format::to_stripped_state,
             context::compute_context,
         },
-        federation::{client::FederationError, fetch::encode, keyring::PublicKey},
+        federation::{client::FederationError, fetch::encode, keyring::PublicKey, pdu_json},
         signing::{self, to_canonical_object},
         state_handle::MatrixState,
     },
@@ -52,8 +52,8 @@ pub(in crate::matrix::client) mod tests;
 const V2: &str = "/_matrix/federation/v2";
 /// The prefix of the key ids this server can check.
 const ED25519_PREFIX: &str = "ed25519:";
-/// The state events an invite carries in stripped form, each with the state key `""`.
-const STRIPPED_TYPES: [&str; 7] = [
+/// The room-wide state events an invite carries, each with the state key `""`.
+const ROOM_STATE_TYPES: [&str; 7] = [
     "m.room.create",
     "m.room.join_rules",
     "m.room.name",
@@ -141,20 +141,25 @@ async fn authorise(state: &AppState, matrix: &MatrixState, pdu: &Pdu) -> Result<
     }
 }
 
-/// The stripped state of `room_id` the invitee gets to see.
-async fn invite_room_state(state: &AppState, room_id: &str) -> Result<Vec<Value>, MatrixError> {
-    let mut stripped = Vec::new();
-    for kind in STRIPPED_TYPES {
-        let Some(event) =
-            matrix_room_state::current_state_event(&state.db, room_id, kind, "").await?
-        else {
-            continue;
-        };
-        let object = to_canonical_object(&event.json)
-            .map_err(|err| internal(format!("a state event is not canonical: {err}")))?;
-        stripped.push(to_stripped_state(&object));
+/// The `invite_room_state` of the invite `pdu`: full PDUs of the room's current state.
+///
+/// These are the [`ROOM_STATE_TYPES`] the room has, `m.room.create` among
+/// them, and the member event of the inviter.
+async fn invite_room_state(state: &AppState, pdu: &Pdu) -> Result<Vec<Value>, MatrixError> {
+    let Some(CanonicalJsonValue::String(inviter)) = pdu.json.get("sender") else {
+        return Err(internal("the invite has no sender".to_owned()));
+    };
+    let mut events = Vec::new();
+    for kind in ROOM_STATE_TYPES {
+        let event =
+            matrix_room_state::current_state_event(&state.db, &pdu.room_id, kind, "").await?;
+        events.extend(event.map(|found| pdu_json(&found.json)));
     }
-    Ok(stripped)
+    let member =
+        matrix_room_state::current_state_event(&state.db, &pdu.room_id, "m.room.member", inviter)
+            .await?;
+    events.extend(member.map(|found| pdu_json(&found.json)));
+    Ok(events)
 }
 
 /// `object` without its `signatures` and `unsigned`.
@@ -287,7 +292,7 @@ pub(super) async fn countersign(
         "event": serde_json::to_value(&pdu.json)
             .map_err(|err| internal(format!("the invite is not JSON: {err}")))?,
         "room_version": pdu.version.as_str(),
-        "invite_room_state": invite_room_state(state, &pdu.room_id).await?,
+        "invite_room_state": invite_room_state(state, pdu).await?,
     });
     let path = format!(
         "{V2}/invite/{}/{}",

@@ -397,6 +397,9 @@ async fn send_knock_persists_the_knock_and_returns_the_room_state() {
     assert!(
         state.iter().all(|event| event["signatures"].is_object()
             && event["hashes"].is_object()
+            && event["origin_server_ts"].is_i64()
+            && event["auth_events"].is_array()
+            && event.get("unsigned").is_none()
             && event["room_id"] == json!(room.id)),
         "full PDUs: {body}"
     );

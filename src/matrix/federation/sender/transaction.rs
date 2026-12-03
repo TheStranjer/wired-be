@@ -13,6 +13,7 @@ use tracing::warn;
 
 use crate::{
     error::AppResult,
+    matrix::federation::pdu_json,
     models::{
         matrix_event,
         matrix_federation_outbox::{KIND_EDU, KIND_PDU, OutboxRow},
@@ -113,17 +114,6 @@ pub(super) fn pdu_rows(event_ids: &[String]) -> Vec<OutboxRow> {
             payload: Value::String(event_id.clone()),
         })
         .collect()
-}
-
-/// The event JSON as it goes over federation: without `unsigned`.
-///
-/// `unsigned` is local to this server and covered by no signature or hash.
-fn pdu_json(stored: &Value) -> Value {
-    let mut event = stored.clone();
-    if let Some(object) = event.as_object_mut() {
-        let _removed = object.remove("unsigned");
-    }
-    event
 }
 
 /// The PDUs the answer to a transaction says failed, as `(event ID, error)`.

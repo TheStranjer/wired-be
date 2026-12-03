@@ -24,6 +24,7 @@ use crate::{
                 send::context_failure,
                 verify::{Expected, check_knock},
             },
+            pdu_json,
         },
         room_version::SupportedRoomVersion,
         state_handle::MatrixState,
@@ -97,14 +98,14 @@ async fn admit(
     }
 }
 
-/// The room's stripped state as full PDUs, `m.room.create` first.
+/// The room's stripped state as full PDUs without `unsigned`, `m.room.create` first.
 async fn knock_room_state(state: &AppState, room_id: &str) -> Result<Vec<Value>, MatrixError> {
     let mut events = Vec::new();
     for kind in STRIPPED_TYPES {
         if let Some(event) =
             matrix_room_state::current_state_event(&state.db, room_id, kind, "").await?
         {
-            events.push(event.json);
+            events.push(pdu_json(&event.json));
         }
     }
     Ok(events)

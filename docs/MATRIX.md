@@ -600,7 +600,11 @@ tests/api/
   room or banned, and an ignored inviter (403). It adds our signature, stores
   the invite as an outlier, sets the invitee's membership to `invite`, keeps
   the stripped `invite_room_state` in `matrix_invite_room_state` for `/sync`,
-  wakes the invitee and answers `{event}`.
+  wakes the invitee and answers `{event}`. Outbound invites
+  (`client/membership/remote_invite.rs`) send `invite_room_state` as full PDUs
+  in every room version (MSC4311): the room's `m.room.create`, `join_rules`,
+  `name`, `avatar`, `canonical_alias`, `encryption` and `topic` events and the
+  inviter's member event.
 - **`federation/backfill.rs`.** Inbound `GET /v1/backfill/{roomId}` and
   `GET /v1/timestamp_to_event/{roomId}`. Outbound `backfill_room` (older events
   from the room's other servers, persisted as backfilled) and
