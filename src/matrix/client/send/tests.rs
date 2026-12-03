@@ -502,6 +502,26 @@ async fn content_that_is_not_an_object_is_bad_json() {
 }
 
 #[tokio::test]
+async fn a_huge_integer_in_content_is_bad_json() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let alice = user(db.pool(), &state, "snd_bigint").await;
+    let room = make_room(&state, &alice).await;
+    let content = json!({
+        "msgtype": "m.text",
+        "body": "big",
+        "nested": [{"n": 9_007_199_254_740_992_i64}],
+    });
+
+    let (status, answer) = send(&state, &alice, &room, "big", &content).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "400: {answer}");
+    assert_eq!(answer["errcode"], "M_BAD_JSON", "errcode");
+    assert_eq!(txn_count(&state).await, 0, "no transaction is recorded");
+    assert_eq!(message_count(&state, &room).await, 0, "nothing was sent");
+}
+
+#[tokio::test]
 async fn an_unknown_room_is_not_found() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = quiet_state(db.pool());

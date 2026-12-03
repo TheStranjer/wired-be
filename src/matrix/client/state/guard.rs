@@ -3,9 +3,10 @@
 //! Some requests are the client's mistake rather than a missing permission, so
 //! they answer 400 and not the 403 of the auth rules: an `m.room.create` set
 //! through this endpoint (a room's create event is written once, when the
-//! room is made), and, in a room version where creators have infinite power
-//! (v12), an `m.room.power_levels` that lists a creator in `users` (both
-//! `M_BAD_JSON`); and an `m.room.canonical_alias` that names a malformed alias
+//! room is made, `M_BAD_JSON`); an `m.room.power_levels` that is malformed
+//! (`M_BAD_JSON`) or, in a room version where creators have infinite power
+//! (v12), lists a creator in `users` (`M_INVALID_PARAM`; see
+//! [`check_power_levels`]); and an `m.room.canonical_alias` that names a malformed alias
 //! (`M_INVALID_PARAM`) or a local alias that does not exist or names another
 //! room (`M_BAD_ALIAS`). Aliases of other servers are accepted unasked.
 
@@ -14,7 +15,10 @@ use serde_json::Value;
 use super::Slot;
 use crate::{
     matrix::{
-        client::directory::alias, error::MatrixError, room_version::SupportedRoomVersion,
+        client::{content::check_power_levels, directory::alias},
+        error::MatrixError,
+        events::builder::room_version_of,
+        room_version::SupportedRoomVersion,
         signing::to_canonical_object,
     },
     models::matrix_room_state,
@@ -26,26 +30,28 @@ const CREATE: &str = "m.room.create";
 /// The type of the event that holds the room's power levels.
 const POWER_LEVELS: &str = "m.room.power_levels";
 
-/// The users of the room that have infinite power, from the room's create event.
+/// The room's creators, from its create event.
 ///
-/// Empty before room version 12, or when the room has no readable create event.
-async fn creators(state: &AppState, room_id: &str) -> Result<Vec<String>, MatrixError> {
+/// Empty when the room has no readable create event.
+async fn creators(
+    state: &AppState,
+    room_id: &str,
+    version: SupportedRoomVersion,
+) -> Result<Vec<String>, MatrixError> {
     let create = matrix_room_state::current_state_event(&state.db, room_id, CREATE, "").await?;
-    let Some(event) = create else {
-        return Ok(Vec::new());
-    };
-    let version = event
-        .json
-        .get("content")
-        .and_then(|content| content.get("room_version"))
-        .and_then(Value::as_str)
-        .and_then(|version| SupportedRoomVersion::parse(version).ok());
-    let Some(version) = version.filter(|version| version.creates_room_id_from_hash()) else {
-        return Ok(Vec::new());
-    };
-    Ok(to_canonical_object(&event.json)
-        .ok()
+    Ok(create
+        .and_then(|event| to_canonical_object(&event.json).ok())
         .map_or_default(|object| version.creators(&object)))
+}
+
+/// Refuses `m.room.power_levels` content the room may not be given (see [`check_power_levels`]).
+async fn check_levels(state: &AppState, room_id: &str, content: &Value) -> Result<(), MatrixError> {
+    let Some(levels) = content.as_object() else {
+        return Ok(());
+    };
+    let version = room_version_of(&state.db, room_id).await?;
+    let named = creators(state, room_id, version).await?;
+    check_power_levels(levels, version, &named)
 }
 
 /// The aliases an `m.room.canonical_alias` content names: `alias`, then `alt_aliases`.
@@ -113,9 +119,9 @@ async fn check_canonical_alias(
 ///
 /// # Errors
 ///
-/// 400 `M_BAD_JSON` for an `m.room.create`, or for a power-levels
-/// `content.users` that names a room creator; 400 `M_INVALID_PARAM` or
-/// `M_BAD_ALIAS` for a bad `m.room.canonical_alias` (see
+/// 400 `M_BAD_JSON` for an `m.room.create` or malformed power levels; 400
+/// `M_INVALID_PARAM` for a v12 creator in the power levels' `users`; 400
+/// `M_INVALID_PARAM` or `M_BAD_ALIAS` for a bad `m.room.canonical_alias` (see
 /// [`check_canonical_alias`]); any database failure.
 pub(super) async fn check_content(
     state: &AppState,
@@ -130,20 +136,8 @@ pub(super) async fn check_content(
     if slot.kind == alias::CANONICAL_ALIAS {
         return check_canonical_alias(state, slot, content).await;
     }
-    if slot.kind != POWER_LEVELS {
-        return Ok(());
-    }
-    let Some(users) = content.get("users").and_then(Value::as_object) else {
-        return Ok(());
-    };
-    let named = creators(state, slot.room_id)
-        .await?
-        .into_iter()
-        .find(|creator| users.contains_key(creator));
-    if let Some(creator) = named {
-        return Err(MatrixError::bad_json(&format!(
-            "Room creator {creator} must not appear in content.users"
-        )));
+    if slot.kind == POWER_LEVELS {
+        return check_levels(state, slot.room_id, content).await;
     }
     Ok(())
 }

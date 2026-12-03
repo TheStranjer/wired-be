@@ -10,7 +10,10 @@ use super::{MEMBER, NOT_IN_ROOM_MESSAGE, Slot, guard, member};
 use crate::{
     matrix::{
         auth::{MatrixUser, deny_if_suspended},
-        client::send::{build_checked, request_clock},
+        client::{
+            content::check_object_numbers,
+            send::{build_checked, request_clock},
+        },
         error::MatrixError,
         events::{
             builder::BuildRequest,
@@ -81,6 +84,7 @@ async fn send_state(
     content: Map<String, Value>,
 ) -> Result<Json<Value>, MatrixError> {
     deny_if_suspended(caller)?;
+    check_object_numbers(&content)?;
     let sender = caller.user_id.as_str();
     let content = Value::Object(content);
     let current =

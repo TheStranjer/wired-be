@@ -11,7 +11,9 @@ use ruma::OwnedUserId;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::matrix::{error::MatrixError, room_version::SupportedRoomVersion};
+use crate::matrix::{
+    client::content::check_power_levels, error::MatrixError, room_version::SupportedRoomVersion,
+};
 
 /// The `m.room.member` event type.
 const MEMBER: &str = "m.room.member";
@@ -302,14 +304,15 @@ fn merge(base: &mut Map<String, Value>, over: &Map<String, Value>) {
 /// The content of the `m.room.power_levels` event.
 ///
 /// The spec's defaults with the preset's `invite` level, then the request's
-/// override on top. v12 creators have infinite power and may not be listed.
+/// override on top. v12 creators have infinite power and are not listed by the
+/// defaults.
 fn power_levels(
     body: &CreateRoomBody,
     version: SupportedRoomVersion,
     preset: Preset,
     creator: &str,
     invitees: &[String],
-) -> Value {
+) -> Map<String, Value> {
     let mut users = Map::new();
     if !version.creates_room_id_from_hash() {
         let _creator = users.insert(creator.to_owned(), json!(100));
@@ -349,7 +352,29 @@ fn power_levels(
     if let Some(over) = &body.power_level_content_override {
         merge(&mut content, over);
     }
-    Value::Object(content)
+    content
+}
+
+/// Refuses power levels, the override included, that the new room may not start with.
+///
+/// `create` is the content of the room's create event, which names the other
+/// creators of a v12 room.
+fn check_levels(
+    levels: &Map<String, Value>,
+    version: SupportedRoomVersion,
+    creator: &str,
+    create: &Value,
+) -> Result<(), MatrixError> {
+    let mut creators = vec![creator.to_owned()];
+    let others = create.get("additional_creators").and_then(Value::as_array);
+    creators.extend(
+        others
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
+    );
+    check_power_levels(levels, version, &creators)
 }
 
 /// The events the preset sets: join rules, history visibility and, for private presets, guest access.
@@ -415,7 +440,8 @@ fn invite_steps(invitees: &[String], is_direct: bool) -> Vec<Step> {
 ///
 /// `M_UNSUPPORTED_ROOM_VERSION` for a room version this server does not run;
 /// `M_INVALID_PARAM` for an unknown preset or visibility or a malformed user
-/// ID; `M_UNKNOWN` for `invite_3pid`, which is not supported yet.
+/// ID, or a v12 creator in the override's `users`; `M_BAD_JSON` for malformed
+/// power levels; `M_UNKNOWN` for `invite_3pid`, which is not supported yet.
 pub(super) fn plan(
     body: &CreateRoomBody,
     creator: &str,
@@ -440,13 +466,12 @@ pub(super) fn plan(
     } else {
         &[]
     };
+    let creation = create_content(body, version, creator, trusted)?;
+    let levels = power_levels(body, version, preset, creator, trusted);
+    check_levels(&levels, version, creator, &creation)?;
     let mut steps = vec![
         Step::creator_join(creator),
-        Step::new(
-            POWER_LEVELS,
-            "",
-            power_levels(body, version, preset, creator, trusted),
-        ),
+        Step::new(POWER_LEVELS, "", Value::Object(levels)),
     ];
     steps.extend(alias.map(Step::canonical_alias));
     steps.extend(preset_steps(preset));
@@ -467,7 +492,7 @@ pub(super) fn plan(
     Ok(Plan {
         version,
         is_public: public,
-        create_content: create_content(body, version, creator, trusted)?,
+        create_content: creation,
         steps,
         alias: alias.map(str::to_owned),
     })

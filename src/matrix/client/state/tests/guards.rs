@@ -111,7 +111,7 @@ async fn a_creator_in_power_levels_users_is_400_in_v12() {
     )
     .await;
 
-    assert_eq!(refused["errcode"], "M_BAD_JSON", "the errcode");
+    assert_eq!(refused["errcode"], "M_INVALID_PARAM", "the errcode");
     let extra = make_room(
         &state,
         &alice,
@@ -128,8 +128,77 @@ async fn a_creator_in_power_levels_users_is_400_in_v12() {
     )
     .await;
     assert_eq!(
-        refused_extra["errcode"], "M_BAD_JSON",
+        refused_extra["errcode"], "M_INVALID_PARAM",
         "an additional creator"
+    );
+}
+
+#[tokio::test]
+async fn bad_power_levels_are_400_and_not_stored() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let alice = signed(db.pool(), &state, "gd_levels").await;
+    let room = make_room(&state, &alice, &v12(&json!({}))).await;
+    let uri = slot_path(&room, "m.room.power_levels", "");
+    let bob = "@bob:example.test";
+
+    for content in [
+        json!({"users": {bob: 9_007_199_254_740_992_i64}}),
+        json!({"users": {bob: "100"}}),
+        json!({"users": {"bob": 100}}),
+        json!({"users": []}),
+        json!({"events": {"m.room.name": true}}),
+        json!({"ban": "high"}),
+    ] {
+        let refused = put(&state, &uri, &alice, &content, StatusCode::BAD_REQUEST).await;
+        assert_eq!(refused["errcode"], "M_BAD_JSON", "{content}");
+    }
+
+    assert_eq!(
+        count_of(&state, &room, "m.room.power_levels").await,
+        1,
+        "only the room's first levels"
+    );
+    let valid = json!({"users": {bob: 9_007_199_254_740_991_i64}});
+    let answer = put(&state, &uri, &alice, &valid, StatusCode::OK).await;
+    assert!(answer["event_id"].is_string(), "an event: {answer}");
+}
+
+#[tokio::test]
+async fn power_levels_from_a_user_without_power_are_403() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let alice = signed(db.pool(), &state, "gd_low_a").await;
+    let bob = signed(db.pool(), &state, "gd_low_b").await;
+    let room = make_room(&state, &alice, &json!({"preset": "public_chat"})).await;
+    bring_in(&state, &room, &alice, &bob).await;
+    let uri = slot_path(&room, "m.room.power_levels", "");
+    let grab = json!({"users": {bob.user_id.as_str(): 100}});
+
+    let refused = put(&state, &uri, &bob, &grab, StatusCode::FORBIDDEN).await;
+
+    assert_eq!(refused["errcode"], "M_FORBIDDEN", "the errcode");
+}
+
+#[tokio::test]
+async fn a_huge_integer_in_any_state_content_is_bad_json() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let alice = signed(db.pool(), &state, "gd_bigint").await;
+    let room = make_room(&state, &alice, &json!({})).await;
+    let content = json!({"topic": "t", "n": -9_007_199_254_740_992_i64});
+
+    for uri in [
+        slot_path(&room, "m.room.topic", ""),
+        slot_path(&room, "m.room.member", &alice.user_id),
+    ] {
+        let refused = put(&state, &uri, &alice, &content, StatusCode::BAD_REQUEST).await;
+        assert_eq!(refused["errcode"], "M_BAD_JSON", "{uri}");
+    }
+    assert_eq!(
+        count_of(&state, &room, "m.room.topic").await,
+        0,
+        "none sent"
     );
 }
 

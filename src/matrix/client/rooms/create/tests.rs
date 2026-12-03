@@ -95,7 +95,11 @@ pub(in crate::matrix::client::rooms) async fn signed(
 }
 
 /// Sends one `createRoom` request, reporting status and JSON body.
-async fn create(state: &AppState, bearer: Option<&str>, body: &Value) -> (StatusCode, Value) {
+pub(super) async fn create(
+    state: &AppState,
+    bearer: Option<&str>,
+    body: &Value,
+) -> (StatusCode, Value) {
     let mut builder = Request::builder()
         .method("POST")
         .uri("/v3/createRoom")

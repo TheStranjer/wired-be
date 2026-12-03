@@ -350,6 +350,13 @@ async fn bad_requests_are_refused() {
             json!({"user_id": "@alice:test.example", "content": "text"}),
             (StatusCode::BAD_REQUEST, "M_BAD_JSON"),
         ),
+        (
+            json!({
+                "user_id": "@alice:test.example",
+                "content": {"body": "x", "n": 9_007_199_254_740_992_i64},
+            }),
+            (StatusCode::BAD_REQUEST, "M_BAD_JSON"),
+        ),
     ];
     for (body, (status, errcode)) in cases {
         let answer = admin_call(&world, &world.admin, ("POST", SEND), &body).await;

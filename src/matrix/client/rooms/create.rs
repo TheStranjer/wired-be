@@ -27,12 +27,20 @@
 //! Synapse: the room is still created, the other invites go on, and the
 //! failure is logged. Rooms count against the join bucket, [`MATRIX_JOIN`].
 //!
+//! The request is checked before anything is written (see `content`): a number
+//! canonical JSON cannot hold in `creation_content`, `initial_state` or
+//! `power_level_content_override`, and power levels that are malformed, are
+//! 400 `M_BAD_JSON`; a v12 creator in the override's `users` is 400
+//! `M_INVALID_PARAM`. A 403 is left for an event the auth rules refuse.
+//!
 //! A `room_alias_name` is checked before anything is written: 400
 //! `M_INVALID_PARAM` when it is empty, holds a colon or NUL, or makes an
 //! alias over 255 bytes, 409 `M_UNKNOWN` when the alias exists. The alias is made once the creator has
 //! joined and the power levels are set, and the `m.room.canonical_alias`
 //! event that names it follows.
 
+#[cfg(test)]
+mod content_tests;
 mod plan;
 #[cfg(test)]
 pub(super) mod profile_tests;
@@ -52,6 +60,7 @@ use crate::{
     matrix::{
         auth::{MatrixUser, deny_if_suspended},
         client::{
+            content::check_object_numbers,
             directory::alias,
             membership::{self, Change, invite_remote},
             upgrade_state::copy_after_join,
@@ -84,6 +93,15 @@ pub fn router(state: &AppState) -> Router<AppState> {
     )
 }
 
+/// Refuses a body whose event content holds a number canonical JSON cannot.
+fn check_body_numbers(body: &CreateRoomBody) -> Result<(), MatrixError> {
+    body.creation_content
+        .iter()
+        .chain(&body.power_level_content_override)
+        .chain(body.initial_state.iter().map(|entry| &entry.content))
+        .try_for_each(check_object_numbers)
+}
+
 /// `POST /v3/createRoom`: the new room's ID.
 async fn create_room(
     State(state): State<AppState>,
@@ -91,6 +109,7 @@ async fn create_room(
     MatrixJson(body): MatrixJson<CreateRoomBody>,
 ) -> Result<Json<Value>, MatrixError> {
     deny_if_suspended(&caller)?;
+    check_body_numbers(&body)?;
     let wanted = requested_alias(&state, &body, caller.app_service.as_deref()).await?;
     let layout = plan::plan(&body, caller.user_id.as_str(), wanted.as_deref())?;
     let room_id = make_room(&state, &SystemEventClock, caller.user_id.as_str(), &layout).await?;

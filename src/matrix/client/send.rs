@@ -14,6 +14,8 @@
 //! - `m.room.create` and `m.room.member` (400 `M_INVALID_PARAM`; their auth
 //!   rules need a `state_key`, so they belong on the state endpoint), and
 //!   `m.room.redaction` (it has its own endpoint);
+//! - content with an integer outside ±(2^53 − 1), or a float (400
+//!   `M_BAD_JSON`, see `content`);
 //! - an event whose whole PDU, signatures included, is over
 //!   [`MAX_PDU_BYTES`] (413 `M_TOO_LARGE`);
 //! - an event the room's auth rules reject (403 `M_FORBIDDEN` with the
@@ -55,6 +57,7 @@ use crate::{
     error::AppError,
     matrix::{
         auth::{MatrixUser, deny_if_suspended},
+        client::content::check_numbers,
         error::MatrixError,
         events::{
             builder::{BuildRequest, Pdu, build_event},
@@ -236,6 +239,7 @@ async fn send_event(
             "The event content must be a JSON object",
         ));
     }
+    check_numbers(&content)?;
     let sent = build_and_persist(
         &state,
         &request_clock(&caller, query.as_deref())?,
