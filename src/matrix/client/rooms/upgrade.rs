@@ -6,9 +6,9 @@
 //! 1. builds the new room's `m.room.create` event, with a `predecessor` naming
 //!    the old room (and the tombstone, except in v12), and the tombstone for
 //!    the old room, which names the new one;
-//! 2. makes the new room: the create event, the caller's join, the old
-//!    room's power levels with the caller raised to send every copied event,
-//!    then the name, topic, avatar, encryption, server ACL, join rules, guest
+//! 2. makes the new room: the create event, the caller's join (with their
+//!    profile, as createRoom's), the old room's power levels with the caller
+//!    raised to send every copied event, then the name, topic, avatar, encryption, server ACL, join rules, guest
 //!    access, history visibility and canonical alias the old room has;
 //! 3. moves every local alias of the old room to the new one, and sends the
 //!    old room an `m.room.canonical_alias` without the moved aliases (empty
@@ -48,7 +48,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use self::plan::{COPIED_TYPES, NewLevels, POWER_LEVELS, TOMBSTONE};
-use super::create::persist_accepted;
+use super::create::{persist_accepted, profiles::join_content};
 use crate::{
     matrix::{
         auth::{MatrixUser, deny_if_suspended},
@@ -371,8 +371,8 @@ impl Upgrade<'_> {
         .await?;
         persist_accepted(self.state, self.version, create).await?;
         let new = self.new_room(&create.room_id);
-        new.send(MEMBER, self.user, &json!({"membership": "join"}))
-            .await?;
+        let join = join_content(self.state, self.user).await?;
+        new.send(MEMBER, self.user, &join).await?;
         let levels = self.new_levels();
         if let Some(sent) = &levels {
             new.send(POWER_LEVELS, "", &Value::Object(sent.initial.clone()))

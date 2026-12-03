@@ -13,8 +13,10 @@ use tower::ServiceExt as _;
 
 use super::router;
 use crate::{
-    matrix::client::rooms::create::tests::{
-        Signed, create_ok, current, event_order, has_current, quiet_state, signed,
+    matrix::client::rooms::create::{
+        profile_tests::{set_avatar, set_name},
+        profiles::join_content,
+        tests::{Signed, create_ok, current, event_order, has_current, quiet_state, signed},
     },
     models::matrix_room_state,
     state::AppState,
@@ -153,8 +155,8 @@ async fn upgrading_v10_to_v11_links_copies_and_restricts() {
     assert!(is_public(&state, &new).await, "still in the directory");
     assert_eq!(
         current(&state, &new, "m.room.member", &alice.user_id).await,
-        json!({"membership": "join"}),
-        "the caller joined"
+        json!({"membership": "join", "displayname": "up_v10"}),
+        "the caller joined, with their name"
     );
     assert_eq!(
         current(&state, &new, "m.room.power_levels", "").await,
@@ -178,6 +180,45 @@ async fn upgrading_v10_to_v11_links_copies_and_restricts() {
             "{kind} was copied"
         );
     }
+}
+
+#[tokio::test]
+async fn the_callers_join_carries_their_display_name_and_avatar() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let wanda = signed(db.pool(), &state, "up_wanda").await;
+    let old = create_ok(&state, &wanda, &json!({})).await;
+    set_name(db.pool(), "up_wanda", "Wanda").await;
+    set_avatar(db.pool(), "up_wanda", "mxc://wired.test/wanda").await;
+
+    let new = upgrade_ok(&state, &wanda, &old, &json!({"new_version": "11"})).await;
+
+    assert_eq!(
+        current(&state, &new, "m.room.member", &wanda.user_id).await,
+        json!({
+            "membership": "join",
+            "displayname": "Wanda",
+            "avatar_url": "mxc://wired.test/wanda",
+        }),
+        "the join carries the profile the caller has now"
+    );
+}
+
+#[tokio::test]
+async fn a_join_without_a_profile_is_bare() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let nobody = format!("@up_nobody:{}", state.config.matrix.server_name);
+
+    let content = join_content(&state, &nobody)
+        .await
+        .expect("the profile reads");
+
+    assert_eq!(
+        content,
+        json!({"membership": "join"}),
+        "no profile, so no profile keys"
+    );
 }
 
 #[tokio::test]

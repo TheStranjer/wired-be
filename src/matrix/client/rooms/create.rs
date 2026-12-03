@@ -35,8 +35,8 @@
 
 mod plan;
 #[cfg(test)]
-mod profile_tests;
-mod profiles;
+pub(super) mod profile_tests;
+pub(super) mod profiles;
 #[cfg(test)]
 mod remote_invites;
 #[cfg(test)]
