@@ -9,8 +9,8 @@
 //! A position is always *between* events: a token never includes the event it
 //! was made from, so the `end` of one page is the `start` of the next. A sync
 //! token (a stream position) is first turned into the position of the last
-//! event at or before it. Going backwards from a position also reaches the
-//! events persisted before it at a greater depth, as a forked DAG has them.
+//! event at or before it. Every event of a page lies strictly beyond the
+//! position it started from, so no page repeats an earlier one.
 
 use std::collections::{HashMap, HashSet};
 
@@ -222,26 +222,6 @@ impl Scan<'_> {
     }
 }
 
-/// A position as a token.
-///
-/// A backfilled event has a negative stream position, which the token's
-/// unsigned field holds as its two's complement, so that the token names the
-/// event exactly and the next page does not repeat it.
-fn token_of(position: TimelinePosition) -> TopologicalToken {
-    TopologicalToken {
-        topological: u64::try_from(position.topological_ordering).unwrap_or(0),
-        stream: u64::from_ne_bytes(position.stream_ordering.to_ne_bytes()),
-    }
-}
-
-/// The position a `/messages` token names.
-fn position_of_token(token: TopologicalToken) -> TimelinePosition {
-    TimelinePosition {
-        topological_ordering: i64::try_from(token.topological).unwrap_or(i64::MAX),
-        stream_ordering: i64::from_ne_bytes(token.stream.to_ne_bytes()),
-    }
-}
-
 /// The position of a stored event.
 const fn position_of_event(event: &MatrixEvent) -> TimelinePosition {
     TimelinePosition {
@@ -261,7 +241,7 @@ async fn resolve(
     include_last: bool,
 ) -> Result<TimelinePosition, MatrixError> {
     let stream = match token {
-        Token::Topological(topological) => return Ok(position_of_token(*topological)),
+        Token::Topological(topological) => return Ok(TimelinePosition::from(*topological)),
         Token::Stream(stream) => stream,
     };
     let at = i64::try_from(stream.rooms).unwrap_or(i64::MAX);
@@ -348,7 +328,7 @@ async fn extend_with_backfill(
     scan: &Scan<'_>,
     mut found: Collected,
 ) -> Result<Collected, MatrixError> {
-    let end = token_of(found.next);
+    let end = TopologicalToken::from(found.next);
     if !maybe_backfill(scan.state, scan.request.room_id, &end).await {
         return Ok(found);
     }
@@ -398,7 +378,7 @@ pub(super) async fn run(
     if request.direction == Direction::Backwards && !found.more && request.to.is_none() {
         found = extend_with_backfill(&scan, found).await?;
     }
-    let end = token_of(found.next);
+    let end = TopologicalToken::from(found.next);
     let loader = lazy::Lazy {
         state,
         caller,

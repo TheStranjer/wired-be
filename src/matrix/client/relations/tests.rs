@@ -286,6 +286,39 @@ async fn pages_follow_next_batch_until_it_runs_out() {
     assert!(third.1.get("next_batch").is_none(), "history ran out");
 }
 
+/// Backfilled children have negative stream orderings, which `next_batch` must carry exactly.
+#[tokio::test]
+async fn pages_over_backfilled_children_end() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let mut scene = rooted(db.pool()).await;
+    for index in 1..=3 {
+        let _reply = reply(&mut scene, db.pool(), &format!("r{index}"), "root").await;
+    }
+    let moved = sqlx::query(
+        "UPDATE matrix_events SET stream_ordering = -topological_ordering
+          WHERE event_id IN ('$r1', '$r2', '$r3')",
+    )
+    .execute(db.pool())
+    .await
+    .expect("the update runs")
+    .rows_affected();
+    assert_eq!(moved, 3, "three children backfilled");
+    let token = Some(scene.alice.token.as_str());
+
+    let mut seen = Vec::new();
+    let mut query = "?limit=1".to_owned();
+    for _ in 0..4 {
+        let answer = get(&scene.state, &path(ROOM, "root", &query), token).await;
+        seen.extend(chunk_ids(&answer));
+        let Some(next) = answer.1["next_batch"].as_str() else {
+            break;
+        };
+        query = format!("?limit=1&from={}", encoded(next));
+    }
+
+    assert_eq!(seen, named(&["r3", "r2", "r1"]), "each child once");
+}
+
 #[tokio::test]
 async fn the_default_limit_is_five_and_the_cap_is_fifty() {
     let db = crate::test_db::test_db().await.expect("test database slot");

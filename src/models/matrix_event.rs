@@ -127,17 +127,16 @@ const FIRST_OF_KIND_SQL: &str = "SELECT * FROM matrix_events
 
 /// [`timeline_page`]: events before `($2, $3)`, newest first.
 ///
-/// An event is before the position when it sorts before it by `(topological,
-/// stream)`, or when it was persisted before it (a lower stream ordering) at a
-/// greater depth: a fork whose branches were persisted in another order than
-/// their depths put them in. A token made at the first event of a `/sync`
-/// timeline then still reaches the older events of a branch that is deeper.
+/// An event is before the position only when it sorts before it by
+/// `(topological, stream)`. A page that goes on from the last event of the one
+/// before therefore never repeats an event, and the walk always ends. Nothing
+/// may widen this bound: backfilled events get lower stream orderings the
+/// deeper they are, so a looser one pages in circles.
 ///
 /// `$4`/`$5` (both NULL for none) bound the page below, exclusively.
 const TIMELINE_BACKWARDS_SQL: &str = "SELECT * FROM matrix_events
      WHERE room_id = $1 AND NOT outlier AND rejected_reason IS NULL AND NOT soft_failed
-       AND ((topological_ordering, stream_ordering) < ($2, $3)
-            OR (topological_ordering > $2 AND stream_ordering < $3))
+       AND (topological_ordering, stream_ordering) < ($2, $3)
        AND ($4::bigint IS NULL OR (topological_ordering, stream_ordering) > ($4, $5))
   ORDER BY topological_ordering DESC, stream_ordering DESC
      LIMIT $6";

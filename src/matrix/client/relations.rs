@@ -198,22 +198,6 @@ fn page_limit(requested: Option<i64>) -> Result<usize, MatrixError> {
         .map_err(|_err| MatrixError::invalid_param("limit must not be negative"))
 }
 
-/// The position a `/messages` token names.
-fn position_of_token(token: TopologicalToken) -> TimelinePosition {
-    TimelinePosition {
-        topological_ordering: i64::try_from(token.topological).unwrap_or(i64::MAX),
-        stream_ordering: i64::try_from(token.stream).unwrap_or(i64::MAX),
-    }
-}
-
-/// The token for a position.
-fn token_of(position: TimelinePosition) -> TopologicalToken {
-    TopologicalToken {
-        topological: u64::try_from(position.topological_ordering).unwrap_or(0),
-        stream: u64::try_from(position.stream_ordering).unwrap_or(0),
-    }
-}
-
 /// The position of a stored event.
 const fn position_of_event(event: &MatrixEvent) -> TimelinePosition {
     TimelinePosition {
@@ -234,7 +218,7 @@ async fn resolve(
     after_last: bool,
 ) -> Result<TimelinePosition, MatrixError> {
     if text.starts_with('t') {
-        return Ok(position_of_token(text.parse::<TopologicalToken>()?));
+        return Ok(TimelinePosition::from(text.parse::<TopologicalToken>()?));
     }
     let stream = text.parse::<StreamToken>()?;
     let at = i64::try_from(stream.rooms).unwrap_or(i64::MAX);
@@ -348,7 +332,7 @@ fn body_of(
     let mut body = Map::new();
     drop(body.insert("chunk".to_owned(), Value::Array(chunk)));
     if let Some(position) = next {
-        let token = token_of(position).to_string();
+        let token = TopologicalToken::from(position).to_string();
         drop(body.insert("next_batch".to_owned(), Value::String(token)));
     }
     if let Some(token) = prev {

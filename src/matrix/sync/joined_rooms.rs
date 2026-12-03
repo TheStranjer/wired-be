@@ -231,18 +231,19 @@ pub(super) async fn render(
 }
 
 /// The `timeline` object of a room.
-pub(super) fn timeline_json(timeline: &Timeline, events: Vec<Value>) -> Value {
+pub(super) async fn timeline_json(
+    ctx: &SyncContext<'_>,
+    timeline: &Timeline,
+    events: Vec<Value>,
+) -> Result<Value, MatrixError> {
     let mut object = Map::new();
     drop(object.insert("events".to_owned(), Value::Array(events)));
     drop(object.insert("limited".to_owned(), json!(timeline.limited)));
     if let Some(first) = timeline.events.first() {
-        let before_first = TopologicalToken {
-            topological: u64::try_from(first.topological_ordering).unwrap_or(0),
-            stream: u64::try_from(first.stream_ordering).unwrap_or(0),
-        };
+        let before_first = TopologicalToken::before_timeline(&ctx.state.db, first).await?;
         drop(object.insert("prev_batch".to_owned(), json!(before_first.to_string())));
     }
-    Value::Object(object)
+    Ok(Value::Object(object))
 }
 
 /// The plan for the room, sent whole when the user was not in it at `since`.
@@ -370,7 +371,7 @@ async fn build_room(
     let mut entry =
         counts.entry_fields(ctx.filter.room.timeline.unread_thread_notifications.is_on());
     for (key, section) in [
-        ("timeline", timeline_json(&timeline, events)),
+        ("timeline", timeline_json(ctx, &timeline, events).await?),
         ("state", json!({"events": state})),
         ("ephemeral", json!({"events": extra.ephemeral})),
         ("account_data", json!({"events": extra.account_data})),
