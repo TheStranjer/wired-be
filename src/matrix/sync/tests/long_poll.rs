@@ -2,21 +2,31 @@
 
 use std::time::Duration;
 
-use axum::http::StatusCode;
-use serde_json::json;
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode, header::AUTHORIZATION},
+};
+use http_body_util::BodyExt as _;
+use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
 use tokio::time::timeout;
+use tower::ServiceExt as _;
 
 use super::support::{DEVICE, ids, next_batch, ok_sync, sync, world};
-use crate::matrix::{
-    ephemeral::presence::PresenceState,
-    events::render::Requester,
-    filter::Filter,
-    sync::{
-        long_poll::{Waiter, compute},
-        notifier::{MatrixNotifier, WakeReason},
-        request::SyncParams,
+use crate::{
+    matrix::{
+        client::sync::router,
+        ephemeral::presence::PresenceState,
+        events::render::Requester,
+        filter::Filter,
+        sync::{
+            long_poll::{Waiter, compute},
+            notifier::{MatrixNotifier, WakeReason},
+            request::SyncParams,
+        },
     },
+    middleware,
 };
 
 /// The wait a request that should be woken is given: a failsafe only.
@@ -146,6 +156,56 @@ async fn a_request_that_times_out_gets_an_empty_sync() {
         json!({"events": []}),
         "no to-device events"
     );
+    assert_eq!(next_batch(&body), since, "the position holds");
+}
+
+#[tokio::test]
+async fn an_idle_30_s_long_poll_outlasts_the_middleware_and_answers_200() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let _room = world.room().await;
+    let since = next_batch(&ok_sync(&world.state, &world.alice, None, "").await);
+    let app = middleware::apply(
+        Router::new()
+            .nest("/_matrix/client", router())
+            .with_state(world.state.clone()),
+    );
+    let request = Request::get(format!(
+        "/_matrix/client/v3/sync?timeout=30000&since={since}"
+    ))
+    .header(AUTHORIZATION, format!("Bearer {}", world.alice.token))
+    .body(Body::empty())
+    .expect("the request is valid");
+    let answer = tokio::spawn(app.oneshot(request));
+    let notifier = &world
+        .state
+        .matrix
+        .as_deref()
+        .expect("Matrix is enabled")
+        .notifier;
+    timeout(FAILSAFE, notifier.parked().notified())
+        .await
+        .expect("the request parked");
+
+    // Skip the whole wait, then let the clock run again for the queries after it.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+
+    let response = timeout(FAILSAFE, answer)
+        .await
+        .expect("the request answered")
+        .expect("the request task finished")
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::OK, "not cut off");
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("the body collects")
+        .to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).expect("a JSON answer");
+    assert_eq!(body["rooms"]["join"], json!({}), "no room has news");
     assert_eq!(next_batch(&body), since, "the position holds");
 }
 
