@@ -19,11 +19,14 @@
 //! caller who is joined to one of the rooms its `allow` list names; the join
 //! event then names, as `join_authorised_via_users_server`, a local member
 //! with the power to invite. A caller who is invited joins without the field.
-//! A caller in none of the allowed rooms, or a room where no local member can
-//! authorise, gets 403 `M_FORBIDDEN`. Membership of an allowed room is read
-//! from this server's own copy of it, so an allowed room on another server
-//! that this server is in counts like a local one; an allowed room this
-//! server is not in counts as a room the caller is not in.
+//! When no local member can authorise but another server's can, the join goes
+//! through those servers, as for a room this server is not in. A caller in
+//! none of the allowed rooms, or a room where no member can authorise, gets
+//! 403 `M_FORBIDDEN`; so does a join through the state endpoint that needs
+//! another server. Membership of an allowed room is read from this server's
+//! own copy of it, so an allowed room on another server that this server is
+//! in counts like a local one; an allowed room this server is not in counts
+//! as a room the caller is not in.
 //!
 //! Any other room is joined through the servers that have it, by
 //! [`remote_join::join_remote`]: the servers of the `via` and `server_name`
@@ -292,28 +295,48 @@ async fn join(
     let existing = matrix_room_state::membership_of(&state.db, &room_id, user_id).await?;
     let here = joins_here(state, &room_id, existing.as_ref()).await?;
     let profile = local_profile(state, user_id).await?;
-    if !here {
-        let via = join_via(state, &room_id, existing.as_ref(), via).await?;
-        let remote = RemoteJoin {
+    let remote = if here {
+        let local = LocalJoin {
+            clock: &SystemEventClock,
+            caller,
+            room_id: &room_id,
+            existing: existing.as_ref(),
+            profile,
+        };
+        let Some(elsewhere) = join_in_room(state, local, body).await? else {
+            return Ok(Json(json!({ "room_id": room_id })));
+        };
+        RemoteJoin {
             user_id: user_id.to_owned(),
             room_id,
-            via,
+            via: elsewhere.servers,
+            alias_server: None,
+            named_by_client: false,
+            content: elsewhere.content,
+        }
+    } else {
+        let own = &state.config.matrix.server_name;
+        let named_by_client = via.iter().any(|server| server != own);
+        RemoteJoin {
+            user_id: user_id.to_owned(),
+            via: join_via(state, &room_id, existing.as_ref(), via).await?,
+            room_id,
             alias_server,
+            named_by_client,
             content: join_fields(profile, body.reason, Map::new()),
-        };
-        let joined = remote_join::join_remote(state, remote).await?;
-        copy_after_join(state, user_id, &joined).await;
-        return Ok(Json(json!({ "room_id": joined })));
-    }
-    let local = LocalJoin {
-        clock: &SystemEventClock,
-        caller,
-        room_id: &room_id,
-        existing: existing.as_ref(),
-        profile,
+        }
     };
-    join_in_room(state, local, body).await?;
-    Ok(Json(json!({ "room_id": room_id })))
+    let joined = remote_join::join_remote(state, remote).await?;
+    copy_after_join(state, user_id, &joined).await;
+    Ok(Json(json!({ "room_id": joined })))
+}
+
+/// A join this server is in the room for but cannot authorise: others are to be asked.
+struct Elsewhere {
+    /// The servers with a member who may invite.
+    servers: Vec<String>,
+    /// The content of the join event to send them.
+    content: Map<String, Value>,
 }
 
 /// A join of a room this server is in.
@@ -332,12 +355,14 @@ struct LocalJoin<'a> {
 
 /// Sends the caller's join event for a room this server is in.
 ///
-/// Nothing is sent for a caller who is joined with the same profile already.
+/// Nothing is sent for a caller who is joined with the same profile already,
+/// nor for a restricted room where only another server's member can authorise
+/// the join: that returns the [`Elsewhere`] to join through.
 async fn join_in_room(
     state: &AppState,
     join: LocalJoin<'_>,
     body: JoinBody,
-) -> Result<(), MatrixError> {
+) -> Result<Option<Elsewhere>, MatrixError> {
     let LocalJoin {
         clock,
         caller,
@@ -346,14 +371,20 @@ async fn join_in_room(
         profile,
     } = join;
     if body.extra.is_empty() && existing.is_some_and(|row| profile_unchanged(row, &profile)) {
-        return Ok(());
+        return Ok(None);
     }
-    let authoriser = authoriser_for(state, room_id, caller, existing).await?;
+    let authoriser = match authoriser_for(state, room_id, caller, existing).await? {
+        Authority::Here(authoriser) => authoriser,
+        Authority::Elsewhere(servers) => {
+            let content = join_fields(profile, body.reason, Map::new());
+            return Ok(Some(Elsewhere { servers, content }));
+        }
+    };
     let content = with_authoriser(join_content(profile, body.reason, body.extra), authoriser);
     let user_id = caller.user_id.as_str();
     send_membership(state, clock, room_id, user_id, &content).await?;
     copy_after_join(state, user_id, room_id).await;
-    Ok(())
+    Ok(None)
 }
 
 /// Joins the caller to `room_id`, a room this server is in already.
@@ -362,8 +393,8 @@ async fn join_in_room(
 ///
 /// # Errors
 ///
-/// 403 `M_FORBIDDEN` when this server is not in the room, or the room's rules
-/// refuse the join; see [`join_in_room`].
+/// 403 `M_FORBIDDEN` when this server is not in the room or cannot authorise
+/// the join, or the room's rules refuse it; see [`join_in_room`].
 pub(in crate::matrix::client) async fn join_here(
     state: &AppState,
     clock: &dyn EventClock,
@@ -384,27 +415,38 @@ pub(in crate::matrix::client) async fn join_here(
         existing: existing.as_ref(),
         profile,
     };
-    join_in_room(state, local, body).await
+    if join_in_room(state, local, body).await?.is_some() {
+        return Err(MatrixError::forbidden(NO_AUTHORISER_MESSAGE));
+    }
+    Ok(())
 }
 
-/// The local user who vouches for the caller's join of a restricted room, if one is needed.
+/// Who can authorise a join of a room this server is in.
+enum Authority {
+    /// This server: the join names the local user, if it needs one.
+    Here(Option<String>),
+    /// Only these other servers.
+    Elsewhere(Vec<String>),
+}
+
+/// Who vouches for the caller's join of a restricted room, if a voucher is needed.
 ///
-/// A caller who is invited or banned gets none: the invite carries the join,
+/// A caller who is invited or banned needs none: the invite carries the join,
 /// and the auth rules refuse a ban.
 ///
 /// # Errors
 ///
 /// 403 `M_FORBIDDEN` when the room is restricted and the caller is in none of
-/// the rooms it allows, or when no local user can authorise the join.
+/// the rooms it allows, or when no user on any server can authorise the join.
 async fn authoriser_for(
     state: &AppState,
     room_id: &str,
     caller: &MatrixUser,
     existing: Option<&MatrixMembership>,
-) -> Result<Option<String>, MatrixError> {
+) -> Result<Authority, MatrixError> {
     let membership = existing.map(|row| row.membership.as_str());
     if membership == Some("ban") {
-        return Ok(None);
+        return Ok(Authority::Here(None));
     }
     let version = room_version_of(&state.db, room_id).await?;
     let joining = Joining {
@@ -414,9 +456,12 @@ async fn authoriser_for(
         membership,
     };
     match voucher(state, &joining).await? {
-        Voucher::NotNeeded => Ok(None),
-        Voucher::User(user) => Ok(Some(user)),
-        Voucher::Nobody => Err(MatrixError::forbidden(NO_AUTHORISER_MESSAGE)),
+        Voucher::NotNeeded => Ok(Authority::Here(None)),
+        Voucher::User(user) => Ok(Authority::Here(Some(user))),
+        Voucher::Nobody(servers) if servers.is_empty() => {
+            Err(MatrixError::forbidden(NO_AUTHORISER_MESSAGE))
+        }
+        Voucher::Nobody(servers) => Ok(Authority::Elsewhere(servers)),
     }
 }
 

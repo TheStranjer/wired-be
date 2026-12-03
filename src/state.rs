@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use sqlx::PgPool;
+use tokio::sync::Notify;
 
 use crate::{
     api::instance::InstanceStatsCache,
@@ -21,6 +22,11 @@ use crate::{
 pub struct AppState {
     /// PostgreSQL connection pool.
     pub db: PgPool,
+    /// Wakes this process's idle job worker (see [`Worker`](crate::jobs::Worker)).
+    ///
+    /// Call `notify_one` after enqueueing a job that should not wait for the
+    /// worker's next poll.
+    pub job_wake: Arc<Notify>,
     /// The streaming event hub (see [`crate::streaming::hub`]): every
     /// [`StreamEvent`](crate::streaming::hub::StreamEvent) published by
     /// this process fans out to the local subscribers here and is
@@ -99,6 +105,7 @@ impl AppState {
         let hub = Hub::new(&db);
         Self {
             db,
+            job_wake: Arc::default(),
             hub,
             http_client: HttpClient::from(config.as_ref()),
             uploader: UploaderBackend::from(config.as_ref()),

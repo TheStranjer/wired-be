@@ -7,7 +7,7 @@ use wired_be::{
     models::{matrix_event, matrix_partial_state},
 };
 
-use super::{BOB, CAROL, OURS, REMOTE, World, make_join, send_join, signed_join, world};
+use super::{BOB, CAROL, Local, OURS, REMOTE, World, make_join, send_join, signed_join, world};
 use crate::common::{
     matrix::assert_errcode,
     matrix_federation::{FakeRoom, store_room},
@@ -27,6 +27,8 @@ async fn restricted_room_elsewhere(
 ) -> FakeRoom {
     let mut space = world.remote.make_room(SupportedRoomVersion::V11, OWNER);
     let _bob = space.join(BOB);
+    // A local member: we are in the space, so our copy of it can be trusted.
+    let _watcher = space.join(CAROL);
     store_room(&world.fed.app.pool, &space).await;
     let mut room = world.remote.make_room(version, OWNER);
     let _carol = room.join(CAROL);
@@ -90,6 +92,31 @@ async fn make_join_names_the_local_inviter_of_a_v11_room() {
 #[tokio::test]
 async fn make_join_names_the_local_inviter_of_a_v12_room() {
     the_local_inviter_is_named(SupportedRoomVersion::V12).await;
+}
+
+/// Complement `TestRestrictedRoomsRemoteJoinFailOver`: we left the allowed room, so cannot tell.
+///
+/// Our copy still has Bob joined, but it may be stale: the joiner is sent to
+/// another server.
+#[tokio::test]
+async fn an_allowed_room_we_are_not_in_cannot_be_checked() {
+    let world = world().await;
+    let mut space = world.remote.make_room(SupportedRoomVersion::V11, OWNER);
+    let _bob = space.join(BOB);
+    store_room(&world.fed.app.pool, &space).await;
+    let rules = json!({
+        "join_rule": "restricted",
+        "allow": [{"type": "m.room_membership", "room_id": space.room_id}],
+    });
+    let room = Local::create(&world, SupportedRoomVersion::V11, &rules).await;
+
+    let answer = make_join(&world, &world.remote, &room.id, BOB, &["11"]).await;
+
+    assert_errcode(
+        &answer,
+        StatusCode::BAD_REQUEST,
+        "M_UNABLE_TO_AUTHORISE_JOIN",
+    );
 }
 
 /// A local user below the invite level cannot vouch, so nobody can.

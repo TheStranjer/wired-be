@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 use super::{
     Signed,
     joining::{call, make_room, path_of, room_action},
-    membership, quiet_state, signed,
+    membership, quiet_state,
+    restricted::copy_membership,
+    signed,
 };
 use crate::{
     config::Toggle,
@@ -141,18 +143,21 @@ async fn founder_sets(
     }
     auth.extend(target_member.map(str::to_owned));
     let prev = prev.to_owned();
-    let raw = sign_event(
-        &Spec {
-            kind: MEMBER,
-            state_key: target,
-            sender: ALICE,
-            content: json!({"membership": membership_value}),
-            depth: 7,
-            prev: slice::from_ref(&prev),
-            auth: &auth,
-        },
-        &room.key,
-    );
+    let spec = Spec {
+        kind: MEMBER,
+        state_key: target,
+        sender: ALICE,
+        content: json!({"membership": membership_value}),
+        depth: 7,
+        prev: slice::from_ref(&prev),
+        auth: &auth,
+    };
+    founder_persists(rig, &spec).await
+}
+
+/// Signs and persists the founder's event `spec`, which must be accepted; returns its ID.
+async fn founder_persists(rig: &Rig, spec: &Spec<'_>) -> String {
+    let raw = sign_event(spec, &rig.room.key);
     let pdu = rig
         .matrix()
         .fetcher()
@@ -384,6 +389,111 @@ async fn with_full_state_and_the_invite_in_the_room_join_and_reject_stay_local()
         .expect("reads")
         .expect("the leave is stored");
     assert!(!event.outlier, "the leave is in the room");
+}
+
+/// The room the restricted rules of these tests allow.
+const SPACE: &str = "!space:remote.example";
+
+/// The founder sets the `kind` state event to `content` after `prev`; returns its ID.
+///
+/// `levels` is the ID of the power levels in force.
+async fn founder_states(
+    rig: &Rig,
+    (kind, content): (&str, Value),
+    levels: &str,
+    prev: &str,
+) -> String {
+    let auth = [
+        id_of(&rig.room.create),
+        levels.to_owned(),
+        id_of(&rig.room.founder),
+    ];
+    let prev = prev.to_owned();
+    let spec = Spec {
+        kind,
+        state_key: "",
+        sender: ALICE,
+        content,
+        depth: 7,
+        prev: slice::from_ref(&prev),
+        auth: &auth,
+    };
+    founder_persists(rig, &spec).await
+}
+
+/// Join rules that restrict the room to the members of [`SPACE`].
+fn restricted_rules() -> (&'static str, Value) {
+    let content = json!({
+        "join_rule": "restricted",
+        "allow": [{"type": "m.room_membership", "room_id": SPACE}],
+    });
+    ("m.room.join_rules", content)
+}
+
+/// A mock that refuses every join, so a test sees only that it was asked.
+async fn refusing_mock() -> Arc<Mock> {
+    let mock = start_mock().await;
+    mock.answer_make_join(403, json!({"errcode": "M_FORBIDDEN", "error": "no"}));
+    mock
+}
+
+/// Complement `TestRestrictedRoomsRemoteJoin`: invited again after every local user left.
+#[tokio::test]
+async fn a_restricted_room_this_server_left_is_joined_through_the_new_inviter() {
+    let (rig, bob) = world().await;
+    let (_first, joined) = bob_is_in(&rig, rig.room.good_answer()).await;
+    let levels = id_of(&rig.room.levels);
+    let rules = founder_states(&rig, restricted_rules(), &levels, &joined).await;
+    let _kick = founder_sets(&rig, &bob.user_id, "leave", &rules, Some(&joined)).await;
+    let inviter = refusing_mock().await;
+    outlier_invite(&rig, &bob.user_id, &inviter.destination).await;
+
+    let (status, answer) = room_action(&rig.state, "join", ROOM, &bob).await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN, "the mock refuses: {answer}");
+    assert_eq!(inviter.seen_with("/make_join/").len(), 1, "make_join");
+}
+
+/// Complement `TestRestrictedRoomsRemoteJoinLocalUser`: only another server can authorise.
+#[tokio::test]
+async fn a_restricted_join_no_local_user_can_authorise_goes_to_an_inviters_server() {
+    let (rig, _bob) = world().await;
+    let carol = signed(rig.db.pool(), &rig.state, "carol").await;
+    let (_first, joined) = bob_is_in(&rig, rig.room.good_answer()).await;
+    let resident = refusing_mock().await;
+    let host = format!("@host:{}", resident.destination);
+    let content = json!({
+        "users": {ALICE: 100, host.as_str(): 100},
+        "state_default": 50,
+        "invite": 50,
+    });
+    let old_levels = id_of(&rig.room.levels);
+    let change = ("m.room.power_levels", content);
+    let levels = founder_states(&rig, change, &old_levels, &joined).await;
+    let _rules = founder_states(&rig, restricted_rules(), &levels, &levels).await;
+    // The founder's server cannot be reached by a test: only the host may invite.
+    sqlx::query("UPDATE matrix_memberships SET membership = 'leave' WHERE user_id = $1")
+        .bind(ALICE)
+        .execute(rig.db.pool())
+        .await
+        .map(drop)
+        .expect("the founder leaves our copy");
+    copy_membership(&rig.state, ROOM, &host).await;
+    copy_membership(&rig.state, SPACE, &carol.user_id).await;
+    let uri = format!(
+        "/v3/rooms/{}/state/m.room.member/{}",
+        path_of(ROOM),
+        path_of(&carol.user_id)
+    );
+    let join = json!({"membership": "join"});
+
+    let (put, put_answer) = call(&rig.state, "PUT", &uri, &carol.bearer, &join).await;
+    assert_eq!(put, StatusCode::FORBIDDEN, "no remote join: {put_answer}");
+    assert!(resident.seen().is_empty(), "nobody was asked");
+    let (status, answer) = room_action(&rig.state, "join", ROOM, &carol).await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN, "the mock refuses: {answer}");
+    assert_eq!(resident.seen_with("/make_join/").len(), 1, "make_join");
 }
 
 #[tokio::test]

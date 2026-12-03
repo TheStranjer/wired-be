@@ -6,7 +6,8 @@
 //! it). Another server may. The servers are [`Servers`], a list that can grow
 //! while it is walked; [`more_servers`] adds, to be tried next, the servers
 //! of the rooms the join rules allow that the user is in: they are the
-//! likeliest to be in the restricted room too.
+//! likeliest to be in the restricted room too. That is only done for a join
+//! whose client named no server; otherwise the list is cut to the named ones.
 //!
 //! The rules are learned from the server that refused, through the space
 //! hierarchy (`allowed_room_ids` of the room's summary). A server gives them
@@ -69,6 +70,13 @@ impl Servers {
         let first = !self.widened;
         self.widened = true;
         first
+    }
+
+    /// Drops the servers not tried yet that `keep` refuses.
+    pub(super) fn keep_untried<F: Fn(&str) -> bool>(&mut self, keep: F) {
+        let untried = self.list.split_off(self.taken.min(self.list.len()));
+        self.list
+            .extend(untried.into_iter().filter(|server| keep(server)));
     }
 
     /// Puts the `servers` that are not in the list yet next, before those not tried.
@@ -163,6 +171,20 @@ mod tests {
         assert_eq!(servers.next_server().as_deref(), Some("b.test"), "the rest");
         assert_eq!(servers.next_server(), None, "none left");
         assert_eq!(servers.tried(), 3, "three taken, and the end takes no more");
+    }
+
+    #[test]
+    fn only_untried_servers_are_dropped() {
+        let mut servers = Servers::new(vec![
+            "a.test".to_owned(),
+            "b.test".to_owned(),
+            "c.test".to_owned(),
+        ]);
+        assert_eq!(servers.next_server().as_deref(), Some("a.test"), "first");
+        servers.keep_untried(|server| server == "c.test");
+        assert_eq!(servers.tried(), 1, "the tried one stays counted");
+        assert_eq!(servers.next_server().as_deref(), Some("c.test"), "kept");
+        assert_eq!(servers.next_server(), None, "b was dropped");
     }
 
     #[test]

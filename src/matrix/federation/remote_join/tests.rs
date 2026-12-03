@@ -570,6 +570,7 @@ fn wish_for(via: &[&str], alias_server: Option<&str>, room_id: &str) -> RemoteJo
         room_id: room_id.to_owned(),
         via: via.iter().map(|server| (*server).to_owned()).collect(),
         alias_server: alias_server.map(str::to_owned),
+        named_by_client: false,
         content: serde_json::Map::new(),
     }
 }

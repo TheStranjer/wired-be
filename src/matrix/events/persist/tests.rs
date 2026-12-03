@@ -764,6 +764,10 @@ async fn a_message_is_queued_for_each_remote_server_but_not_for_ours() {
         "second remote server"
     );
     assert!(room.queued(SERVER).await.is_empty(), "not our own server");
+    // Complement's restricted joins: the other server must hear of this at once.
+    tokio::time::timeout(Duration::from_secs(5), room.state.job_wake.notified())
+        .await
+        .expect("the job worker is woken, not left to its next poll");
 }
 
 #[tokio::test]

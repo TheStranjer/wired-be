@@ -3,9 +3,10 @@
 use serde_json::{Value, json};
 
 use super::{
-    join,
+    PATIENT, RemoteJoin, join, join_remote_within,
     support::{ROOM, Rig, rig, start_mock},
 };
+use crate::matrix::error::MatrixError;
 
 /// A room the join rules of [`ROOM`] allow.
 const SPACE: &str = "!space:remote.example";
@@ -119,6 +120,38 @@ async fn a_refusal_that_names_no_allowed_room_moves_on_to_the_next_server() {
     );
     assert_eq!(refusing.seen_with("/make_join/").len(), 1, "asked first");
     assert_eq!(resident.seen_with("/send_join/").len(), 1, "then joined");
+}
+
+/// Joins through `via` as a client that named those servers.
+async fn join_named(rig: &Rig, via: &[&String]) -> Result<String, MatrixError> {
+    let wish = RemoteJoin {
+        named_by_client: true,
+        ..rig.wish(via)
+    };
+    join_remote_within(&rig.state, wish, PATIENT).await
+}
+
+/// Complement `TestRestrictedRoomsRemoteJoinFailOver`: only the named servers are tried.
+#[tokio::test]
+async fn a_client_that_named_servers_is_not_sent_to_others() {
+    let rig = rig().await;
+    let refusing = start_mock().await;
+    refusing.answer_make_join(400, unable("M_UNABLE_TO_AUTHORISE_JOIN"));
+    refusing.answer_hierarchy(200, hierarchy_allowing(&[SPACE]));
+    let resident = rig.serving(rig.room.good_answer()).await;
+    in_space(&rig, &rig.user()).await;
+    in_space(&rig, &format!("@carol:{}", resident.destination)).await;
+
+    let alone = join_named(&rig, &[&refusing.destination]).await;
+
+    assert!(alone.is_err(), "the named server cannot: {alone:?}");
+    assert!(refusing.seen_with("/hierarchy/").is_empty(), "no widening");
+    assert!(resident.seen().is_empty(), "no other server was asked");
+
+    let both = join_named(&rig, &[&refusing.destination, &resident.destination]).await;
+
+    assert_eq!(both.as_deref().ok(), Some(ROOM), "the second named server");
+    assert_eq!(resident.seen_with("/send_join/").len(), 1, "joined there");
 }
 
 #[tokio::test]

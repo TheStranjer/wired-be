@@ -555,6 +555,7 @@ impl Rig {
             room_id: ROOM.to_owned(),
             via: via.iter().copied().cloned().collect(),
             alias_server: None,
+            named_by_client: false,
             content: serde_json::from_value(json!({
                 "membership": "join",
                 "displayname": "Bob",

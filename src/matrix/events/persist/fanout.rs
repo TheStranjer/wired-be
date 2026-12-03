@@ -115,6 +115,8 @@ async fn queue(job: &Job<'_>) -> AppResult<()> {
     Sender::of(job.state)?
         .queue_pdu(&destinations, &job.pdu.event_id)
         .await?;
+    // Other servers act on this event at once, a restricted join most of all.
+    job.state.job_wake.notify_one();
     info!(
         room_id = %job.pdu.room_id,
         event_id = %job.pdu.event_id,

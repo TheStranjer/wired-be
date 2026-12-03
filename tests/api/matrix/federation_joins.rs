@@ -626,6 +626,8 @@ async fn a_restricted_join_gets_our_signature() {
         .remote
         .make_room(SupportedRoomVersion::V11, "@owner:remote.test");
     let _joined = space.join(BOB);
+    // A local member: we are in the space, so our copy of it can be trusted.
+    let _carol = space.join(CAROL);
     store_room(&world.fed.app.pool, &space).await;
     let rules = json!({
         "join_rule": "restricted",
@@ -669,9 +671,10 @@ async fn a_restricted_join_gets_our_signature() {
 #[tokio::test]
 async fn a_restricted_join_needs_a_room_of_the_allow_list() {
     let world = world().await;
-    let space = world
+    let mut space = world
         .remote
         .make_room(SupportedRoomVersion::V11, "@owner:remote.test");
+    let _carol = space.join(CAROL);
     store_room(&world.fed.app.pool, &space).await;
     let rules = json!({
         "join_rule": "restricted",
