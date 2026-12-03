@@ -487,6 +487,18 @@ impl Rig {
         );
     }
 
+    /// Makes the mock answer `state` at `at` with the state `state` and an empty chain.
+    pub(super) fn serve_state(&self, at: &Pdu, state: &[&Pdu]) {
+        let path = format!(
+            "/_matrix/federation/v1/state/{}?event_id={}",
+            enc(ROOM),
+            enc(&at.event_id)
+        );
+        let pdus: Vec<Value> = state.iter().map(|pdu| raw(pdu)).collect();
+        self.mock
+            .serve(&path, json!({"pdus": pdus, "auth_chain": []}));
+    }
+
     /// Makes the mock answer `/event/{id}` with `pdu`.
     pub(super) fn serve_event(&self, pdu: &Pdu) {
         let path = format!("/_matrix/federation/v1/event/{}", enc(&pdu.event_id));
