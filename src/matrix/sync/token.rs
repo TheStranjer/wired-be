@@ -13,9 +13,16 @@
 
 use std::{fmt, str::FromStr};
 
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 
-use crate::{matrix::error::MatrixError, models::matrix_typing};
+use crate::{
+    error::AppResult,
+    matrix::error::MatrixError,
+    models::{
+        matrix_event::{self, MatrixEvent, TimelinePosition},
+        matrix_typing,
+    },
+};
 
 /// How many streams a [`StreamToken`] carries.
 const STREAM_COUNT: usize = 9;
@@ -132,7 +139,60 @@ pub struct TopologicalToken {
     /// The event's depth in the room's event graph.
     pub topological: u64,
     /// The event's `matrix_events.stream_ordering`, which breaks depth ties.
+    ///
+    /// A backfilled event's is negative and is held as its two's complement.
     pub stream: u64,
+}
+
+impl From<TimelinePosition> for TopologicalToken {
+    /// The token naming `position` exactly, a negative stream ordering included.
+    fn from(position: TimelinePosition) -> Self {
+        Self {
+            topological: u64::try_from(position.topological_ordering).unwrap_or(0),
+            stream: u64::from_ne_bytes(position.stream_ordering.to_ne_bytes()),
+        }
+    }
+}
+
+impl From<TopologicalToken> for TimelinePosition {
+    /// The position `token` names.
+    fn from(token: TopologicalToken) -> Self {
+        Self {
+            topological_ordering: i64::try_from(token.topological).unwrap_or(i64::MAX),
+            stream_ordering: i64::from_ne_bytes(token.stream.to_ne_bytes()),
+        }
+    }
+}
+
+impl TopologicalToken {
+    /// The `prev_batch` of a `/sync` timeline whose first event is `first`.
+    ///
+    /// It is the position of `first`, unless the event persisted just before it
+    /// sorts after it (the deeper branch of a forked DAG): then it is the
+    /// position just after that event, as Synapse starts from the topological
+    /// position of the newest event at or before the stream position. Paging
+    /// back from there reaches both branches, and may give again events of the
+    /// timeline that sort below that event.
+    ///
+    /// # Errors
+    ///
+    /// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+    pub async fn before_timeline<'e, E: PgExecutor<'e>>(
+        executor: E,
+        first: &MatrixEvent,
+    ) -> AppResult<Self> {
+        let at = first.stream_ordering.saturating_sub(1);
+        let earlier = matrix_event::last_at_or_before(executor, &first.room_id, at).await?;
+        let own = (first.topological_ordering, first.stream_ordering);
+        let (topological_ordering, stream_ordering) = earlier
+            .map(|event| (event.topological_ordering, event.stream_ordering))
+            .filter(|found| *found > own)
+            .map_or(own, |(depth, stream)| (depth, stream.saturating_add(1)));
+        Ok(Self::from(TimelinePosition {
+            topological_ordering,
+            stream_ordering,
+        }))
+    }
 }
 
 impl fmt::Display for TopologicalToken {
@@ -507,6 +567,18 @@ mod tests {
             largest,
             "extremes"
         );
+    }
+
+    #[test]
+    fn a_negative_stream_ordering_survives_the_token() {
+        let position = TimelinePosition {
+            topological_ordering: 7,
+            stream_ordering: -39,
+        };
+        let token = TopologicalToken::from(position);
+        assert_eq!(token.stream, u64::MAX - 38, "two's complement");
+        let parsed = token.to_string().parse::<TopologicalToken>().unwrap();
+        assert_eq!(TimelinePosition::from(parsed), position, "and back");
     }
 
     #[test]

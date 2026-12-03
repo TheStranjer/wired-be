@@ -46,6 +46,15 @@ pub(super) struct Draft<'a> {
     pub(super) content: Value,
 }
 
+/// Where a stored event goes in the timeline.
+#[derive(Clone, Copy, Default)]
+struct Placement {
+    /// The topological ordering; after the last event when `None`.
+    depth: Option<i64>,
+    /// Whether the event takes a backfill (negative) stream ordering.
+    backfilled: bool,
+}
+
 /// A room written event by event, with its state groups and current state.
 pub(super) struct Timeline {
     /// The test database pool.
@@ -80,11 +89,12 @@ impl Timeline {
 
     /// Stores one event with the room's current state as its state before.
     async fn insert(&mut self, draft: &Draft<'_>) -> MatrixEvent {
-        self.insert_at(draft, None).await
+        self.insert_at(draft, Placement::default()).await
     }
 
-    /// Stores one event, at topological ordering `depth` when given, else after the last one.
-    async fn insert_at(&mut self, draft: &Draft<'_>, depth: Option<i64>) -> MatrixEvent {
+    /// Stores one event where `placement` says.
+    async fn insert_at(&mut self, draft: &Draft<'_>, placement: Placement) -> MatrixEvent {
+        let Placement { depth, backfilled } = placement;
         let (name, kind, key, sender) = (draft.name, draft.kind, draft.key, draft.sender);
         let content = &draft.content;
         self.ts += 1;
@@ -116,8 +126,12 @@ impl Timeline {
             auth_events: &[],
         };
         let mut conn = self.pool.acquire().await.expect("a connection");
-        matrix_event::insert(&mut conn, &new)
-            .await
+        let stored = if backfilled {
+            matrix_event::insert_backfilled(&mut conn, &new).await
+        } else {
+            matrix_event::insert(&mut conn, &new).await
+        };
+        stored
             .expect("the event inserts")
             .expect("the event is new")
     }
@@ -191,6 +205,34 @@ impl Timeline {
     /// The depth need not follow the stream order: a fork persisted out of
     /// order, or a gap filled later, puts an event at any depth.
     pub(super) async fn message_at(&mut self, name: &str, sender: &str, depth: i64) -> MatrixEvent {
+        let placement = Placement {
+            depth: Some(depth),
+            backfilled: false,
+        };
+        self.message_placed(name, sender, placement).await
+    }
+
+    /// Stores a backfilled text message, at a negative stream ordering and `depth`.
+    pub(super) async fn backfilled_at(
+        &mut self,
+        name: &str,
+        sender: &str,
+        depth: i64,
+    ) -> MatrixEvent {
+        let placement = Placement {
+            depth: Some(depth),
+            backfilled: true,
+        };
+        self.message_placed(name, sender, placement).await
+    }
+
+    /// Stores a text message where `placement` says.
+    async fn message_placed(
+        &mut self,
+        name: &str,
+        sender: &str,
+        placement: Placement,
+    ) -> MatrixEvent {
         let draft = Draft {
             name,
             kind: "m.room.message",
@@ -198,7 +240,7 @@ impl Timeline {
             sender,
             content: json!({"msgtype": "m.text", "body": name}),
         };
-        let event = self.insert_at(&draft, Some(depth)).await;
+        let event = self.insert_at(&draft, placement).await;
         let mut conn = self.pool.acquire().await.expect("a connection");
         matrix_state_group::set_event_state(&mut *conn, &event.event_id, self.group, self.group)
             .await
