@@ -92,18 +92,24 @@ async fn link(who: &MatrixClient, space: &str, child: &str, content: &Value) {
     assert_eq!(status, StatusCode::OK, "linking answers {answer}");
 }
 
-/// Joins a user of the fake server to `room`, as this server's membership table holds it.
-async fn remote_member(fed: &FederatingApp, room: &str) {
+/// Gives a user of the fake server `membership` of `room`, as this server's table holds it.
+async fn remote_membership(fed: &FederatingApp, room: &str, membership: &str) {
     sqlx::query(
         "INSERT INTO matrix_memberships
            (room_id, user_id, membership, event_id, stream_ordering, sender)
-         VALUES ($1, '@bob:remote.test', 'join', '$bobjoin', 1, '@bob:remote.test')",
+         VALUES ($1, '@bob:remote.test', $2, '$bobjoin', 1, '@bob:remote.test')",
     )
     .bind(room)
+    .bind(membership)
     .execute(&fed.app.pool)
     .await
     .map(drop)
     .expect("the membership row inserts");
+}
+
+/// Joins a user of the fake server to `room`.
+async fn remote_member(fed: &FederatingApp, room: &str) {
+    remote_membership(fed, room, "join").await;
 }
 
 /// The room IDs of `rooms`, in order.
@@ -213,7 +219,7 @@ async fn suggested_only_leaves_out_the_other_children() {
 }
 
 #[tokio::test]
-async fn a_restricted_child_is_given_to_any_server_with_its_allowed_rooms() {
+async fn a_restricted_room_is_given_only_to_a_server_with_a_member_in_an_allowed_room() {
     let db = common::test_db().await;
     let (fed, remote) = setup(&db).await;
     let alice = matrix_user(&fed.app, "hier_restr").await;
@@ -227,6 +233,22 @@ async fn a_restricted_child_is_given_to_any_server_with_its_allowed_rooms() {
     )
     .await;
 
+    let hidden = remote
+        .request(&fed.app, "GET", &path_of(&restricted, ""), None)
+        .await;
+    let (_, before) = remote
+        .request(&fed.app, "GET", &path_of(&space, ""), None)
+        .await;
+
+    assert_errcode(&hidden, StatusCode::NOT_FOUND, "M_NOT_FOUND");
+    assert_eq!(before["children"], json!([]), "not described: {before}");
+    assert_eq!(
+        before["inaccessible_children"],
+        json!([restricted]),
+        "named as out of reach"
+    );
+
+    remote_member(&fed, &space).await;
     let (status, answer) = remote
         .request(&fed.app, "GET", &path_of(&restricted, ""), None)
         .await;
@@ -283,6 +305,22 @@ async fn a_private_room_is_given_only_to_a_server_that_has_a_member_in_it() {
     );
     assert_eq!(shown["room"]["room_id"], json!(private), "the room");
     assert_errcode(&still_hidden, StatusCode::NOT_FOUND, "M_NOT_FOUND");
+}
+
+#[tokio::test]
+async fn a_private_room_is_given_to_a_server_with_an_invited_user() {
+    let db = common::test_db().await;
+    let (fed, remote) = setup(&db).await;
+    let alice = matrix_user(&fed.app, "hier_inv").await;
+    let private = room(&alice, "Private", "private_chat", &json!({})).await;
+    remote_membership(&fed, &private, "invite").await;
+
+    let (status, shown) = remote
+        .request(&fed.app, "GET", &path_of(&private, ""), None)
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "an invited server sees it: {shown}");
+    assert_eq!(shown["room"]["room_id"], json!(private), "the room");
 }
 
 #[tokio::test]

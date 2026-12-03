@@ -9,9 +9,10 @@
 //! likeliest to be in the restricted room too.
 //!
 //! The rules are learned from the server that refused, through the space
-//! hierarchy (`allowed_room_ids` of the room's summary). A user who is in
-//! none of the allowed rooms is told 403 `M_FORBIDDEN` at once: no server
-//! would let them in.
+//! hierarchy (`allowed_room_ids` of the room's summary). A server gives them
+//! only when it sees one of ours in the room or in an allowed room; otherwise
+//! the next server is tried. A user who is in none of the allowed rooms is
+//! told 403 `M_FORBIDDEN` at once: no server would let them in.
 
 use crate::{
     matrix::{

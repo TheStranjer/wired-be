@@ -8,7 +8,7 @@
 //!
 //! The outbound [`fetch_remote_hierarchy`] (module `outbound`) is what that
 //! client endpoint calls for a child this server is not in: it asks the
-//! servers of the link, and keeps what they say for five minutes
+//! servers of the link, and keeps what they give for five minutes
 //! ([`HierarchyCache`]).
 //!
 //! Spec: Server-Server API, `GET /hierarchy/{roomId}`.

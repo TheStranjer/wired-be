@@ -132,17 +132,41 @@ async fn an_answer_is_cached_for_five_minutes() {
 }
 
 #[tokio::test]
-async fn a_room_no_server_has_is_cached_as_missing() {
+async fn a_refused_room_is_asked_for_again() {
     let world = world().await;
     let mock = start().await;
+    let servers = via(&mock);
+
+    let refused = fetch_remote_hierarchy(&world.state, ROOM, &servers).await;
+    mock.answer(
+        ROOM,
+        200,
+        json!({"room": summary(ROOM, &[]), "children": [], "inaccessible_children": []}),
+    );
+    let allowed = fetch_remote_hierarchy(&world.state, ROOM, &servers).await;
+
+    assert_eq!(refused, None, "the mock has no such room yet");
+    assert!(allowed.is_some(), "a refusal is not cached");
+    assert_eq!(mock.asked().len(), 2, "asked both times");
+}
+
+#[tokio::test]
+async fn a_failure_to_get_an_answer_is_cached() {
+    let world = world().await;
+    let mock = start().await;
+    mock.answer(
+        ROOM,
+        500,
+        json!({"errcode": "M_UNKNOWN", "error": "broken"}),
+    );
     let servers = via(&mock);
 
     let first = fetch_remote_hierarchy(&world.state, ROOM, &servers).await;
     let second = fetch_remote_hierarchy(&world.state, ROOM, &servers).await;
 
-    assert_eq!(first, None, "the mock has no such room");
+    assert_eq!(first, None, "the server failed");
     assert_eq!(second, None, "still none");
-    assert_eq!(mock.asked().len(), 1, "the failure is cached too");
+    assert_eq!(mock.asked().len(), 1, "the failure is cached");
 }
 
 #[tokio::test]

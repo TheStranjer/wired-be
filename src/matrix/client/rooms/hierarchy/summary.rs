@@ -7,9 +7,10 @@
 //! copy of it, which may be a room on another server this server is in.
 //!
 //! The federation endpoint asks the same question for a whole server
-//! ([`Requester::Server`]): it sees a room it has a member in, and every
-//! public or restricted room; the requesting server filters further for its
-//! users.
+//! ([`Requester::Server`]): besides the rooms open to anyone, it sees a room it
+//! has a member joined or invited in, and a restricted room when it has a
+//! joined member in one of the rooms allowed, by this server's copy of them;
+//! the requesting server filters further for its users.
 //!
 //! Only a space has children: the `m.space.child` events of a room whose
 //! `m.room.create` `type` is not `m.space` are ignored, so such a room is shown
@@ -22,7 +23,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     children::{self, Link},
-    token::QueueEntry,
+    token::StackEntry,
 };
 use crate::{
     error::AppResult, matrix::federation::hierarchy::fetch_remote_hierarchy,
@@ -159,6 +160,27 @@ async fn in_allowed_room(state: &AppState, user_id: &str, allowed: &[String]) ->
     Ok(false)
 }
 
+/// Whether `server` has a user invited to the room.
+async fn is_invited(state: &AppState, server: &str, room_id: &str) -> AppResult<bool> {
+    let invited = matrix_room_state::members(&state.db, room_id, "invite").await?;
+    Ok(invited.iter().any(|row| {
+        row.user_id
+            .split_once(':')
+            .is_some_and(|(_, of)| of == server)
+    }))
+}
+
+/// Whether `server` has a joined member in any of `rooms`, by this server's copy of them.
+async fn has_member_in(state: &AppState, server: &str, rooms: &[&str]) -> AppResult<bool> {
+    for room in rooms {
+        let servers = matrix_room_state::joined_servers(&state.db, room).await?;
+        if servers.iter().any(|joined| joined == server) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether `requester` may see the room under `access`.
 async fn can_see(
     state: &AppState,
@@ -178,11 +200,13 @@ async fn can_see(
             in_allowed_room(state, user_id, &access.allowed_room_ids).await
         }
         Requester::Server(server) => {
-            if access.join_rule.as_deref() == Some("restricted") {
+            // Only a restricted room has allowed rooms.
+            let allowed = access.allowed_room_ids.iter().map(String::as_str);
+            let rooms: Vec<&str> = std::iter::once(room_id).chain(allowed).collect();
+            if has_member_in(state, server, &rooms).await? {
                 return Ok(true);
             }
-            let servers = matrix_room_state::joined_servers(&state.db, room_id).await?;
-            Ok(servers.iter().any(|joined| joined == server))
+            is_invited(state, server, room_id).await
         }
     }
 }
@@ -214,7 +238,7 @@ fn remote_allowed_rooms(summary: &Value) -> Vec<String> {
 async fn remote_summary(
     state: &AppState,
     requester: Requester<'_>,
-    entry: &QueueEntry,
+    entry: &StackEntry,
     suggested_only: bool,
 ) -> AppResult<Option<Summary>> {
     let Some(json) = fetch_remote_hierarchy(state, &entry.room_id, &entry.via).await else {
@@ -297,7 +321,7 @@ pub async fn local_summary(
 pub(super) async fn summarize(
     state: &AppState,
     user_id: &str,
-    entry: &QueueEntry,
+    entry: &StackEntry,
     suggested_only: bool,
 ) -> AppResult<Option<Summary>> {
     let requester = Requester::User(user_id);

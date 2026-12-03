@@ -30,9 +30,10 @@ pub(super) struct HierarchyQuery {
 
 /// `GET /v1/hierarchy/{roomId}`: the room, its children the caller may see, and the ones it may not.
 ///
-/// A room this server is not in, or one the calling server may not see (it
-/// has no member in it and it is neither public nor restricted), is 404
-/// `M_NOT_FOUND`. The `room` is the summary the client endpoint gives, with
+/// A room this server is not in, or one the calling server may not see, is 404
+/// `M_NOT_FOUND`. It may see a room that is public, knockable or
+/// world-readable, one it has a member joined or invited in, and a restricted
+/// room when it has a joined member in one of the rooms allowed. The `room` is the summary the client endpoint gives, with
 /// the room's `m.space.child` events as `children_state`; a room that is not
 /// a space has none, and so no `children`. Each child this server holds is in
 /// `children` when the calling server may see it and in `inaccessible_children`

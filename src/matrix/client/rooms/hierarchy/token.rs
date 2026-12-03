@@ -4,9 +4,11 @@
 //! the server stores nothing between pages. The token is opaque to clients:
 //! URL-safe base64 of a JSON [`Session`]. A tampered token cannot show a
 //! caller more than a fresh request could, because every room it names is
-//! checked for visibility again when it is reached.
+//! checked for visibility again when it is reached. A token of the earlier,
+//! breadth-first walk holds a `queue` and no `stack`, so it is refused as
+//! unknown rather than read in the wrong order.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
@@ -33,7 +35,7 @@ pub(super) struct Identity {
 
 /// A room waiting to be visited.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct QueueEntry {
+pub(super) struct StackEntry {
     /// The room.
     pub(super) room_id: String,
     /// Its distance from the root; the root is 0.
@@ -47,8 +49,8 @@ pub(super) struct QueueEntry {
 pub(super) struct Session {
     /// What the pages must agree on.
     pub(super) identity: Identity,
-    /// The rooms still to visit, next first.
-    pub(super) queue: VecDeque<QueueEntry>,
+    /// The rooms still to visit, next last.
+    pub(super) stack: Vec<StackEntry>,
     /// The rooms already visited, shown or not.
     pub(super) processed: BTreeSet<String>,
 }
@@ -56,14 +58,14 @@ pub(super) struct Session {
 impl Session {
     /// A walk that has only the root to visit.
     pub(super) fn start(identity: Identity) -> Self {
-        let root = QueueEntry {
+        let root = StackEntry {
             room_id: identity.room_id.clone(),
             depth: 0,
             via: Vec::new(),
         };
         Self {
             identity,
-            queue: VecDeque::from([root]),
+            stack: vec![root],
             processed: BTreeSet::new(),
         }
     }
@@ -119,7 +121,20 @@ mod tests {
         let token = session.encode().expect("encodes");
         let back = Session::decode(&token, &identity()).expect("decodes");
         assert_eq!(back, session);
-        assert_eq!(back.queue.len(), 1, "the root is queued");
+        assert_eq!(back.stack.len(), 1, "the root is stacked");
+    }
+
+    #[test]
+    fn a_token_of_the_breadth_first_walk_is_unknown() {
+        let old = serde_json::json!({
+            "identity": identity(),
+            "queue": [{"room_id": "!r:x.test", "depth": 0, "via": []}],
+            "processed": [],
+        });
+        let token = URL_SAFE_NO_PAD.encode(old.to_string());
+        let err = Session::decode(&token, &identity()).expect_err("refused");
+        assert_eq!(err.errcode(), "M_INVALID_PARAM");
+        assert_eq!(err.error, UNKNOWN_TOKEN);
     }
 
     #[test]

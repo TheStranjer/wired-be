@@ -1,17 +1,18 @@
 //! `GET /v1/rooms/{roomId}/hierarchy`: the rooms of a space and its subspaces.
 //!
-//! The walk is breadth-first from the root. Each visited room that the caller
-//! may see (`summary`) goes in `rooms` with its `m.space.child` events as
-//! `children_state`, and its children (`children`) join the queue in the
-//! spec's order: `order`, then the link's timestamp, then the room ID. A room
-//! reached twice is visited once, which ends cycles. `suggested_only` drops
-//! the links that are not suggested, and `max_depth` stops the walk that many
-//! levels below the root.
+//! The walk is depth-first from the root, as the spec asks. Each visited room
+//! that the caller may see (`summary`) goes in `rooms` with its `m.space.child`
+//! events as `children_state`, and its children (`children`) go on the stack so
+//! that they are visited next, in the spec's order: `order`, then the link's
+//! timestamp, then the room ID. A room's whole subtree comes before its next
+//! sibling. A room reached twice is visited once, which ends cycles.
+//! `suggested_only` drops the links that are not suggested, and `max_depth`
+//! stops the walk that many levels below the root.
 //!
 //! Only a space has children: a room whose create `type` is not `m.space` is
 //! listed with an empty `children_state` and its links are not followed.
 //!
-//! A page holds at most `limit` rooms. When the queue is not empty the answer
+//! A page holds at most `limit` rooms. When the stack is not empty the answer
 //! carries a `next_batch` that resumes the walk (`token`). A root the
 //! caller may not see is 403 `M_FORBIDDEN`. A room this server is not in is
 //! asked of the servers its parent's link names (`summary`), and the answer
@@ -32,7 +33,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use self::token::{Identity, QueueEntry, Session};
+use self::token::{Identity, Session, StackEntry};
 use crate::{
     matrix::{auth::MatrixUser, error::MatrixError},
     state::AppState,
@@ -100,16 +101,16 @@ async fn hierarchy(
         return Err(MatrixError::forbidden(NOT_VISIBLE_MESSAGE));
     }
     let mut answer = Map::from_iter([("rooms".to_owned(), Value::Array(rooms))]);
-    if !session.queue.is_empty() {
+    if !session.stack.is_empty() {
         answer.extend([("next_batch".to_owned(), Value::String(session.encode()?))]);
     }
     Ok(Json(Value::Object(answer)))
 }
 
-/// Visits rooms from the front of the queue until `limit` are shown or none are left.
+/// Visits rooms from the top of the stack until `limit` are shown or none are left.
 ///
 /// Returns the entries of the rooms shown; `session` is left as the next page
-/// resumes it, with the visited rooms off the queue.
+/// resumes it, with the visited rooms off the stack.
 async fn walk(
     state: &AppState,
     session: &mut Session,
@@ -118,7 +119,7 @@ async fn walk(
     let identity = session.identity.clone();
     let mut rooms = Vec::new();
     while rooms.len() < limit {
-        let Some(entry) = session.queue.pop_front() else {
+        let Some(entry) = session.stack.pop() else {
             break;
         };
         if !session.processed.insert(entry.room_id.clone()) {
@@ -132,17 +133,17 @@ async fn walk(
         rooms.push(found.json);
         if identity.max_depth.is_none_or(|max| entry.depth < max) {
             let depth = entry.depth.saturating_add(1);
-            session
-                .queue
-                .extend(found.children.into_iter().map(|link| QueueEntry {
-                    room_id: link.room_id,
-                    depth,
-                    via: link.via,
-                }));
+            // Last child first, so that the first one is on top.
+            let children = found.children.into_iter().rev();
+            session.stack.extend(children.map(|link| StackEntry {
+                room_id: link.room_id,
+                depth,
+                via: link.via,
+            }));
         }
     }
     session
-        .queue
+        .stack
         .retain(|entry| !session.processed.contains(&entry.room_id));
     Ok(rooms)
 }
