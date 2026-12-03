@@ -86,6 +86,14 @@ fn string_list(event: &Map<String, Value>, name: &str) -> Vec<String> {
         })
 }
 
+/// Puts `reason`, if any, into the content of `event`.
+fn set_reason(event: &mut Map<String, Value>, reason: Option<&str>) {
+    let content = event.get_mut("content").and_then(Value::as_object_mut);
+    if let Some((fields, text)) = content.zip(reason) {
+        set(fields, "reason", json!(text));
+    }
+}
+
 /// Checks that `event` is a template for `user_id` leaving `room_id`.
 ///
 /// The spec has the leaving server discard a template whose `room_id`
@@ -166,8 +174,9 @@ pub fn sign_leave(
 
 /// The leave of `user_id` from `room_id` through the resident server `destination`.
 ///
-/// Asks for a template, checks it, signs it as this server and sends it
-/// back. The signed event is returned once the resident server accepted it.
+/// Asks for a template, checks it, adds the `reason` to its content, signs it
+/// as this server and sends it back. The signed event is returned once the
+/// resident server accepted it.
 ///
 /// # Errors
 ///
@@ -179,6 +188,7 @@ pub async fn leave_through(
     destination: &str,
     room_id: &str,
     user_id: &str,
+    reason: Option<&str>,
 ) -> Result<Pdu, LeaveError> {
     let path = format!("{V1}/make_leave/{}/{}", encode(room_id), encode(user_id));
     let answer = matrix.federation.get_json(destination, &path).await?;
@@ -205,6 +215,7 @@ pub async fn leave_through(
             json!(matrix.federation.now_ms()),
         );
     }
+    set_reason(&mut event, reason);
     let pdu = sign_leave(&matrix.signing_key, version, event)?;
     let send_path = format!(
         "{V2}/send_leave/{}/{}",
@@ -237,7 +248,8 @@ fn stub_room_version(stub: &Value) -> SupportedRoomVersion {
 ///
 /// It follows the invite event (both its `prev_events` and its
 /// `auth_events`), as Synapse's local rejection does. The room version is
-/// the one the invite's stripped create event names, else the default.
+/// the one the invite's stripped create event names, else the default. The
+/// content has the `reason`, if any.
 ///
 /// # Errors
 ///
@@ -246,8 +258,9 @@ pub fn local_rejection(
     key: &ServerSigningKey,
     invite: &RemoteInvite,
     now_ms: i64,
+    reason: Option<&str>,
 ) -> Result<Pdu, LeaveError> {
-    let Value::Object(event) = json!({
+    let Value::Object(mut event) = json!({
         "room_id": invite.room_id,
         "type": MEMBER,
         "state_key": invite.user_id,
@@ -260,6 +273,7 @@ pub fn local_rejection(
     }) else {
         return Err(LeaveError::Malformed("not an object".to_owned()));
     };
+    set_reason(&mut event, reason);
     sign_leave(key, stub_room_version(&invite.invite_room_state), event)
 }
 

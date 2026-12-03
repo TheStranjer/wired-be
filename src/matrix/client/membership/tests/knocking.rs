@@ -462,6 +462,36 @@ async fn store_member(state: &AppState, room: &str, user_id: &str, event_id: &st
 }
 
 #[tokio::test]
+async fn leaving_a_remote_knock_keeps_the_reason() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let bob = signed(db.pool(), &state, "mk_rr_b").await;
+    let room = "!far:127.0.0.1:1";
+    store_member(&state, room, &bob.user_id, "$knock", "knock").await;
+    let stub = RemoteKnock {
+        room_id: room.to_owned(),
+        user_id: bob.user_id.clone(),
+        event_id: "$knock".to_owned(),
+        server: "127.0.0.1:1".to_owned(),
+        knock_room_state: json!([]),
+    };
+    matrix_knock_room_state::upsert(&state.db, &stub)
+        .await
+        .expect("the stub stores");
+
+    let uri = format!("/v3/rooms/{}/leave", path_of(room));
+    let body = json!({"reason": "never mind"});
+    let (status, answer) = call(&state, "POST", &uri, &bob.bearer, &body).await;
+
+    assert_eq!(status, StatusCode::OK, "leave answers: {answer}");
+    assert_eq!(
+        member_content(&state, room, &bob.user_id).await,
+        json!({"membership": "leave", "reason": "never mind"}),
+        "the leave carries the reason"
+    );
+}
+
+#[tokio::test]
 async fn a_stored_knock_is_found_only_while_the_membership_is_knock() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = quiet_state(db.pool());

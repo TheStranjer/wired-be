@@ -506,7 +506,10 @@ async fn leaving_rejects_a_remote_invite_when_the_server_is_unreachable() {
         .expect("the invite stores");
 
     let (status, body) = bob
-        .post(&format!("/v3/rooms/{room_id}/leave"), &json!({}))
+        .post(
+            &format!("/v3/rooms/{room_id}/leave"),
+            &json!({"reason": "no thanks"}),
+        )
         .await;
 
     assert_eq!(status, StatusCode::OK, "answered {body}");
@@ -516,6 +519,15 @@ async fn leaving_rejects_a_remote_invite_when_the_server_is_unreachable() {
         .expect("the membership reads")
         .expect("bob has a membership");
     assert_eq!(row.membership, "leave", "the invite is rejected");
+    let event = matrix_event::get(&app.pool, &row.event_id)
+        .await
+        .expect("the event reads")
+        .expect("the leave is stored");
+    assert_eq!(
+        event.json["content"],
+        json!({"membership": "leave", "reason": "no thanks"}),
+        "the request's reason is in the leave"
+    );
     let kept = matrix_invite_room_state::get(&app.pool, room_id, &bob.user_id)
         .await
         .expect("the invite reads");

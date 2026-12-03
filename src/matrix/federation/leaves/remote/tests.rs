@@ -30,7 +30,8 @@ fn invite(rig: &Rig, state: Value) -> RemoteInvite {
 
 /// `leave_through` the mock for the local user.
 async fn leave(rig: &Rig) -> Result<Pdu, LeaveError> {
-    leave_through(rig.matrix(), &rig.mock.destination, ROOM, &local_user(rig)).await
+    let user_id = local_user(rig);
+    leave_through(rig.matrix(), &rig.mock.destination, ROOM, &user_id, None).await
 }
 
 /// The template is checked, filled in, signed and sent back to the resident server.
@@ -204,7 +205,7 @@ async fn the_local_rejection_follows_the_invite() {
         "sender": "@alice:remote.example",
         "content": {"room_version": "10"},
     }]);
-    let pdu = local_rejection(key, &invite(&rig, stub), 1_700_000_000_123).expect("it signs");
+    let pdu = local_rejection(key, &invite(&rig, stub), 1_700_000_000_123, None).expect("it signs");
     assert_eq!(pdu.version, SupportedRoomVersion::V10, "the stub's version");
     assert_eq!(pdu.prev_events, ["$invite"], "after the invite");
     assert_eq!(pdu.auth_events, ["$invite"], "authorised by the invite");
@@ -217,7 +218,7 @@ async fn the_local_rejection_follows_the_invite() {
         "signed by this server"
     );
 
-    let default = local_rejection(key, &invite(&rig, json!([])), 1_700_000_000_123)
+    let default = local_rejection(key, &invite(&rig, json!([])), 1_700_000_000_123, None)
         .expect("it signs without a stub");
     assert_eq!(
         default.version,

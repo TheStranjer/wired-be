@@ -107,9 +107,9 @@ pub(in crate::matrix::client) async fn leave_room(
         refuse_notice_invite_reject(state, caller, room_id).await?;
         leave_known_room(state, clock, change, extra).await?;
     } else if let Some(invite) = matrix_invite_room_state::get(&state.db, room_id, user_id).await? {
-        reject_remote_invite(state, &invite).await?;
+        reject_remote_invite(state, &invite, change.reason).await?;
     } else if let Some(knock) = current_remote_knock(state, room_id, user_id).await? {
-        rescind_remote_knock(state, &knock).await?;
+        rescind_remote_knock(state, &knock, change.reason).await?;
     } else {
         let membership = matrix_room_state::membership_of(&state.db, room_id, user_id).await?;
         if membership.is_none_or(|row| row.membership != "leave") {

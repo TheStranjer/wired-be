@@ -51,10 +51,15 @@ async fn an_invite_is_rejected_through_the_inviting_server() {
     let invite = stored_invite(&rig, &rig.mock.destination).await;
     rig.mock
         .answer_make_leave(200, template(ROOM, &invite.user_id));
-    reject_remote_invite(&rig.state, &invite)
+    reject_remote_invite(&rig.state, &invite, None)
         .await
         .expect("the invite is rejected");
 
+    assert_eq!(
+        rig.mock.sent_leave()["content"],
+        json!({"membership": "leave"}),
+        "without a reason the content is the template's"
+    );
     let requests = rig.mock.seen();
     assert_eq!(requests.len(), 2, "make_leave, then send_leave");
     let (membership, event) = left(&rig, &invite).await;
@@ -75,7 +80,7 @@ async fn an_unreachable_server_is_rejected_locally() {
     let rig = rig().await;
     let gone = closed_destination().await;
     let invite = stored_invite(&rig, &gone).await;
-    reject_remote_invite(&rig.state, &invite)
+    reject_remote_invite(&rig.state, &invite, None)
         .await
         .expect("an unreachable server does not stop the rejection");
 
@@ -102,7 +107,7 @@ async fn a_refusing_server_is_rejected_locally() {
         403,
         json!({"errcode": "M_FORBIDDEN", "error": "User is not in the room."}),
     );
-    reject_remote_invite(&rig.state, &invite)
+    reject_remote_invite(&rig.state, &invite, None)
         .await
         .expect("a refusal does not stop the rejection");
 
@@ -117,7 +122,7 @@ async fn a_refusing_server_is_rejected_locally() {
         500,
         json!({"errcode": "M_UNKNOWN", "error": "the database is down"}),
     );
-    reject_remote_invite(&rig.state, &again)
+    reject_remote_invite(&rig.state, &again, None)
         .await
         .expect("a failed send_leave does not stop the rejection");
     let (second, event) = left(&rig, &again).await;
@@ -137,10 +142,45 @@ async fn a_sender_without_a_server_is_rejected_locally() {
     matrix_invite_room_state::upsert(rig.db.pool(), &invite)
         .await
         .expect("the invite stores");
-    reject_remote_invite(&rig.state, &invite)
+    reject_remote_invite(&rig.state, &invite, None)
         .await
         .expect("the invite is rejected");
     let (membership, _event) = left(&rig, &invite).await;
     assert_eq!(membership.membership, "leave", "the user has left");
     assert!(rig.mock.seen().is_empty(), "nobody was asked");
+}
+
+/// A reason is in the content of the leave sent to the inviting server, and of the stored one.
+#[tokio::test]
+async fn a_reason_is_sent_to_the_inviting_server() {
+    let rig = rig().await;
+    let invite = stored_invite(&rig, &rig.mock.destination).await;
+    rig.mock
+        .answer_make_leave(200, template(ROOM, &invite.user_id));
+    reject_remote_invite(&rig.state, &invite, Some("no thanks"))
+        .await
+        .expect("the invite is rejected");
+
+    let expected = json!({"membership": "leave", "reason": "no thanks"});
+    assert_eq!(rig.mock.sent_leave()["content"], expected, "sent");
+    let (_membership, event) = left(&rig, &invite).await;
+    assert_eq!(event.json["content"], expected, "stored");
+}
+
+/// A leave made here alone has the reason too.
+#[tokio::test]
+async fn a_local_rejection_keeps_the_reason() {
+    let rig = rig().await;
+    let gone = closed_destination().await;
+    let invite = stored_invite(&rig, &gone).await;
+    reject_remote_invite(&rig.state, &invite, Some("no thanks"))
+        .await
+        .expect("the invite is rejected");
+
+    let (_membership, event) = left(&rig, &invite).await;
+    assert_eq!(
+        event.json["content"],
+        json!({"membership": "leave", "reason": "no thanks"}),
+        "stored"
+    );
 }

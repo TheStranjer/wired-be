@@ -121,7 +121,7 @@ async fn leave_room(state: &AppState, room_id: &str, user_id: &str) -> AppResult
             .await
             .map(drop)?;
     } else if let Some(invite) = matrix_invite_room_state::get(&state.db, room_id, user_id).await? {
-        reject_remote_invite(state, &invite).await?;
+        reject_remote_invite(state, &invite, None).await?;
     }
     Ok(())
 }
