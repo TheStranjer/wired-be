@@ -14,7 +14,8 @@
 //! chunk is empty and history has run out in that direction) and, when the
 //! filter loads members lazily, the member events of the chunk's senders as
 //! `state`. A caller who is not, and
-//! never was, joined gets 403 `M_FORBIDDEN`. A backwards page that runs out of
+//! never was, joined gets 403 `M_FORBIDDEN`, as does one who left and then
+//! forgot the room. A backwards page that runs out of
 //! local history asks the room's other servers for older events
 //! ([`maybe_backfill`]), waiting at most 10 seconds, and goes on with what
 //! arrived.
@@ -284,10 +285,11 @@ fn not_in_room() -> MatrixError {
     MatrixError::forbidden(NOT_IN_ROOM_MESSAGE)
 }
 
-/// Refuses a caller who is not joined to the room and never was.
+/// Refuses a caller who may not read the room's history.
 ///
 /// A joined caller may page, and so may one who left or was banned after
-/// joining: history visibility then cuts the history at the leave.
+/// joining and has not forgotten the room: history visibility then cuts the
+/// history at the leave.
 pub(in crate::matrix::client) async fn check_access(
     state: &AppState,
     caller: &MatrixUser,
@@ -297,7 +299,7 @@ pub(in crate::matrix::client) async fn check_access(
     let row = matrix_room_state::membership_of(&state.db, room_id, user_id)
         .await?
         .ok_or_else(not_in_room)?;
-    let left = matches!(row.membership.as_str(), "leave" | "ban");
+    let left = matches!(row.membership.as_str(), "leave" | "ban") && !row.forgotten;
     if row.membership == "join"
         || (left && matrix_room_state::ever_joined(&state.db, room_id, user_id).await?)
     {

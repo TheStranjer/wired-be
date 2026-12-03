@@ -29,6 +29,7 @@ use crate::{
     },
     models::{
         matrix_account, matrix_device,
+        matrix_room_state::current_state_event,
         oauth_app::{NewOauthApp, create as create_app},
         oauth_token::{NewToken, create_token},
         user::User,
@@ -351,21 +352,59 @@ async fn an_event_over_the_pdu_limit_is_too_large() {
     );
 }
 
+/// The event ID of the room's current join rules.
+async fn join_rules_event(state: &AppState, room_id: &str) -> String {
+    current_state_event(&state.db, room_id, "m.room.join_rules", "")
+        .await
+        .expect("the state reads")
+        .expect("the room has join rules")
+        .event_id
+}
+
 #[tokio::test]
-async fn state_event_types_are_refused() {
+async fn a_state_type_sent_as_a_message_leaves_the_state_alone() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = quiet_state(db.pool());
+    let alice = user(db.pool(), &state, "snd_rules").await;
+    let room = make_room(&state, &alice).await;
+    let before = join_rules_event(&state, &room).await;
+    let content = json!({"join_rule": "public"});
+
+    let target = (room.as_str(), "m.room.join_rules", "j1");
+    let (status, answer) = send_kind(&state, &alice, target, &content).await;
+
+    assert_eq!(status, StatusCode::OK, "sent as a message: {answer}");
+    let event_id = answer["event_id"].as_str().expect("an event_id");
+    let path = format!("/v3/rooms/{room}/event/{event_id}");
+    let (_status, event) = call(&state, "GET", &path, &alice.bearer, &json!({})).await;
+    assert_eq!(event["content"], content, "the content is stored");
+    assert!(
+        event.get("state_key").is_none(),
+        "not a state event: {event}"
+    );
+    assert_eq!(
+        join_rules_event(&state, &room).await,
+        before,
+        "the join rule is unchanged"
+    );
+}
+
+#[tokio::test]
+async fn create_member_and_redaction_types_are_refused() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = quiet_state(db.pool());
     let alice = user(db.pool(), &state, "snd_state").await;
     let room = make_room(&state, &alice).await;
 
-    for kind in ["m.room.topic", "m.room.power_levels", "m.room.member"] {
-        let content = json!({"topic": "x"});
+    for kind in ["m.room.create", "m.room.member"] {
+        let content = json!({"membership": "join"});
         let (status, answer) = send_kind(&state, &alice, (&room, kind, "s"), &content).await;
         assert_eq!(
             status,
             StatusCode::BAD_REQUEST,
             "{kind} is refused: {answer}"
         );
+        assert_eq!(answer["errcode"], "M_INVALID_PARAM", "errcode of {kind}");
     }
     let target = (room.as_str(), "m.room.redaction", "r");
     let (status, answer) = send_kind(&state, &alice, target, &json!({})).await;
