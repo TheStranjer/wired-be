@@ -5,7 +5,9 @@
 //!
 //! 1. The room must be known and this server in it, and the room's server
 //!    ACL must let the origin take part (else the PDU is dropped, "server
-//!    ACL").
+//!    ACL"). The one PDU taken for a room this server is not in is the
+//!    rescission of a local user's invite (see `rescission`): it goes through
+//!    steps 2 and 3 and is stored as an outlier, with nothing fetched.
 //! 2. The format must fit the room version.
 //! 3. The signatures must verify (the sender's server, and any other signer
 //!    the room version requires): a failure drops the PDU. A content hash
@@ -35,6 +37,7 @@
 mod format;
 mod gap;
 mod partial;
+mod rescission;
 
 #[cfg(test)]
 mod tests;
@@ -92,6 +95,24 @@ struct Ended {
     reason: String,
 }
 
+/// How a PDU of a room is taken, with the room's version.
+#[derive(Clone, Copy, Debug)]
+enum Route {
+    /// This server is in the room.
+    Joined(SupportedRoomVersion),
+    /// This server is not in the room, and the PDU rescinds a local user's invite.
+    Rescission(SupportedRoomVersion),
+}
+
+impl Route {
+    /// The version of the room.
+    const fn version(self) -> SupportedRoomVersion {
+        match self {
+            Self::Joined(version) | Self::Rescission(version) => version,
+        }
+    }
+}
+
 /// `Ok` when the PDU is in (stored now, or before), `Err` when it is refused.
 type Handled = Result<Ended, Ended>;
 
@@ -103,9 +124,12 @@ fn ended(outcome: &'static str, reason: &str) -> Ended {
     }
 }
 
+/// The outcome of a PDU for a room this server is not in.
+const NOT_IN_ROOM: &str = "not_in_room";
+
 /// The ending of a PDU for a room this server is not in.
 fn not_in_room() -> Ended {
-    ended("not_in_room", "not in room")
+    ended(NOT_IN_ROOM, "not in room")
 }
 
 /// The ending of a server fault, which is logged and not told to the sender.
@@ -210,12 +234,12 @@ impl ReceivingPduHandler {
             .get("room_id")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let known = known_room(state, matrix, room_id).await;
-        let version = known
+        let route = route_of(state, matrix, room_id, raw).await;
+        let version = route
             .as_ref()
             .ok()
             .copied()
-            .unwrap_or(SupportedRoomVersion::DEFAULT);
+            .map_or(SupportedRoomVersion::DEFAULT, Route::version);
         let event_id = event_id_for(&object, version).ok()?;
         let ctx = Ctx {
             state,
@@ -226,8 +250,8 @@ impl ReceivingPduHandler {
             version,
             fetched: AtomicUsize::new(0),
         };
-        let handled = match known {
-            Ok(_) => self.locked(&ctx, raw).await,
+        let handled = match route {
+            Ok(route) => self.locked(&ctx, route, raw).await,
             Err(refusal) => Err(refusal),
         };
         let (Ok(done) | Err(done)) = &handled;
@@ -247,15 +271,37 @@ impl ReceivingPduHandler {
     }
 
     /// Handles `raw` of a known room, holding the room's lock.
-    async fn locked(&self, ctx: &Ctx<'_>, raw: &Value) -> Handled {
+    async fn locked(&self, ctx: &Ctx<'_>, route: Route, raw: &Value) -> Handled {
         let room = self.locks.lock(ctx.room_id).await;
         let handled = if ctx.origin_allowed().await {
-            process(ctx, raw).await
+            match route {
+                Route::Joined(_) => process(ctx, raw).await,
+                Route::Rescission(_) => rescission::process(ctx, raw).await,
+            }
         } else {
             Err(ended("dropped", SERVER_ACL_REASON))
         };
         drop(room);
         handled
+    }
+}
+
+/// How `raw`, a PDU of the room `room_id`, is taken, or why it is not.
+async fn route_of(
+    state: &AppState,
+    matrix: &MatrixState,
+    room_id: &str,
+    raw: &Value,
+) -> Result<Route, Ended> {
+    match known_room(state, matrix, room_id).await {
+        Ok(version) => Ok(Route::Joined(version)),
+        Err(refusal) if refusal.outcome == NOT_IN_ROOM => {
+            rescission::candidate(state, matrix, room_id, raw)
+                .await?
+                .map(Route::Rescission)
+                .ok_or(refusal)
+        }
+        Err(refusal) => Err(refusal),
     }
 }
 
@@ -279,15 +325,19 @@ async fn known_room(
         .map_err(|_unsupported| ended("rejected", "the room has an unsupported version"))
 }
 
-/// Steps 2 and 3 for `raw`, then the rest of the way.
-async fn process(ctx: &Ctx<'_>, raw: &Value) -> Handled {
+/// Steps 2 and 3: `raw` as a PDU of the right format whose signatures verify.
+async fn verified(ctx: &Ctx<'_>, raw: &Value) -> Result<Pdu, Ended> {
     format::validate(raw, ctx.version).map_err(|reason| ended("invalid", &reason))?;
-    let pdu = ctx
-        .matrix
+    ctx.matrix
         .fetcher()
         .verify_pdu(raw, ctx.version)
         .await
-        .map_err(|error| ended("dropped", &error.to_string()))?;
+        .map_err(|error| ended("dropped", &error.to_string()))
+}
+
+/// Steps 2 and 3 for `raw`, then the rest of the way.
+async fn process(ctx: &Ctx<'_>, raw: &Value) -> Handled {
+    let pdu = verified(ctx, raw).await?;
     accept(ctx, pdu, Fetching::Gap).await
 }
 

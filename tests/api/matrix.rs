@@ -34,6 +34,8 @@ mod federation_knocks;
 mod federation_profile_query;
 /// A remote server lists the public room directory we publish.
 mod federation_public_rooms;
+/// A remote inviter rescinds their invite of a local user over `/send`.
+mod federation_rescissions;
 /// Receiving transactions at `PUT /_matrix/federation/v1/send/{txnId}`.
 mod federation_transactions;
 /// Leaving rooms and rejecting invites, through the client and federation endpoints.

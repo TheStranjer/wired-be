@@ -233,7 +233,7 @@ pub async fn leave_through(
 }
 
 /// The room version a stub's stripped `m.room.create` event names, or the default.
-fn stub_room_version(stub: &Value) -> SupportedRoomVersion {
+pub(in crate::matrix::federation) fn stub_room_version(stub: &Value) -> SupportedRoomVersion {
     stub.as_array()
         .into_iter()
         .flatten()

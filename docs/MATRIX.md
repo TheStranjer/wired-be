@@ -782,6 +782,11 @@ tests/api/
   rejects or soft-fails as needed. PDUs of one room are handled one at a time, and each
   is logged with `room_id`, `event_id`, `origin`, `outcome`, `reason` and
   `fetched`.
+  The one PDU taken for a room this server is not in rescinds an invite
+  (`receive/rescission.rs`): the `leave` of a local invitee, sent by the
+  inviter, with the invite among its `auth_events`. It is stored as an
+  outlier, the membership becomes `leave` and `/sync` moves the room from
+  `rooms.invite` to `rooms.leave`.
 - **`events/`.** The event graph: storage of PDUs and their edges, the builder
   that makes and signs a local event, and the persist pipeline every event
   goes through, local or remote (checks, auth, soft failure, storage).
