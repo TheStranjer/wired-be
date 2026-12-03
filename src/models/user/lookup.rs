@@ -1,5 +1,5 @@
 //! The single-account reads: by primary key, [`nickname`](get_by_nickname),
-//! actor id, email, `acct` handle and id batch, plus the password-reset
+//! actor id, email, `acct` handle, id batch and nickname batch, plus the password-reset
 //! candidate search and [`active_local_ids`]. Every read answers `None`
 //! (or skips the id) for a row that is not there.
 
@@ -43,6 +43,26 @@ pub async fn get_by_nickname(pool: &PgPool, nickname: &str) -> AppResult<Option<
         .fetch_optional(pool)
         .await?;
     Ok(user)
+}
+
+/// The ids of the accounts named in `nicknames`, in the order the names come.
+///
+/// Each account appears once, and a name no row has is skipped. Compared
+/// case-insensitively like [`get_by_nickname`] (the column is citext).
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn ids_by_nicknames(pool: &PgPool, nicknames: &[String]) -> AppResult<Vec<Uuid>> {
+    let ids = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM users WHERE nickname = ANY($1::citext[]) \
+         ORDER BY array_position($1::citext[], nickname)",
+    )
+    .bind(nicknames)
+    .fetch_all(pool)
+    .await?;
+    Ok(ids)
 }
 
 /// Whether any account, local or remote mirror, already has nickname `nickname`.
@@ -448,6 +468,27 @@ mod tests {
         assert_stored_columns(&user);
         assert_every_lookup_finds(&pool, &user).await;
         assert_unknown_lookups_answer_none(&pool).await;
+    }
+
+    #[tokio::test]
+    async fn ids_by_nicknames_keeps_the_given_order_case_insensitively() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let carol = insert(&pool, &local_new("carol")).await.unwrap();
+        let dave = insert(&pool, &local_new("dave")).await.unwrap();
+        let dora = crate::test_fixtures::remote_user(&pool, "dora").await;
+        let names = ["dave", "CAROL", "ghost", "dora@remote.example", "dave"].map(str::to_owned);
+
+        let ids = ids_by_nicknames(&pool, &names).await.unwrap();
+        assert_eq!(
+            ids,
+            vec![dave.id, carol.id, dora.id],
+            "first-named order, case folded, unknown skipped, each once"
+        );
+        assert!(
+            ids_by_nicknames(&pool, &[]).await.unwrap().is_empty(),
+            "no names, no ids"
+        );
     }
 
     #[tokio::test]

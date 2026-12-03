@@ -4,7 +4,7 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::support::{NOT_FOUND, STATUSES, UNKNOWN_ID, get, world};
+use super::support::{NOT_FOUND, STATUSES, UNKNOWN_ID, actor, get, posted, posted_form, world};
 use super::thread_support::{
     context, context_arms, own_participation, parent_visible, post_thread,
 };
@@ -342,4 +342,46 @@ async fn the_blocked_viewer_reads_no_context_of_the_thread() {
         NOT_FOUND,
         "the blocked reader of every thread leg",
     );
+}
+
+/// A form body's `to[]` keys replace a reply's auto-mentions: the entity
+/// mentions only the named account, and the post stays threaded.
+#[tokio::test]
+async fn a_form_replys_to_list_is_the_whole_set_of_mentions() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let (app, world) = world(&pool).await;
+    let carol = actor(&pool, "carol").await;
+    let parent = common::id_of(
+        &posted(
+            &app,
+            &world.mentioned.token,
+            json!({"status": "hi @stranger"}),
+        )
+        .await,
+    );
+
+    let reply = posted_form(
+        &app,
+        &world.author.token,
+        &[
+            ("status", "just you"),
+            ("in_reply_to_id", &parent),
+            ("to[]", "carol"),
+        ],
+    )
+    .await;
+
+    let mentions: Vec<&Value> = reply["mentions"]
+        .as_array()
+        .expect("mentions is an array")
+        .iter()
+        .map(|mention| &mention["id"])
+        .collect();
+    assert_eq!(
+        mentions,
+        vec![&json!(carol.user.id.to_string())],
+        "only the listed account is mentioned"
+    );
+    assert_eq!(reply["in_reply_to_id"], json!(parent), "still a reply");
 }
