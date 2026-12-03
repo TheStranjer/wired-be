@@ -95,20 +95,7 @@ async fn admin_call(
     (method, path): (&str, &str),
     body: &Value,
 ) -> (StatusCode, Value) {
-    let request = match method {
-        "PUT" => TestRequest::put(path),
-        _ => TestRequest::post(path),
-    };
-    let response = request
-        .peer(PEER)
-        .bearer(&who.token)
-        .json(body)
-        .send(&world.app.router)
-        .await;
-    (
-        response.status,
-        serde_json::from_slice(&response.body).unwrap_or(Value::Null),
-    )
+    answer_of(world, bare_request(who, (method, path)).json(body)).await
 }
 
 /// A notice for alice.
@@ -262,6 +249,59 @@ async fn a_non_admin_cannot_put_a_notice() {
     )
     .await;
     assert_errcode(&refused, StatusCode::FORBIDDEN, "M_FORBIDDEN");
+}
+
+/// The two forms of the endpoint, as method and path.
+fn send_routes() -> [(&'static str, String); 2] {
+    [("POST", SEND.to_owned()), ("PUT", format!("{SEND}/txn-1"))]
+}
+
+/// A request to `path` as `who`, with no body yet.
+fn bare_request(who: &MatrixClient, (method, path): (&str, &str)) -> TestRequest {
+    let request = match method {
+        "PUT" => TestRequest::put(path),
+        _ => TestRequest::post(path),
+    };
+    request.peer(PEER).bearer(&who.token)
+}
+
+/// Sends `request` and reports its status and JSON body.
+async fn answer_of(world: &World, request: TestRequest) -> (StatusCode, Value) {
+    let response = request.send(&world.app.router).await;
+    (
+        response.status,
+        serde_json::from_slice(&response.body).unwrap_or(Value::Null),
+    )
+}
+
+/// A non-admin is refused before the body is read, whatever it holds.
+#[tokio::test]
+async fn a_non_admin_is_refused_before_the_body_is_parsed() {
+    let world = world(true).await;
+    for (method, path) in send_routes() {
+        let route = (method, path.as_str());
+        let requests = [
+            bare_request(&world.alice, route),
+            // A form body is not JSON.
+            bare_request(&world.alice, route).form(&[("not", "json")]),
+            bare_request(&world.alice, route).json(&notice("no")),
+        ];
+        for request in requests {
+            let refused = answer_of(&world, request).await;
+            assert_errcode(&refused, StatusCode::FORBIDDEN, "M_FORBIDDEN");
+        }
+    }
+}
+
+/// An admin's missing body is still `M_NOT_JSON`.
+#[tokio::test]
+async fn an_admin_without_a_body_gets_not_json() {
+    let world = world(true).await;
+    for (method, path) in send_routes() {
+        let request = bare_request(&world.admin, (method, path.as_str()));
+        let refused = answer_of(&world, request).await;
+        assert_errcode(&refused, StatusCode::BAD_REQUEST, "M_NOT_JSON");
+    }
 }
 
 /// Without a configured localpart the endpoint says notices are off.
