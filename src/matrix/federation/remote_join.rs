@@ -1,8 +1,9 @@
 //! Joining a local user to a room on other servers: `make_join`, then `send_join`.
 //!
 //! [`join_remote`] is what the client join endpoint calls for a room this
-//! server is not in. It tries the candidate servers in order until one gives
-//! the room (see [`RemoteJoin::candidate_servers`]):
+//! server is not in, or cannot trust its own copy of (partial state, or an
+//! invite that is still an outlier). It tries the candidate servers in order
+//! until one gives the room (see [`RemoteJoin::candidate_servers`]):
 //!
 //! 1. `GET /v1/make_join/{room}/{user}?ver=3&ver=4&…&ver=12` (every version
 //!    this server runs) gives a template of the join and the room's version
@@ -60,7 +61,7 @@ mod store;
 mod verify;
 
 #[cfg(test)]
-mod tests;
+pub(in crate::matrix) mod tests;
 
 use std::time::{Duration, Instant};
 
@@ -348,12 +349,13 @@ async fn attempt_server(
     {
         servers.push(server.to_owned());
     }
+    let held = store::held_members(state, &mut accepted).await?;
     let counts = Counts {
         state_events: accepted.state.len(),
         auth_chain_events: accepted.chain.len(),
         partial: accepted.partial_servers.is_some(),
     };
-    store::store(state, &accepted).await?;
+    store::store(state, &accepted, &held).await?;
     if counts.partial {
         partial_state::queue_resync(state, &accepted.room_id, &accepted.join.event_id)
             .await

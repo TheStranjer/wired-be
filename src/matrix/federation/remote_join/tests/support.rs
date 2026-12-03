@@ -44,20 +44,20 @@ use crate::{
 };
 
 /// The server that hosts the fake room and signs its events.
-pub(super) const REMOTE: &str = "remote.example";
+pub(in crate::matrix) const REMOTE: &str = "remote.example";
 /// The fake room.
-pub(super) const ROOM: &str = "!room:remote.example";
+pub(in crate::matrix) const ROOM: &str = "!room:remote.example";
 /// The room's founder.
-pub(super) const ALICE: &str = "@alice:remote.example";
+pub(in crate::matrix) const ALICE: &str = "@alice:remote.example";
 /// Another member of the room.
-pub(super) const CAROL: &str = "@carol:remote.example";
+pub(in crate::matrix) const CAROL: &str = "@carol:remote.example";
 /// The room version of the fake room.
-pub(super) const VERSION: SupportedRoomVersion = SupportedRoomVersion::V11;
+pub(in crate::matrix) const VERSION: SupportedRoomVersion = SupportedRoomVersion::V11;
 /// A `valid_until_ts` far in the future.
 const FAR: i64 = 4_000_000_000_000;
 
 /// A signing key of `server` named `a_key1`, from a seed of `byte`s.
-pub(super) fn key_of(server: &str, byte: u8) -> ServerSigningKey {
+pub(in crate::matrix) fn key_of(server: &str, byte: u8) -> ServerSigningKey {
     let seed = MatrixSigningKey {
         key_id: "a_key1".to_owned(),
         seed: [byte; 32],
@@ -66,30 +66,30 @@ pub(super) fn key_of(server: &str, byte: u8) -> ServerSigningKey {
 }
 
 /// An event to build: the fields a test varies.
-pub(super) struct Spec<'a> {
+pub(in crate::matrix) struct Spec<'a> {
     /// The event type.
-    pub(super) kind: &'a str,
+    pub(in crate::matrix) kind: &'a str,
     /// The state key.
-    pub(super) state_key: &'a str,
+    pub(in crate::matrix) state_key: &'a str,
     /// The sender.
-    pub(super) sender: &'a str,
+    pub(in crate::matrix) sender: &'a str,
     /// The content.
-    pub(super) content: Value,
+    pub(in crate::matrix) content: Value,
     /// The depth; also the timestamp's offset.
-    pub(super) depth: i64,
+    pub(in crate::matrix) depth: i64,
     /// The `prev_events`.
-    pub(super) prev: &'a [String],
+    pub(in crate::matrix) prev: &'a [String],
     /// The `auth_events`.
-    pub(super) auth: &'a [String],
+    pub(in crate::matrix) auth: &'a [String],
 }
 
 /// The event of `spec` hashed and signed by `key`, in a room of [`VERSION`].
-pub(super) fn signed(spec: &Spec<'_>, key: &ServerSigningKey) -> Value {
+pub(in crate::matrix) fn signed(spec: &Spec<'_>, key: &ServerSigningKey) -> Value {
     signed_in(VERSION, spec, key)
 }
 
 /// The event of `spec` hashed and signed by `key`, in a room of `version`.
-pub(super) fn signed_in(
+pub(in crate::matrix) fn signed_in(
     version: SupportedRoomVersion,
     spec: &Spec<'_>,
     key: &ServerSigningKey,
@@ -117,12 +117,12 @@ pub(super) fn signed_in(
 }
 
 /// The ID `pdu` has in a room of [`VERSION`].
-pub(super) fn id_of(pdu: &Value) -> String {
+pub(in crate::matrix) fn id_of(pdu: &Value) -> String {
     id_in(VERSION, pdu)
 }
 
 /// The ID `pdu` has in a room of `version`.
-pub(super) fn id_in(version: SupportedRoomVersion, pdu: &Value) -> String {
+pub(in crate::matrix) fn id_in(version: SupportedRoomVersion, pdu: &Value) -> String {
     let object = to_canonical_object(pdu).expect("the event is an object");
     event_id_for(&object, version).expect("the event is named")
 }
@@ -143,27 +143,27 @@ fn levels_content() -> Value {
 }
 
 /// A room of the remote server: create, founder's join, power levels, join rules.
-pub(super) struct FakeRoom {
+pub(in crate::matrix) struct FakeRoom {
     /// The key the remote server signs with.
-    pub(super) key: ServerSigningKey,
+    pub(in crate::matrix) key: ServerSigningKey,
     /// The create event.
-    pub(super) create: Value,
+    pub(in crate::matrix) create: Value,
     /// The founder's join.
-    pub(super) founder: Value,
+    pub(in crate::matrix) founder: Value,
     /// The power levels.
-    pub(super) levels: Value,
+    pub(in crate::matrix) levels: Value,
     /// The join rules (public).
-    pub(super) rules: Value,
+    pub(in crate::matrix) rules: Value,
 }
 
 impl FakeRoom {
     /// A public room, signed by the remote server's real key.
-    pub(super) fn new() -> Self {
+    pub(in crate::matrix) fn new() -> Self {
         Self::with_join_rule("public")
     }
 
     /// A room whose join rule is `rule`, signed by the remote server's real key.
-    pub(super) fn with_join_rule(rule: &str) -> Self {
+    pub(in crate::matrix) fn with_join_rule(rule: &str) -> Self {
         let key = key_of(REMOTE, 7);
         let create = signed(
             &Spec {
@@ -226,12 +226,12 @@ impl FakeRoom {
     }
 
     /// The IDs a join by a new member names as its `auth_events`.
-    pub(super) fn join_auth(&self) -> Vec<String> {
+    pub(in crate::matrix) fn join_auth(&self) -> Vec<String> {
         vec![id_of(&self.create), id_of(&self.levels), id_of(&self.rules)]
     }
 
     /// A join by `user` that is signed by `key`, as a member of this room.
-    pub(super) fn member(&self, user: &str, key: &ServerSigningKey) -> Value {
+    pub(in crate::matrix) fn member(&self, user: &str, key: &ServerSigningKey) -> Value {
         signed(
             &Spec {
                 kind: "m.room.member",
@@ -247,7 +247,7 @@ impl FakeRoom {
     }
 
     /// A topic event signed by `key`.
-    pub(super) fn topic(&self, key: &ServerSigningKey) -> Value {
+    pub(in crate::matrix) fn topic(&self, key: &ServerSigningKey) -> Value {
         signed(
             &Spec {
                 kind: "m.room.topic",
@@ -267,7 +267,7 @@ impl FakeRoom {
     }
 
     /// The events of the room's state before a join.
-    pub(super) fn state(&self) -> Vec<Value> {
+    pub(in crate::matrix) fn state(&self) -> Vec<Value> {
         vec![
             self.create.clone(),
             self.founder.clone(),
@@ -277,7 +277,7 @@ impl FakeRoom {
     }
 
     /// The auth chain of that state: the events other events name.
-    pub(super) fn chain(&self) -> Vec<Value> {
+    pub(in crate::matrix) fn chain(&self) -> Vec<Value> {
         vec![
             self.create.clone(),
             self.founder.clone(),
@@ -286,7 +286,7 @@ impl FakeRoom {
     }
 
     /// What `make_join` answers a join by `user` with.
-    pub(super) fn template(&self, user: &str) -> Value {
+    pub(in crate::matrix) fn template(&self, user: &str) -> Value {
         json!({
             "room_version": "11",
             "event": {
@@ -305,7 +305,7 @@ impl FakeRoom {
     }
 
     /// What `send_join` answers with, holding `state` and `chain`.
-    pub(super) fn answer(state: &[Value], chain: &[Value]) -> Value {
+    pub(in crate::matrix) fn answer(state: &[Value], chain: &[Value]) -> Value {
         json!({
             "origin": REMOTE,
             "state": state,
@@ -315,7 +315,7 @@ impl FakeRoom {
     }
 
     /// What `send_join` answers with when it leaves the members out, naming `servers` as in the room.
-    pub(super) fn partial_answer(&self, servers: &[&str]) -> Value {
+    pub(in crate::matrix) fn partial_answer(&self, servers: &[&str]) -> Value {
         json!({
             "origin": REMOTE,
             "state": self.state(),
@@ -326,25 +326,25 @@ impl FakeRoom {
     }
 
     /// The joined member number `index` of the room, signed by the remote server.
-    pub(super) fn numbered_member(&self, index: usize) -> Value {
+    pub(in crate::matrix) fn numbered_member(&self, index: usize) -> Value {
         self.member(&format!("@member{index}:{REMOTE}"), &self.key)
     }
 
     /// What `send_join` answers with when nothing is wrong.
-    pub(super) fn good_answer(&self) -> Value {
+    pub(in crate::matrix) fn good_answer(&self) -> Value {
         Self::answer(&self.state(), &self.chain())
     }
 }
 
 /// One request the mock received.
 #[derive(Clone, Debug)]
-pub(super) struct Seen {
+pub(in crate::matrix) struct Seen {
     /// The HTTP method.
-    pub(super) method: String,
+    pub(in crate::matrix) method: String,
     /// The path and query.
-    pub(super) uri: String,
+    pub(in crate::matrix) uri: String,
     /// The JSON body, if there was one.
-    pub(super) body: Option<Value>,
+    pub(in crate::matrix) body: Option<Value>,
 }
 
 /// A canned answer: the status and the JSON body.
@@ -352,9 +352,9 @@ type Canned = (u16, Value);
 
 /// A mock resident server: canned answers for the two join endpoints, and a log.
 #[derive(Debug)]
-pub(super) struct Mock {
+pub(in crate::matrix) struct Mock {
     /// Its server name: `127.0.0.1:<port>`.
-    pub(super) destination: String,
+    pub(in crate::matrix) destination: String,
     /// The status and body of `make_join`.
     make_join: Mutex<(u16, Value)>,
     /// The status and body of `send_join`.
@@ -373,29 +373,29 @@ pub(super) struct Mock {
 
 impl Mock {
     /// Answers `make_join` with `status` and `body` from now on.
-    pub(super) fn answer_make_join(&self, status: u16, body: Value) {
+    pub(in crate::matrix) fn answer_make_join(&self, status: u16, body: Value) {
         *self.make_join.lock().expect("the answer lock") = (status, body);
     }
 
     /// Answers `send_join` with `status` and `body` from now on.
-    pub(super) fn answer_send_join(&self, status: u16, body: Value) {
+    pub(in crate::matrix) fn answer_send_join(&self, status: u16, body: Value) {
         *self.send_join.lock().expect("the answer lock") = (status, body);
     }
 
     /// Answers the alias directory query with `status` and `body` from now on.
-    pub(super) fn answer_directory(&self, status: u16, body: Value) {
+    pub(in crate::matrix) fn answer_directory(&self, status: u16, body: Value) {
         *self.directory.lock().expect("the answer lock") = (status, body);
     }
 
     /// Answers the space hierarchy query with `status` and `body` from now on.
-    pub(super) fn answer_hierarchy(&self, status: u16, body: Value) {
+    pub(in crate::matrix) fn answer_hierarchy(&self, status: u16, body: Value) {
         *self.hierarchy.lock().expect("the answer lock") = (status, body);
     }
 
     /// Answers every request whose path contains `part` with `status` and `body`.
     ///
     /// Such answers come before the join endpoints'.
-    pub(super) fn answer_path(&self, part: &str, status: u16, body: Value) {
+    pub(in crate::matrix) fn answer_path(&self, part: &str, status: u16, body: Value) {
         self.paths
             .lock()
             .expect("the answer lock")
@@ -403,17 +403,17 @@ impl Mock {
     }
 
     /// Makes `send_join` send the event it received back as `event`.
-    pub(super) fn echo_the_join(&self) {
+    pub(in crate::matrix) fn echo_the_join(&self) {
         self.echo_event.store(true, Ordering::SeqCst);
     }
 
     /// Every request received so far.
-    pub(super) fn seen(&self) -> Vec<Seen> {
+    pub(in crate::matrix) fn seen(&self) -> Vec<Seen> {
         self.log.lock().expect("the log lock").clone()
     }
 
     /// The requests whose path contains `part`.
-    pub(super) fn seen_with(&self, part: &str) -> Vec<Seen> {
+    pub(in crate::matrix) fn seen_with(&self, part: &str) -> Vec<Seen> {
         self.seen()
             .into_iter()
             .filter(|request| request.uri.contains(part))
@@ -476,7 +476,7 @@ async fn answer(
 }
 
 /// Starts a mock that answers every join endpoint `404 M_NOT_FOUND` until a test says otherwise.
-pub(super) async fn start_mock() -> Arc<Mock> {
+pub(in crate::matrix) async fn start_mock() -> Arc<Mock> {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
     let destination = listener.local_addr().expect("an address").to_string();
     let nothing = (
@@ -526,30 +526,30 @@ impl KeyTransport for NoKeys {
 }
 
 /// An app state that federates with mocks, and the room they serve.
-pub(super) struct Rig {
+pub(in crate::matrix) struct Rig {
     /// The database slot, held for the test.
-    pub(super) db: TestDb,
+    pub(in crate::matrix) db: TestDb,
     /// The state, with Matrix loaded and federation on.
-    pub(super) state: AppState,
+    pub(in crate::matrix) state: AppState,
     /// The room the mocks serve.
-    pub(super) room: FakeRoom,
+    pub(in crate::matrix) room: FakeRoom,
     /// The clock the federation client reads, which a test moves by hand.
-    pub(super) clock: Arc<ManualClock>,
+    pub(in crate::matrix) clock: Arc<ManualClock>,
 }
 
 impl Rig {
     /// The local user who joins.
-    pub(super) fn user(&self) -> String {
+    pub(in crate::matrix) fn user(&self) -> String {
         format!("@bob:{}", self.state.config.matrix.server_name)
     }
 
     /// The Matrix state.
-    pub(super) fn matrix(&self) -> &MatrixState {
+    pub(in crate::matrix) fn matrix(&self) -> &MatrixState {
         self.state.matrix.as_deref().expect("Matrix is loaded")
     }
 
     /// The local user's wish to join the room through `via`.
-    pub(super) fn wish(&self, via: &[&String]) -> RemoteJoin {
+    pub(in crate::matrix) fn wish(&self, via: &[&String]) -> RemoteJoin {
         RemoteJoin {
             user_id: self.user(),
             room_id: ROOM.to_owned(),
@@ -564,7 +564,7 @@ impl Rig {
     }
 
     /// A mock that serves the room: the template for the local user and `answer`.
-    pub(super) async fn serving(&self, answer: Value) -> Arc<Mock> {
+    pub(in crate::matrix) async fn serving(&self, answer: Value) -> Arc<Mock> {
         let mock = start_mock().await;
         mock.answer_make_join(200, self.room.template(&self.user()));
         mock.answer_send_join(200, answer);
@@ -573,12 +573,12 @@ impl Rig {
 }
 
 /// A rig over a fresh database slot, with the default configuration.
-pub(super) async fn rig() -> Rig {
+pub(in crate::matrix) async fn rig() -> Rig {
     rig_with(|_config| {}).await
 }
 
 /// A rig whose configuration `edit` changes first.
-pub(super) async fn rig_with<F: FnOnce(&mut Config)>(edit: F) -> Rig {
+pub(in crate::matrix) async fn rig_with<F: FnOnce(&mut Config)>(edit: F) -> Rig {
     let db = test_db().await.expect("test database slot");
     let mut config = Config::for_tests();
     config.matrix.federation = true.into();

@@ -4,12 +4,14 @@
 //! ban, unban) are in `moderation`, the join, leave, forget and
 //! `joined_rooms` tests are in `joining`, the request-body cases of join,
 //! leave and forget are in `bodies`, the restricted-room joins are in
-//! `restricted` and the knock tests are in `knocking`.
+//! `restricted`, the knock tests are in `knocking` and the choice between
+//! this server and another one is in `residency`.
 
 mod bodies;
 mod joining;
 mod knocking;
 mod moderation;
+mod residency;
 mod restricted;
 
 use axum::{

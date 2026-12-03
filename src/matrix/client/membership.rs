@@ -52,6 +52,7 @@ mod join;
 mod knock;
 mod leave;
 pub(in crate::matrix::client) mod remote_invite;
+mod residency;
 #[cfg(test)]
 mod tests;
 

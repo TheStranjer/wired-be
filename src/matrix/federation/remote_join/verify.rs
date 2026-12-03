@@ -45,9 +45,12 @@ pub(super) struct Accepted {
     pub(super) chain: Vec<Pdu>,
     /// The user's join, as the room has it.
     pub(super) join: Pdu,
-    /// The servers the answer says are in the room, when it left the members out.
+    /// Whether the answer left the members out, so `state` is incomplete.
+    pub(super) members_omitted: bool,
+    /// The servers the answer says are in the room, when the room is to be partial here.
     ///
-    /// `None` for a full state; `Some` (even if empty) for a partial one.
+    /// `None` for a full state; `Some` (even if empty) for a partial one,
+    /// until the store finds the room's state complete here already.
     pub(super) partial_servers: Option<Vec<String>>,
 }
 
@@ -206,6 +209,7 @@ pub(super) async fn open(
     state.retain(|pdu| field(pdu, "state_key").is_some());
     let chain = verified(&fetcher, raw_chain, made.version, &join.room_id).await?;
     let creator = creator_of(&state, made.version)?;
+    let partial_servers = partial_servers(answer, &matrix.signing_key.server_name);
     Ok(Accepted {
         version: made.version,
         room_id: join.room_id.clone(),
@@ -213,7 +217,8 @@ pub(super) async fn open(
         state,
         chain,
         join: join_event(made, answer)?,
-        partial_servers: partial_servers(answer, &matrix.signing_key.server_name),
+        members_omitted: partial_servers.is_some(),
+        partial_servers,
     })
 }
 

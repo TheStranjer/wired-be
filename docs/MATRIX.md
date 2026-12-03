@@ -320,9 +320,9 @@ room this server is in, `knock` of the caller knocks on a room this server is
 in. The answer is `{event_id}`. `reason` and the other body
 keys go into the event content. A `membership` that is missing, not a string or
 not one of the five is 400 `M_BAD_JSON`; a state key that is no user ID is 400
-`M_INVALID_PARAM`. `join` or `knock` for another user and a `join` or `knock`
-of a room this
-server is not in are 403 `M_FORBIDDEN`; so is whatever the auth rules or the
+`M_INVALID_PARAM`. `join` or `knock` for another user, a `join` or `knock`
+of a room this server is not in and a `join` that has to go through another
+server are 403 `M_FORBIDDEN`; so is whatever the auth rules or the
 membership endpoints refuse. A caller's own join with only `displayname` and
 `avatar_url` changed is still written as given. Suspension (`deny_if_suspended`)
 applies; the join rate limit does not (the route has none).
@@ -473,10 +473,15 @@ Large rooms are a normal case:
   retried with backoff). Meanwhile sending and `/sync` work, `/members` and
   `/joined_members` wait up to 30 s for the resync, events that fail auth for
   want of members are held and reprocessed afterwards, and federation fan-out
-  goes to `servers_in_room` as well as the joined servers. A local user's join
-  of a restricted room in this state waits up to 30 s for the resync and the
-  replay of the held events, so the authorising user is chosen on current power
-  levels; inbound `make_join`/`send_join` for the room are answered 404.
+  goes to `servers_in_room` as well as the joined servers. Inbound
+  `make_join`/`send_join` for the room are answered 404.
+- A local user's join is made here only when a local user is joined, the state
+  is complete and the caller's invite is not an outlier (or the caller is joined
+  already); a room nobody is joined to, with a local user's invite, counts too.
+  Otherwise it goes through another server (`via`, the inviter's, a partial
+  room's, the alias's, the room ID's). Rejecting another server's invite follows
+  the same rule, through the inviting server
+  (`client/membership/residency.rs`).
 - `MATRIX_MAX_JOIN_MEMBERS` caps the member count of a room a local user may
   join; a join above the cap is refused.
 - State resolution and backfill run as jobs with limited concurrency, never
