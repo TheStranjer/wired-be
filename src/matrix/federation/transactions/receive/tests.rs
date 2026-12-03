@@ -17,7 +17,11 @@ use crate::{
         events::builder::Pdu, federation::transactions::pdu::PduOutcome, media::test_rig::key_of,
         state::StateMap,
     },
-    models::matrix_state_group::{self, StateAt},
+    models::{
+        matrix_account, matrix_push_action,
+        matrix_state_group::{self, StateAt},
+    },
+    test_fixtures::local_user,
 };
 
 /// The type of a membership event.
@@ -465,4 +469,29 @@ async fn a_room_without_an_acl_takes_every_pdu() {
     let outcome = rig.handle(&message).await;
 
     assert_eq!(outcome.result, Ok(()), "accepted with no ACL in the room");
+}
+
+/// A message from another server is counted for a local member as soon as it is stored.
+#[tokio::test]
+async fn a_received_message_is_stored_with_the_local_members_push_actions() {
+    let rig = Rig::new().await;
+    let user = local_user(&rig.state.db, "local").await;
+    let claimed = matrix_account::insert_new(&rig.state.db, user.id, "local")
+        .await
+        .expect("the claim writes");
+    assert!(claimed, "the localpart was free");
+    let message = rig.message("hello", &[&rig.room.bob_join]);
+
+    let outcome = rig.handle(&message).await;
+
+    assert_eq!(outcome.result, Ok(()), "accepted");
+    let local = format!("@local:{}", rig.state.config.matrix.server_name);
+    let counts = matrix_push_action::unread_counts(&rig.state.db, &local, &[ROOM.to_owned()])
+        .await
+        .expect("the counts read");
+    let totals: Vec<(i64, i64)> = counts
+        .iter()
+        .map(|row| (row.notification_count, row.highlight_count))
+        .collect();
+    assert_eq!(totals, [(1, 0)], "one notification, no job run");
 }

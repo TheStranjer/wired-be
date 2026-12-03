@@ -142,10 +142,6 @@ const MATRIX_JOB_HANDLERS: &[(&str, HandlerFn)] = &[
         crate::matrix::client::send::handle_sweep,
     ),
     (
-        crate::matrix::push::actions::KIND_EVALUATE,
-        crate::matrix::push::actions::handle_evaluate,
-    ),
-    (
         crate::matrix::push::actions::KIND_CLEANUP,
         crate::matrix::push::actions::handle_cleanup,
     ),
@@ -661,7 +657,6 @@ mod tests {
                 "matrix.presence_sweep",
                 "matrix.typing_sweep",
                 "matrix.txn_sweep",
-                "matrix.push_actions",
                 "matrix.push_actions_cleanup",
                 "matrix.media.thumbnails",
                 "matrix.avatar_sync",

@@ -1,4 +1,4 @@
-//! Tests of the push actions the persist pipeline queues, `GET /notifications` and the cleanup job.
+//! Tests of the push actions the persist pipeline stores, `GET /notifications` and the cleanup job.
 
 use axum::{
     Router,
@@ -10,12 +10,16 @@ use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use super::support::{Room, Slot, User, World, push, read_to, shared_room, world};
+use super::support::{
+    Room, Slot, User, World, counts, next_batch, ok_sync, read_to, shared_room, timeline_ids,
+    unread, world,
+};
 use crate::{
-    jobs::JobError,
     matrix::{
         client::notifications::router,
-        push::actions::{KIND_EVALUATE, cleanup, evaluate_event},
+        events::persist::{PersistOptions, PersistOutcome, persist_event},
+        push::actions::cleanup,
+        room_version::SupportedRoomVersion,
     },
     state::AppState,
 };
@@ -23,7 +27,7 @@ use crate::{
 /// What the push action row of one event and user holds.
 type StoredRow = (bool, bool, String);
 
-/// The row of `event_id` for `user`, if the push job stored one.
+/// The row of `event_id` for `user`, if one is stored.
 async fn row(world: &World, event_id: &str, user: &User) -> Option<StoredRow> {
     sqlx::query_as::<_, StoredRow>(
         "SELECT notify, highlight, thread_id FROM matrix_event_push_actions
@@ -104,26 +108,59 @@ async fn conversation(world: &World) -> (Room, [String; 3]) {
 }
 
 #[tokio::test]
-async fn a_live_event_queues_its_evaluation_and_stores_no_rows_inline() {
+async fn a_live_event_is_stored_with_its_push_actions_and_queues_no_evaluation() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let world = world(db.pool()).await;
     let room = shared_room(&world).await;
+    let before = row_count(&world).await;
     let message = world.message(&room, &world.alice.mxid, "hello").await;
 
-    let queued: Vec<(String, String)> =
-        sqlx::query_as("SELECT queue, kind FROM jobs WHERE kind = $1 AND args->>'event_id' = $2")
-            .bind(KIND_EVALUATE)
-            .bind(&message)
-            .fetch_all(db.pool())
-            .await
-            .expect("the jobs read");
+    assert_eq!(row_count(&world).await, before + 1, "one row for Bob");
+    assert!(row(&world, &message, &world.bob).await.is_some());
+    let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM jobs WHERE kind = $1")
+        .bind("matrix.push_actions")
+        .fetch_one(db.pool())
+        .await
+        .expect("the jobs read");
+    assert_eq!(queued, 0, "nothing is left for a job to do");
+}
 
-    assert_eq!(
-        queued,
-        [("matrix_background".to_owned(), KIND_EVALUATE.to_owned())],
-        "one evaluation job on the background queue"
-    );
-    assert_eq!(row_count(&world).await, 0, "nothing was evaluated inline");
+#[tokio::test]
+async fn the_sync_that_returns_a_message_counts_it() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let room = shared_room(&world).await;
+    let since = next_batch(&ok_sync(&world.state, &world.bob, None, "").await);
+
+    let message = world.message(&room, &world.alice.mxid, "hello").await;
+    let body = ok_sync(&world.state, &world.bob, Some(&since), "").await;
+
+    assert_eq!(timeline_ids(&body, &room), [message]);
+    assert_eq!(unread(&body, &room), &counts(1, 0));
+}
+
+#[tokio::test]
+async fn an_event_that_fails_evaluation_is_stored_without_push_actions() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let world = world(db.pool()).await;
+    let room = shared_room(&world).await;
+    // Actions that are no list, on a default rule, make Bob's ruleset unreadable.
+    sqlx::query(
+        "INSERT INTO matrix_push_rule_overrides (user_id, rule_id, actions)
+         VALUES ($1, '.m.rule.message', '5')",
+    )
+    .bind(world.bob.id)
+    .execute(db.pool())
+    .await
+    .map(drop)
+    .expect("the broken override inserts");
+    let since = next_batch(&ok_sync(&world.state, &world.alice, None, "").await);
+
+    let message = world.message(&room, &world.alice.mxid, "still here").await;
+
+    assert!(row(&world, &message, &world.bob).await.is_none(), "no row");
+    let body = ok_sync(&world.state, &world.alice, Some(&since), "").await;
+    assert_eq!(timeline_ids(&body, &room), [message], "the event is stored");
 }
 
 #[tokio::test]
@@ -134,9 +171,6 @@ async fn a_message_notifies_the_other_member_and_never_its_sender() {
     let (alice, bob) = (&world.alice, &world.bob);
     let to_bob = world.message(&room, &alice.mxid, "plain").await;
     let to_alice = world.message(&room, &bob.mxid, "back").await;
-
-    assert_eq!(push(&world, &to_bob).await, 1, "one row for the message");
-    assert_eq!(push(&world, &to_alice).await, 1, "and one for the reply");
 
     let plain = row(&world, &to_bob, bob).await.expect("Bob is notified");
     assert_eq!(plain, (true, false, "main".to_owned()), "a plain notify");
@@ -156,7 +190,6 @@ async fn a_mention_is_stored_as_a_highlight() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let world = world(db.pool()).await;
     let (_room, [_first, mention, _third]) = conversation(&world).await;
-    let _stored = push(&world, &mention).await;
 
     let stored = row(&world, &mention, &world.bob).await.expect("a row");
 
@@ -178,25 +211,40 @@ async fn a_mention_is_stored_as_a_highlight() {
 }
 
 #[tokio::test]
-async fn an_event_that_is_not_live_stores_nothing_and_a_missing_one_is_discarded() {
+async fn an_event_that_is_not_live_stores_nothing() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let world = world(db.pool()).await;
     let room = shared_room(&world).await;
-    let message = world.message(&room, &world.alice.mxid, "late").await;
-    sqlx::query("UPDATE matrix_events SET soft_failed = true WHERE event_id = $1")
-        .bind(&message)
-        .execute(db.pool())
-        .await
-        .map(drop)
-        .expect("the event updates");
+    let before = row_count(&world).await;
+    let outlier = PersistOptions {
+        outlier: true,
+        ..PersistOptions::default()
+    };
+    let backfilled = PersistOptions {
+        backfilled: true,
+        ..PersistOptions::default()
+    };
 
-    assert_eq!(push(&world, &message).await, 0, "a soft-failed event");
-    assert_eq!(row_count(&world).await, 0);
-    let missing = evaluate_event(&world.state, "$nothing:example.test").await;
-    assert!(
-        matches!(missing, Err(JobError::Discard(_))),
-        "no retry for an event that is gone: {missing:?}"
-    );
+    for (body, options) in [("an outlier", outlier), ("from the past", backfilled)] {
+        let content = json!({"msgtype": "m.text", "body": body});
+        let pdu = world
+            .build(
+                &room,
+                &world.alice.mxid,
+                Slot::event("m.room.message"),
+                &content,
+            )
+            .await;
+        let outcome = persist_event(&world.state, SupportedRoomVersion::V11, &pdu, options)
+            .await
+            .expect("the event persists");
+
+        assert!(
+            matches!(outcome, PersistOutcome::Persisted { .. }),
+            "{body} is stored"
+        );
+        assert_eq!(row_count(&world).await, before, "{body} notifies nobody");
+    }
 }
 
 #[tokio::test]
@@ -204,9 +252,6 @@ async fn the_list_is_newest_first_with_read_and_the_event_in_client_format() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let world = world(db.pool()).await;
     let (room, [first, mention, third]) = conversation(&world).await;
-    for event in [&first, &mention, &third] {
-        let _stored = push(&world, event).await;
-    }
     read_to(&world, &room, &world.bob, "m.read", &mention).await;
 
     let (status, body) = notifications(&world.state, &world.bob, "").await;
@@ -236,10 +281,7 @@ async fn the_list_is_newest_first_with_read_and_the_event_in_client_format() {
 async fn only_highlight_lists_the_highlighted_notifications() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let world = world(db.pool()).await;
-    let (_room, [first, mention, third]) = conversation(&world).await;
-    for event in [&first, &mention, &third] {
-        let _stored = push(&world, event).await;
-    }
+    let (_room, [_first, mention, _third]) = conversation(&world).await;
 
     let (status, body) = notifications(&world.state, &world.bob, "only=highlight").await;
 
@@ -254,9 +296,6 @@ async fn the_list_pages_with_next_token() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let world = world(db.pool()).await;
     let (_room, [first, mention, third]) = conversation(&world).await;
-    for event in [&first, &mention, &third] {
-        let _stored = push(&world, event).await;
-    }
 
     let (_status, page_one) = notifications(&world.state, &world.bob, "limit=2").await;
     assert_eq!(listed(&page_one), [third, mention], "the newest two");
@@ -273,8 +312,7 @@ async fn the_list_pages_with_next_token() {
 async fn the_list_is_the_callers_own_and_a_bad_query_is_refused() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let world = world(db.pool()).await;
-    let (_room, [first, _mention, _third]) = conversation(&world).await;
-    let _stored = push(&world, &first).await;
+    let (_room, [_first, _mention, _third]) = conversation(&world).await;
 
     let (_status, alices) = notifications(&world.state, &world.alice, "").await;
     assert!(listed(&alices).is_empty(), "Alice was notified of nothing");
@@ -288,9 +326,6 @@ async fn the_cleanup_deletes_rows_older_than_thirty_days_only() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let world = world(db.pool()).await;
     let (_room, [first, mention, third]) = conversation(&world).await;
-    for event in [&first, &mention, &third] {
-        let _stored = push(&world, event).await;
-    }
     for (event, days) in [(&first, 31), (&mention, 29)] {
         sqlx::query(
             "UPDATE matrix_event_push_actions

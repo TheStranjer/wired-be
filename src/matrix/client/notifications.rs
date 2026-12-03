@@ -1,7 +1,7 @@
 //! Client API notifications endpoint: `GET /v3/notifications`.
 //!
-//! Lists the events that notified the caller, newest first, from the rows the
-//! push job stores in `matrix_event_push_actions` (see
+//! Lists the events that notified the caller, newest first, from the rows
+//! stored with each event in `matrix_event_push_actions` (see
 //! [`crate::matrix::push::actions`]). Each entry has the event in the client
 //! format, its `room_id`, the `actions` of the rule that matched, `read`
 //! (the caller's latest `m.read` or `m.read.private` receipt in the room is at

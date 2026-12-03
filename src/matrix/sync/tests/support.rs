@@ -21,7 +21,6 @@ use crate::{
             persist::{PersistOptions, PersistOutcome, persist_event},
         },
         media::test_rig::with_matrix,
-        push::actions::evaluate_event,
         room_version::SupportedRoomVersion,
     },
     models::{
@@ -401,13 +400,6 @@ pub(super) async fn shared_room(world: &World) -> Room {
     let joined = world.join(&room, &world.bob.mxid).await;
     room.setup.push(joined);
     room
-}
-
-/// Runs the push evaluation job of `event_id` and returns how many rows it stored.
-pub(super) async fn push(world: &World, event_id: &str) -> usize {
-    evaluate_event(&world.state, event_id)
-        .await
-        .expect("the push evaluation runs")
 }
 
 /// Has `user` read up to `event_id` in `room` with an unthreaded receipt of `receipt_type`.
