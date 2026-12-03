@@ -177,6 +177,8 @@ async fn apply(room: &Room<'_>, join_event_id: &str, full: &StateMap) -> AppResu
     matrix_partial_state::complete_groups(&mut tx, room.id, groups, &missing).await?;
     add_to_current(&mut tx, room.id, &missing).await?;
     matrix_partial_state::finish(&mut tx, room.id).await?;
+    // Last, so that little can pass the position before the commit.
+    matrix_partial_state::record_completion(&mut *tx, room.id).await?;
     tx.commit().await?;
     Ok(())
 }

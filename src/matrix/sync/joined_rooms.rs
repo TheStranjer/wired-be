@@ -26,6 +26,10 @@
 //!   When the ignore list changed since `since`, every joined room is sent
 //!   afresh as a `limited` timeline with its state, so events of users who
 //!   were un-ignored appear and the client re-reads what it has.
+//! - A room whose partial state was completed in `(since.rooms, now.rooms]`
+//!   is sent the same way, as if newly joined: the members the resync added
+//!   are older than the client's position, so no delta would carry them
+//!   (Synapse's `un_partial_stated_room_stream`).
 //!
 //! Each room also carries a `summary` (member counts and heroes) when it is
 //! sent whole or its memberships or name changed. A device that loads
@@ -77,6 +81,7 @@ use crate::{
     models::{
         matrix_event::{self, MatrixEvent},
         matrix_event_stream::{StreamRange, last_gap, rooms_with_events},
+        matrix_partial_state::completed_between,
         matrix_receipt::rooms_read_between,
         matrix_room_state,
     },
@@ -91,7 +96,8 @@ enum Scope {
     Whole,
     /// The whole room, its timeline reported `limited` whatever its length.
     ///
-    /// Used when the ignore list changed: the room is a fresh view of itself.
+    /// Used when the ignore list changed or the room's partial state was
+    /// completed: the room is a fresh view of itself.
     Fresh,
 }
 
@@ -151,11 +157,15 @@ async fn plan_rooms(
         Scope::Changes
     };
     let after = position(since.rooms);
-    let changed: BTreeSet<String> =
-        rooms_with_events(&ctx.state.db, &candidates, after, position(ctx.now.rooms))
-            .await?
-            .into_iter()
-            .collect();
+    let up_to = position(ctx.now.rooms);
+    let changed: BTreeSet<String> = rooms_with_events(&ctx.state.db, &candidates, after, up_to)
+        .await?
+        .into_iter()
+        .collect();
+    let completed: BTreeSet<String> = completed_between(&ctx.state.db, &candidates, after, up_to)
+        .await?
+        .into_iter()
+        .collect();
     let receipts = (position(since.receipts), position(ctx.now.receipts));
     let read: BTreeSet<String> =
         rooms_read_between(&ctx.state.db, ctx.user_id, &candidates, receipts)
@@ -168,14 +178,18 @@ async fn plan_rooms(
             ctx.full_state
                 || refresh
                 || changed.contains(room_id)
+                || completed.contains(room_id)
                 || read.contains(room_id)
                 || extras.has(room_id)
         })
-        .map(|room_id| RoomPlan {
-            after: if refresh { 0 } else { after },
-            scope,
-            read_moved: read.contains(&room_id),
-            room_id,
+        .map(|room_id| {
+            let anew = refresh || completed.contains(&room_id);
+            RoomPlan {
+                after: if anew { 0 } else { after },
+                scope: if anew { Scope::Fresh } else { scope },
+                read_moved: read.contains(&room_id),
+                room_id,
+            }
         })
         .collect())
 }

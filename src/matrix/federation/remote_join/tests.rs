@@ -4,6 +4,7 @@ mod alias;
 mod chain;
 mod invited;
 mod partial;
+mod partial_sync;
 mod restricted;
 mod retry;
 mod support;

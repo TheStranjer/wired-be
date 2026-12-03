@@ -5,6 +5,8 @@
 //! `matrix_partial_state_servers` holds the `servers_in_room` of the join
 //! answer meanwhile, and `matrix_partial_state_pending` the events other
 //! servers pushed that the room's rules refused for want of those members.
+//! `matrix_partial_state_completed` keeps when each room was completed, as a
+//! position of the rooms stream, for `/sync` to send the room again.
 
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection, PgExecutor, PgPool};
@@ -45,6 +47,17 @@ const PENDING_SQL: &str = "SELECT id, origin, pdu FROM matrix_partial_state_pend
 
 /// [`forget_pending`]: drops one held-back event.
 const FORGET_PENDING_SQL: &str = "DELETE FROM matrix_partial_state_pending WHERE id = $1";
+
+/// [`record_completion`]: the position is a new value of the events' sequence.
+const RECORD_COMPLETION_SQL: &str = "INSERT INTO matrix_partial_state_completed
+       (room_id, stream_ordering)
+     VALUES ($1, nextval(pg_get_serial_sequence('matrix_events', 'stream_ordering')))
+ON CONFLICT (room_id) DO UPDATE SET stream_ordering = EXCLUDED.stream_ordering";
+
+/// [`completed_between`]: which of the rooms in `$1` were completed in `($2, $3]`.
+const COMPLETED_BETWEEN_SQL: &str = "SELECT room_id FROM matrix_partial_state_completed
+     WHERE room_id = ANY($1::text[]) AND stream_ordering > $2 AND stream_ordering <= $3
+  ORDER BY room_id";
 
 /// An event held back while a room's state was partial.
 #[derive(Clone, Debug, PartialEq, Eq, FromRow)]
@@ -288,6 +301,46 @@ pub async fn complete_groups(
     Ok(())
 }
 
+/// Records that the state of `room_id` was completed now, at a new position of the rooms stream.
+///
+/// The position comes from the sequence of `matrix_events.stream_ordering`,
+/// so it is after every position a sync has handed out, even when no event
+/// was stored since. Call it last in the transaction that completes the
+/// state, so little can pass it before the commit. A later completion of the
+/// same room replaces the position.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn record_completion<'e, E: PgExecutor<'e>>(executor: E, room_id: &str) -> AppResult<()> {
+    sqlx::query(RECORD_COMPLETION_SQL)
+        .bind(room_id)
+        .execute(executor)
+        .await
+        .map(drop)?;
+    Ok(())
+}
+
+/// The rooms of `room_ids` whose state was completed in the stream positions `(after, up_to]`.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn completed_between<'e, E: PgExecutor<'e>>(
+    executor: E,
+    room_ids: &[String],
+    after: i64,
+    up_to: i64,
+) -> AppResult<Vec<String>> {
+    let rooms = sqlx::query_scalar::<_, String>(COMPLETED_BETWEEN_SQL)
+        .bind(room_ids)
+        .bind(after)
+        .bind(up_to)
+        .fetch_all(executor)
+        .await?;
+    Ok(rooms)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -353,6 +406,60 @@ mod tests {
                 .await
                 .expect("reads"),
             "unknown"
+        );
+    }
+
+    #[tokio::test]
+    async fn completions_are_found_by_position_and_a_later_one_replaces_the_earlier() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let rooms = names(&[ROOM, "!other:remote.test", "!never:remote.test"]);
+
+        record_completion(db.pool(), ROOM).await.expect("records");
+        record_completion(db.pool(), "!other:remote.test")
+            .await
+            .expect("records");
+
+        let positions: Vec<i64> = sqlx::query_scalar(
+            "SELECT stream_ordering FROM matrix_partial_state_completed
+              ORDER BY stream_ordering",
+        )
+        .fetch_all(db.pool())
+        .await
+        .expect("reads");
+        let [first, second] = positions[..] else {
+            panic!("two completions: {positions:?}");
+        };
+        assert!(first < second, "each takes a new position");
+        assert_eq!(
+            completed_between(db.pool(), &rooms, first, second)
+                .await
+                .expect("reads"),
+            names(&["!other:remote.test"]),
+            "after the first position, up to the second"
+        );
+        assert_eq!(
+            completed_between(db.pool(), &names(&[ROOM]), 0, second)
+                .await
+                .expect("reads"),
+            names(&[ROOM]),
+            "only the rooms asked about"
+        );
+
+        record_completion(db.pool(), ROOM).await.expect("records");
+
+        assert!(
+            completed_between(db.pool(), &names(&[ROOM]), 0, second)
+                .await
+                .expect("reads")
+                .is_empty(),
+            "the earlier position is gone"
+        );
+        assert_eq!(
+            completed_between(db.pool(), &rooms, second, i64::MAX)
+                .await
+                .expect("reads"),
+            names(&[ROOM]),
+            "the room has the new one"
         );
     }
 
