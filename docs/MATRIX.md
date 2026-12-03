@@ -759,13 +759,16 @@ tests/api/
   redacted); missing prev events are fetched with one `get_missing_events`
   (`latest_events` is the PDU alone, `earliest_events` this server's forward
   extremities and the prevs it has, at most 10, persisted oldest first) and,
-  if still missing, the state at them is fetched (`state_ids`, `/event`) and
-  persisted as outliers, with the resolved state used as the state before
-  the PDU. A fetched event with its own missing prevs gets the state at once,
-  never another `get_missing_events`. Fetched events that are malformed for
-  the room version are dropped, and a fetched event that cannot be persisted
-  (or a dropped one) means the PDU is refused instead of asking for the
-  state; an outlier whose auth events are not stored is not persisted.
+  if still missing, the state at them is fetched (`state_ids`, then `/event`
+  or `state`, and the missing prev itself) and persisted as outliers, with the
+  resolved state used as the state before the PDU. A fetched event with its
+  own missing prevs gets the state at once, never another
+  `get_missing_events`. Fetched events that are malformed for the room version
+  are dropped, and one that cannot be persisted is left out; neither stops the
+  state being asked for. An event of that state that cannot be fetched alone,
+  or whose auth events are not stored, is left out too, and the auth rules
+  judge the PDU on the rest. The PDU is refused when the state itself cannot
+  be fetched.
   `/sync` marks a room `limited` when an event in its range follows a gap (a
   prev not stored as a live event), and starts the timeline at that event.
   Missing auth events are fetched with `event_auth`; then `persist_event`

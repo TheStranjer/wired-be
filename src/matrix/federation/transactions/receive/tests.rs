@@ -285,8 +285,8 @@ async fn a_big_gap_is_filled_through_the_state() {
         .collect();
     assert_eq!(
         methods,
-        ["POST", "GET", "GET"],
-        "missing events, state ids, the topic"
+        ["POST", "GET", "GET", "GET"],
+        "missing events, state ids, the topic, the prev the origin does not give"
     );
 }
 

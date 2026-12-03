@@ -9,13 +9,15 @@
 //! event whose own prevs are missing gets the room state at them instead of
 //! another `get_missing_events`, as in Synapse's `_process_pulled_event`.
 //!
-//! If prevs of the PDU are still missing, and nothing of the answer was
-//! dropped or failed to persist, the gap is too big for that: it asks for
-//! the room state at each missing prev (`state_ids`, then the events it does
-//! not have), persists those events as outliers, and gives the state before
-//! the PDU for the persist step to use, as the prev events cannot give it. If
-//! something was dropped or failed, the prevs may depend on it, so the PDU is
-//! refused and nothing is asked for the state.
+//! If prevs of the PDU are still missing, whether or not anything of the
+//! answer was dropped or failed to persist, it asks for the room state at
+//! each of them (`state_ids`, then the events of it, and the prev itself,
+//! that it does not have), persists those events as outliers, and gives the
+//! state before the PDU for the persist step to use, as the prev events
+//! cannot give it. An event that cannot be fetched on its own, or cannot be
+//! stored, is left out of that state, and the auth rules judge the PDU on
+//! what remains. The PDU is refused when the state itself cannot be fetched
+//! (`state_ids`, or `state` when many events are unknown).
 //!
 //! [`fill_auth`] fetches missing auth events, with their own auth chain, from
 //! the origin, and persists them as outliers. An outlier whose auth events
@@ -84,15 +86,6 @@ async fn missing_prevs(ctx: &Ctx<'_>, pdu: &Pdu) -> Result<Vec<String>, Ended> {
     Ok(missing.into_iter().collect())
 }
 
-/// How asking for the events in between went.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pulled {
-    /// Nothing was dropped, and every event that came was persisted (or none came).
-    Whole,
-    /// An event was dropped or could not be persisted, so the PDU's prevs may depend on it.
-    Lossy,
-}
-
 /// Makes the prev events of `pdu` known, and gives the state before it if they cannot be.
 ///
 /// `None` when every prev event has a state stored, so the persist step can
@@ -107,19 +100,12 @@ pub(super) async fn fill_prevs(
     if lacking.is_empty() {
         return Ok(None);
     }
-    let pulled = match fetching {
-        Fetching::Gap => fetch_missing_events(ctx, pdu, &lacking).await?,
-        Fetching::StateOnly => Pulled::Whole,
-    };
+    if fetching == Fetching::Gap {
+        fetch_missing_events(ctx, pdu, &lacking).await?;
+    }
     let missing = missing_prevs(ctx, pdu).await?;
     if missing.is_empty() {
         return Ok(None);
-    }
-    if pulled == Pulled::Lossy {
-        return Err(ended(
-            "missing_prev_events",
-            "the prev events are unavailable: events between were dropped",
-        ));
     }
     state_before(ctx, pdu, &missing).await.map(Some)
 }
@@ -142,16 +128,15 @@ async fn earliest_events(
     Ok(earliest)
 }
 
-/// Asks the origin for the events between this server's latest and `pdu`, and persists them.
+/// The events the origin has between this server's latest and `pdu`.
 ///
-/// A failed fetch is not an error: the state is tried next. An event that
-/// cannot be persisted is logged and left out, which makes the pull
-/// [`Pulled::Lossy`], as does an event the fetcher dropped as malformed.
-async fn fetch_missing_events(
+/// A failed fetch is not an error: it gives no events, and the state is tried
+/// next. How many events the fetcher dropped as malformed is logged.
+async fn request_missing_events(
     ctx: &Ctx<'_>,
     pdu: &Pdu,
     missing: &[String],
-) -> Result<Pulled, Ended> {
+) -> Result<Vec<Pdu>, Ended> {
     let earliest = earliest_events(ctx, pdu, missing).await?;
     let latest = [pdu.event_id.clone()];
     let request = MissingEvents {
@@ -170,15 +155,20 @@ async fn fetch_missing_events(
         Ok(found) => found,
         Err(error) => {
             warn!(room_id = ctx.room_id, event_id = %pdu.event_id, %error, "could not fetch the missing events");
-            return Ok(Pulled::Whole);
+            return Ok(Vec::new());
         }
     };
-    let mut pulled = if found.dropped == 0 {
-        Pulled::Whole
-    } else {
-        Pulled::Lossy
-    };
-    let mut events = found.events;
+    if found.dropped > 0 {
+        warn!(room_id = ctx.room_id, event_id = %pdu.event_id, dropped = found.dropped, "missing events were dropped as malformed");
+    }
+    Ok(found.events)
+}
+
+/// Asks the origin for the events between this server's latest and `pdu`, and persists them.
+///
+/// An event that cannot be persisted is logged and left out.
+async fn fetch_missing_events(ctx: &Ctx<'_>, pdu: &Pdu, missing: &[String]) -> Result<(), Ended> {
+    let mut events = request_missing_events(ctx, pdu, missing).await?;
     events.sort_by_key(|event| (event.depth, event.event_id.clone()));
     ctx.count(events.len());
     for event in events {
@@ -187,7 +177,6 @@ async fn fetch_missing_events(
         }
         let event_id = event.event_id.clone();
         if let Err(refusal) = accept(ctx, event, Fetching::StateOnly).await {
-            pulled = Pulled::Lossy;
             debug!(
                 room_id = ctx.room_id,
                 %event_id,
@@ -197,7 +186,7 @@ async fn fetch_missing_events(
             );
         }
     }
-    Ok(pulled)
+    Ok(())
 }
 
 /// The state before `pdu`: the states after its prev events, resolved.
@@ -239,8 +228,9 @@ async fn state_before(ctx: &Ctx<'_>, pdu: &Pdu, missing: &[String]) -> Result<St
 
 /// The room state after the event `prev`, which the origin has and this server lacks.
 ///
-/// Fetches the state events and auth chain this server does not have, and
-/// persists them as outliers.
+/// `state_ids` gives the state before `prev`, so `prev` is fetched too and,
+/// when it is a state event, added. The events this server does not have are
+/// persisted as outliers.
 async fn state_after(ctx: &Ctx<'_>, prev: &str) -> Result<StateMap, Ended> {
     let ids = ctx
         .matrix
@@ -251,21 +241,23 @@ async fn state_after(ctx: &Ctx<'_>, prev: &str) -> Result<StateMap, Ended> {
     let wanted: BTreeSet<&String> = ids.pdu_ids.iter().chain(&ids.auth_chain_ids).collect();
     let wanted: Vec<String> = wanted.into_iter().cloned().collect();
     fetch_unknown(ctx, prev, &wanted).await?;
-    state_map(ctx, &ids.pdu_ids).await
+    let mut after = ids.pdu_ids;
+    after.push(prev.to_owned());
+    state_map(ctx, &after).await
 }
 
-/// Fetches the events of `ids` this server lacks, as of the state after `prev`, as outliers.
+/// Fetches `prev` and the events of `ids` this server lacks, as outliers.
 ///
-/// A few are fetched one by one; many come with the whole state in one call.
+/// `ids` are the state and auth chain at `prev`. A few are fetched one by
+/// one; many come with the whole state in one call, and `prev`, which that
+/// call does not hold, on its own.
 async fn fetch_unknown(ctx: &Ctx<'_>, prev: &str, ids: &[String]) -> Result<(), Ended> {
-    let unknown = unstored(ctx, ids).await?;
-    if unknown.is_empty() {
-        return Ok(());
-    }
-    let fetcher = ctx.matrix.fetcher();
+    let mut single = unstored(ctx, ids).await?;
     let mut events = Vec::new();
-    if unknown.len() > SINGLE_FETCH_LIMIT {
-        let state = fetcher
+    if single.len() > SINGLE_FETCH_LIMIT {
+        let state = ctx
+            .matrix
+            .fetcher()
             .fetch_state(&ctx.destinations, ctx.room_id, prev, ctx.version)
             .await
             .map_err(|error| fetch_failed("the room state", &error))?;
@@ -274,19 +266,36 @@ async fn fetch_unknown(ctx: &Ctx<'_>, prev: &str, ids: &[String]) -> Result<(), 
                 .pdus
                 .into_iter()
                 .chain(state.auth_chain)
-                .filter(|event| unknown.contains(&event.event_id)),
+                .filter(|event| single.contains(&event.event_id)),
         );
-    } else {
-        for id in &unknown {
-            let event = fetcher
-                .fetch_event(&ctx.destinations, id, ctx.version)
-                .await
-                .map_err(|error| fetch_failed("a state event", &error))?;
-            events.push(event);
+        single.clear();
+    }
+    for id in unstored(ctx, &[prev.to_owned()]).await? {
+        if !single.contains(&id) {
+            single.push(id);
         }
     }
+    events.extend(fetch_each(ctx, &single).await);
     ctx.count(events.len());
     persist_outliers(ctx, events).await
+}
+
+/// The events of `ids`, fetched one by one; one that cannot be fetched is logged and left out.
+async fn fetch_each(ctx: &Ctx<'_>, ids: &[String]) -> Vec<Pdu> {
+    let fetcher = ctx.matrix.fetcher();
+    let mut events = Vec::new();
+    for id in ids {
+        let answer = fetcher
+            .fetch_event(&ctx.destinations, id, ctx.version)
+            .await;
+        match answer {
+            Ok(event) => events.push(event),
+            Err(error) => {
+                warn!(room_id = ctx.room_id, event_id = %id, %error, "could not fetch a state event");
+            }
+        }
+    }
+    events
 }
 
 /// Persists `events` as outliers, those that authorise others first.
@@ -322,15 +331,20 @@ async fn persist_outliers(ctx: &Ctx<'_>, mut events: Vec<Pdu>) -> Result<(), End
     Ok(())
 }
 
-/// The state map of the state events `ids`, which are stored; rejected events are left out.
+/// The state map of the state events among `ids`; a later one replaces an earlier one.
+///
+/// Events that are not stored, are of another room or are rejected are left out.
 async fn state_map(ctx: &Ctx<'_>, ids: &[String]) -> Result<StateMap, Ended> {
     let rows = read(matrix_event::get_many(&ctx.state.db, ids).await)?;
     let mut map = StateMap::new();
     for id in ids {
-        let row = rows
+        let Some(row) = rows
             .iter()
-            .find(|row| row.event_id == *id)
-            .ok_or_else(|| ended("error", &format!("the state event {id} is unavailable")))?;
+            .find(|row| row.event_id == *id && row.room_id == ctx.room_id)
+        else {
+            debug!(room_id = ctx.room_id, event_id = %id, "an event of the fetched state is unavailable");
+            continue;
+        };
         let Some(state_key) = &row.state_key else {
             continue;
         };

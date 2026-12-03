@@ -12,9 +12,9 @@
 //!    that does not match keeps the PDU in its redacted form.
 //! 4. Prev events this server lacks are filled in: first from
 //!    `get_missing_events` of the origin (`latest_events` is the PDU itself),
-//!    then, if some are still missing, from the room state at them. When
-//!    that first step dropped or could not persist an event, the PDU's prevs
-//!    may depend on it, so the PDU is refused instead of getting the state.
+//!    then, if some are still missing, from the room state at them, also when
+//!    that first step dropped or could not persist an event. The PDU is
+//!    refused only when the state itself cannot be fetched.
 //! 5. Auth events this server lacks are fetched from the origin, as outliers.
 //! 6. [`persist_event`](crate::matrix::events::persist::persist_event) runs the auth checks and stores the PDU: rejected, or
 //!    soft-failed, as the checks decide. In a room whose state is partial
