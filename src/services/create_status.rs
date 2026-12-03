@@ -134,6 +134,7 @@
 //! — the shared `{"error":"Record not found"}` — and only a target that is
 //! visible but not quotable is the 422 above.
 
+pub mod addressing;
 pub mod after_create;
 pub mod build;
 pub mod create;

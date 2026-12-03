@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::{
     CreateStatusParams, RenderedFields,
+    addressing::addressed_ids,
     create::quote_target,
     params::CheckedPoll,
     quote_fallback::fallback_paragraph,
@@ -203,6 +204,8 @@ async fn mentioned_users(
 /// is inserted) — and, for a conversation reply, the `direct` visibility
 /// forced, the participation's recipients merged into the mentions, and
 /// its thread recorded for the insert ([`apply_conversation_reply`]).
+/// A body's `to` list replaces the mentions, text and inherited alike,
+/// before a conversation reply's participants join.
 /// The checked body's poll comes back beside the row: it belongs to no
 /// `NewStatus` column, and both create arms hand it to `store_poll` on
 /// the insert's own transaction.
@@ -269,6 +272,9 @@ pub(crate) async fn prepared_new_status(
         new.in_reply_to_account_id = Some(parent.user_id);
         new.conversation_id = Some(parent.conversation_id);
         new.mentioned_user_ids = merged_mentions(&new.mentioned_user_ids, &inherited);
+    }
+    if let Some(to) = params.to.as_deref() {
+        new.mentioned_user_ids = addressed_ids(state, user.id, to).await?;
     }
     if let Some(participation) = participation {
         apply_conversation_reply(state, &participation, &mut new).await?;

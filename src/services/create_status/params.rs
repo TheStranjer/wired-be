@@ -118,6 +118,21 @@ pub struct CreateStatusParams {
     /// post stands on [`in_reply_to_id`](Self::in_reply_to_id) alone.
     #[serde(default)]
     pub in_reply_to_conversation_id: Option<String>,
+    /// Pleroma's explicit addressing: the nicknames the post is addressed to.
+    ///
+    /// Advertised as `pleroma_explicit_addressing`. Each entry is `nick` for
+    /// a local account or `nick@host` for a remote mirror, a leading `@`
+    /// tolerated, sent as a JSON array or `to[]` form keys. Present, it
+    /// replaces every mention the post would otherwise link, the text's own
+    /// and a reply's auto-mentions alike, with the accounts it names in its
+    /// order: an unknown nickname is skipped, the poster never addresses
+    /// themselves, each account counts once, and only the first
+    /// `MAX_ADDRESSED` entries are read. An empty list addresses nobody. The
+    /// text is not modified (its `@` links still render), and a conversation
+    /// reply's participants still join afterwards. Absent or null keeps the
+    /// text-and-parent mentions.
+    #[serde(default)]
+    pub to: Option<Vec<String>>,
     /// The ids of the poster's own unposted uploads this status carries,
     /// in the order they want them to render — decision 10's id-array:
     /// JSON's `["a","b"]` or the form's `media_ids[]=a&media_ids[]=b`,
@@ -345,6 +360,18 @@ mod tests {
             Some("01934567-89ab-7cde-f012-3456789abcde"),
             "id text is stored as written"
         );
+    }
+
+    #[test]
+    fn the_to_parameter_deserializes_as_a_list_of_names() {
+        let listed = params(json!({"status": "x", "to": ["a", "b@c.example"]}));
+        assert_eq!(
+            listed.to,
+            Some(vec!["a".to_owned(), "b@c.example".to_owned()]),
+            "the names arrive as written, in order"
+        );
+        let absent = params(json!({"status": "x"}));
+        assert_eq!(absent.to, None, "no key keeps the default addressing");
     }
 
     #[test]

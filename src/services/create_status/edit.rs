@@ -127,6 +127,7 @@ fn merged_body(row: &status::Status, params: &EditStatusParams) -> CreateStatusP
         expires_in: None,
         in_reply_to_id: None,
         in_reply_to_conversation_id: None,
+        to: None,
         poll: params.poll.clone(),
         media_ids: None,
         scheduled_at: None,
