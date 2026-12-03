@@ -186,6 +186,7 @@ mod tests {
             room_id: "!room:remote.test".to_owned(),
             via: Vec::new(),
             alias_server: None,
+            named_by_client: false,
             content: serde_json::from_value(json!({
                 "membership": "join",
                 "displayname": "Bob",

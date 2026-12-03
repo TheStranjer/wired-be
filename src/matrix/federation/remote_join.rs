@@ -42,10 +42,12 @@
 //!
 //! A restricted room's resident server may answer `make_join` or `send_join`
 //! with 400 `M_UNABLE_TO_AUTHORISE_JOIN` or `M_UNABLE_TO_GRANT_JOIN`. That
-//! is not a refusal: the next server is tried, and the servers that have a
-//! member in a room the join rules allow, and the user is in, are added to
-//! the list (module `restricted`). A user who is in none of those rooms is
-//! told 403 `M_FORBIDDEN` at once.
+//! is not a refusal: the next server is tried. When the client named servers,
+//! only those it named are tried after that, as in Synapse (not the room ID's
+//! server). When it named none, the servers that have a member in a room the
+//! join rules allow, and the user is in, are added to the list (module
+//! `restricted`), and a user who is in none of those rooms is told 403
+//! `M_FORBIDDEN` at once.
 //!
 //! One `info` event (`room_id`, `servers_tried`, `state_events`,
 //! `auth_chain_events` and `elapsed_ms`) ends a successful join.
@@ -100,6 +102,11 @@ pub struct RemoteJoin {
     pub via: Vec<String>,
     /// The server of the alias the client joined by, if it used one.
     pub alias_server: Option<String>,
+    /// Whether the client's `via` or alias lookup named a server other than this one.
+    ///
+    /// Then a server that cannot authorise a restricted join is followed only
+    /// by the servers of `via` and `alias_server`.
+    pub named_by_client: bool,
     /// The content of the join event: membership, display name, avatar, reason.
     pub content: Map<String, Value>,
 }
@@ -112,6 +119,11 @@ impl RemoteJoin {
     #[must_use]
     pub fn candidate_servers(&self, own: &str) -> Vec<String> {
         candidate_servers(&self.room_id, &self.via, self.alias_server.as_deref(), own)
+    }
+
+    /// Whether `server` is one of `via` or the alias's.
+    fn names(&self, server: &str) -> bool {
+        self.alias_server.as_deref() == Some(server) || self.via.iter().any(|via| via == server)
     }
 
     /// The key that makes two requests for the same join one job.
@@ -270,6 +282,29 @@ async fn run_shared(state: &AppState, join: &RemoteJoin) -> Result<String, Matri
     .await
 }
 
+/// Changes which `servers` are left after `asked` could not authorise the join.
+///
+/// A client that named servers gets only those; otherwise the list is widened,
+/// once, by [`restricted::more_servers`].
+///
+/// # Errors
+///
+/// As [`restricted::more_servers`].
+async fn after_restricted(
+    state: &AppState,
+    join: &RemoteJoin,
+    servers: &mut Servers,
+    asked: &str,
+) -> Result<(), MatrixError> {
+    if join.named_by_client {
+        servers.keep_untried(|next| join.names(next));
+    } else if servers.first_widening() {
+        let more = restricted::more_servers(state, join, asked).await?;
+        servers.insert_next(more);
+    }
+    Ok(())
+}
+
 /// Tries each candidate server in turn until one gives the room.
 async fn run(
     state: &AppState,
@@ -305,10 +340,7 @@ async fn run(
             }
             Err(Failure::Restricted(reason)) => {
                 skipped(join, &server, servers_tried, &reason);
-                if servers.first_widening() {
-                    let more = restricted::more_servers(state, join, &server).await?;
-                    servers.insert_next(more);
-                }
+                after_restricted(state, join, &mut servers, &server).await?;
             }
             Err(Failure::Next(reason)) => skipped(join, &server, servers_tried, &reason),
         }

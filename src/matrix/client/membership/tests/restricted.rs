@@ -178,7 +178,7 @@ async fn an_allowed_room_this_server_is_not_in_answers_403() {
 }
 
 /// Records that `user_id` is joined to the room `room`, as this server's copy of it holds.
-async fn copy_membership(state: &AppState, room: &str, user_id: &str) {
+pub(super) async fn copy_membership(state: &AppState, room: &str, user_id: &str) {
     sqlx::query(
         "INSERT INTO matrix_memberships
            (room_id, user_id, membership, event_id, stream_ordering, sender)

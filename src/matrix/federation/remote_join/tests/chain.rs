@@ -265,6 +265,7 @@ async fn a_v12_chain_that_omits_the_create_event_of_the_state_is_stored_in_auth_
         room_id: room.room_id.clone(),
         via: vec![mock.destination.clone()],
         alias_server: None,
+        named_by_client: false,
         content: serde_json::from_value(json!({"membership": "join", "displayname": "Bob"}))
             .expect("an object"),
     };

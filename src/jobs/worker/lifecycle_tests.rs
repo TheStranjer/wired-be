@@ -212,6 +212,36 @@ async fn idle_poll_interval_is_honoured_for_work_enqueued_while_idle() {
 }
 
 #[tokio::test]
+async fn a_wake_ends_the_idle_wait() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let first = enqueue(&pool, test_job("greet"))
+        .await
+        .unwrap()
+        .expect("the job inserts");
+    let mut registry = JobRegistry::new();
+    registry.register("greet", ok_handler);
+    let state = app_state(&pool);
+    let wake = Arc::clone(&state.job_wake);
+    // An interval no test would sit through: only the wake can get the
+    // second job claimed once the worker has gone idle.
+    let worker = Worker::new(state, Arc::new(registry), vec!["test".to_owned()], 1)
+        .with_idle_poll_interval(Duration::from_mins(60));
+
+    worker
+        .run(async move {
+            wait_for_state(&pool, first.id, "completed").await;
+            let late = enqueue(&pool, test_job("greet"))
+                .await
+                .unwrap()
+                .expect("the follow-up job inserts");
+            wake.notify_one();
+            wait_for_state(&pool, late.id, "completed").await;
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn sweep_leaves_fresh_locks_alone() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let pool = db.pool().clone();

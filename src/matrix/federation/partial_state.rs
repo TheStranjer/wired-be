@@ -135,7 +135,9 @@ pub async fn queue_resync(state: &AppState, room_id: &str, join_event_id: &str) 
         max_attempts: Some(MAX_ATTEMPTS),
         unique_key: Some(&unique_key),
     };
-    enqueue(&state.db, job).await.map(drop)
+    let _queued = enqueue(&state.db, job).await?;
+    state.job_wake.notify_one();
+    Ok(())
 }
 
 /// The handler of [`KIND_RESYNC`]: completes the state of one room.

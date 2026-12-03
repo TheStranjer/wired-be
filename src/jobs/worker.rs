@@ -5,7 +5,7 @@ use std::{future::Future, sync::Arc, time::Duration};
 
 use sqlx::PgPool;
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore},
     time::{Instant, MissedTickBehavior, interval_at, sleep},
 };
 use tracing::{debug, error, info, warn};
@@ -44,7 +44,8 @@ const _: () = assert!(
 /// handler on a task of its own; a [`Semaphore`] of `concurrency` permits
 /// bounds how many handlers run at once. Nothing due costs a sleep of
 /// [`idle_poll_interval`](Self::with_idle_poll_interval) that the shutdown
-/// future interrupts at any time, expired locks are swept every minute,
+/// future interrupts at any time and [`AppState::job_wake`] cuts short,
+/// expired locks are swept every minute,
 /// and once the shutdown future resolves the worker stops claiming and
 /// returns only after every in-flight job has reached a terminal state.
 #[derive(Debug)]
@@ -115,10 +116,11 @@ impl Worker {
         rescuer.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut shutdown = Box::pin(shutdown);
         // The idle wait lives here, not inside a claim: `waiting` gates the
-        // permit arm, and the pinned sleep is an arm of its own, so a
+        // permit arm, and the pinned wait is an arm of its own, so a
         // shutdown (or a rescuer tick) lands while the worker is idle
         // instead of after the interval has run its course.
-        let mut idle = Box::pin(sleep(idle_poll_interval));
+        let wake = Arc::clone(&state.job_wake);
+        let mut idle = Box::pin(idle_wait(&wake, idle_poll_interval));
         let mut waiting = false;
         let mut draining = false;
         while !draining {
@@ -142,7 +144,7 @@ impl Worker {
                 }
             }
             if go_idle {
-                idle.as_mut().reset(Instant::now() + idle_poll_interval);
+                idle.set(idle_wait(&wake, idle_poll_interval));
                 waiting = true;
             }
         }
@@ -153,6 +155,16 @@ impl Worker {
         if let Ok(_all) = semaphore.acquire_many_owned(slots).await {
             debug!("all in-flight jobs finished");
         }
+    }
+}
+
+/// Waits for `interval`, or less when `wake` is notified.
+///
+/// A notification sent while nobody waited ends the next wait at once.
+async fn idle_wait(wake: &Notify, interval: Duration) {
+    tokio::select! {
+        () = sleep(interval) => {}
+        () = wake.notified() => {}
     }
 }
 

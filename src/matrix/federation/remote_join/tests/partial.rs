@@ -352,6 +352,9 @@ async fn a_resync_is_queued_once_per_room() {
         .await
         .expect("reads");
     assert_eq!(queued_jobs, 1, "the second is the same job");
+    tokio::time::timeout(Duration::from_secs(5), rig.state.job_wake.notified())
+        .await
+        .expect("the job worker is woken, not left to its next poll");
 }
 
 #[tokio::test]
