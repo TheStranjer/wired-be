@@ -103,7 +103,13 @@ async fn reject_through(
                 .map_err(|error| AppError::Internal(format!("no local leave event: {error}")))?
         }
     };
-    record_rejection(state, invite, &pdu).await?;
+    let departure = OutOfBandLeave {
+        room_id: &invite.room_id,
+        user_id: &invite.user_id,
+        sender: &invite.user_id,
+        pdu: &pdu,
+    };
+    record_leave(state, &departure).await?;
     matrix.notifier.notify(Wakeup {
         users: vec![invite.user_id.clone()],
         rooms: Vec::new(),
@@ -111,20 +117,47 @@ async fn reject_through(
     Ok(())
 }
 
-/// Stores the leave `pdu` of the invited user, makes it their membership and drops the invite.
+/// A leave that ends a local user's invite to, or knock on, a room this server is not in.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::matrix::federation) struct OutOfBandLeave<'a> {
+    /// The room.
+    pub(in crate::matrix::federation) room_id: &'a str,
+    /// The local user who leaves.
+    pub(in crate::matrix::federation) user_id: &'a str,
+    /// Who sent the leave: the user, or the inviter rescinding their invite.
+    pub(in crate::matrix::federation) sender: &'a str,
+    /// The leave event.
+    pub(in crate::matrix::federation) pdu: &'a Pdu,
+}
+
+/// Stores a leave, makes it the user's membership and drops the invite or knock.
 ///
 /// The event is held as an outlier: this server has no state of the room to
-/// place it in. The three writes commit together.
-async fn record_rejection(state: &AppState, invite: &RemoteInvite, pdu: &Pdu) -> AppResult<()> {
+/// place it in. The writes commit together.
+///
+/// # Errors
+///
+/// [`AppError::Internal`] when the event is not JSON; any database failure
+/// arrives as [`AppError::Database`].
+pub(in crate::matrix::federation) async fn record_leave(
+    state: &AppState,
+    leave: &OutOfBandLeave<'_>,
+) -> AppResult<()> {
+    let OutOfBandLeave {
+        room_id,
+        user_id,
+        sender,
+        pdu,
+    } = *leave;
     let event_json = serde_json::to_value(&pdu.json)
         .map_err(|err| AppError::Internal(format!("the leave event is not JSON: {err}")))?;
     let mut tx = state.db.begin().await?;
     let new = NewMatrixEvent {
         event_id: &pdu.event_id,
-        room_id: &invite.room_id,
+        room_id,
         kind: MEMBER,
-        state_key: Some(&invite.user_id),
-        sender: &invite.user_id,
+        state_key: Some(user_id),
+        sender,
         origin_server_ts: event_json
             .get("origin_server_ts")
             .and_then(Value::as_i64)
@@ -141,14 +174,14 @@ async fn record_rejection(state: &AppState, invite: &RemoteInvite, pdu: &Pdu) ->
     let _stored = matrix_event::insert(&mut tx, &new).await?;
     let slot = StateChange {
         kind: MEMBER,
-        state_key: &invite.user_id,
+        state_key: user_id,
         event_id: Some(&pdu.event_id),
     };
-    apply_current_state_delta(&mut tx, &invite.room_id, &[slot]).await?;
-    matrix_invite_room_state::delete(&mut *tx, &invite.room_id, &invite.user_id)
+    apply_current_state_delta(&mut tx, room_id, &[slot]).await?;
+    matrix_invite_room_state::delete(&mut *tx, room_id, user_id)
         .await
         .map(drop)?;
-    matrix_knock_room_state::delete(&mut *tx, &invite.room_id, &invite.user_id)
+    matrix_knock_room_state::delete(&mut *tx, room_id, user_id)
         .await
         .map(drop)?;
     tx.commit().await?;
