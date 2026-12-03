@@ -1,10 +1,11 @@
 //! Client API user directory: `POST /v3/user_directory/search`.
 //!
 //! Finds people to invite or message (client-server spec, "User directory").
-//! The searchable users are every live local account with a Matrix identity
-//! and the remote users who share a joined room with the searcher; see
-//! [`matrix_user_directory`] for how a term matches and how results are
-//! ordered. The body is `search_term` and an optional `limit` (default 10, at
+//! The searchable users are those who share a joined room with the searcher
+//! or are in a public or world-readable room;
+//! `MATRIX_USER_DIRECTORY_SEARCH_ALL_USERS` adds every other live local
+//! account. See [`matrix_user_directory`] for how a term matches and how
+//! results are ordered. The body is `search_term` and an optional `limit` (default 10, at
 //! most 50); the answer is `{"limited": bool, "results": [...]}` where
 //! `limited` says more users matched than were returned.
 //!
@@ -78,6 +79,7 @@ async fn search(
             searcher: caller.user_id.as_str(),
             term: &body.search_term,
             limit: fetch,
+            all_local_users: state.config.matrix.user_directory_search_all_users.get(),
         },
     )
     .await?;

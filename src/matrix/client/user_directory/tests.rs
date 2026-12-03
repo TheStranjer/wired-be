@@ -40,10 +40,14 @@ struct Signed {
     bearer: String,
 }
 
-/// Test state with the rate limiter off.
+/// Test state with the rate limiter off, searching every local user.
+///
+/// The tests here are about matching and ordering; who is visible through
+/// rooms is tested with the model and over the whole router.
 fn quiet_state(pool: &PgPool) -> AppState {
     app_state_with(pool, |config: &mut Config| {
         config.rate_limit.enabled = Toggle::new(false);
+        config.matrix.user_directory_search_all_users = Toggle::new(true);
     })
 }
 
@@ -543,6 +547,7 @@ async fn the_server_notices_account_is_not_in_the_directory() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = app_state_with(db.pool(), |config: &mut Config| {
         config.rate_limit.enabled = Toggle::new(false);
+        config.matrix.user_directory_search_all_users = Toggle::new(true);
         config.matrix.server_notices = Some(crate::config::ServerNoticesConfig {
             localpart: "dir_notices".to_owned(),
             display_name: "Dir Notices Desk".to_owned(),
