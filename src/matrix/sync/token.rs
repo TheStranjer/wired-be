@@ -237,10 +237,16 @@ struct Source {
     max_sql: &'static str,
 }
 
-/// The rooms stream: the highest `matrix_events.stream_ordering`.
+/// The rooms stream: the highest `matrix_events.stream_ordering` or partial-state completion.
+///
+/// A completion takes its position from the events' sequence without storing
+/// an event, so it counts here for a sync to reach it.
 const ROOMS_SOURCE: Source = Source {
     table: "matrix_events",
-    max_sql: "SELECT COALESCE(MAX(stream_ordering), 0)::bigint FROM matrix_events",
+    max_sql: "SELECT GREATEST(
+        (SELECT COALESCE(MAX(stream_ordering), 0) FROM matrix_events),
+        (SELECT COALESCE(MAX(stream_ordering), 0) FROM matrix_partial_state_completed)
+    )::bigint",
 };
 
 /// The typing stream: the highest `matrix_typing.stream_id`.
@@ -352,7 +358,7 @@ impl StreamPositions {
         })
     }
 
-    /// The highest `matrix_events.stream_ordering`; 0 before that table exists.
+    /// The highest position of the rooms stream; 0 before the events table exists.
     async fn rooms(conn: &mut PgConnection) -> Result<u64, sqlx::Error> {
         max_position(conn, Some(ROOMS_SOURCE)).await
     }
@@ -672,6 +678,19 @@ mod tests {
             StreamToken::default(),
             "other streams are still 0"
         );
+    }
+
+    #[tokio::test]
+    async fn rooms_counts_a_partial_state_completion() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        crate::models::matrix_partial_state::record_completion(pool, "!room:test")
+            .await
+            .unwrap();
+
+        let token = StreamPositions::current(pool).await.unwrap();
+
+        assert!(token.rooms > 0, "the completion's position, with no event");
     }
 
     #[tokio::test]

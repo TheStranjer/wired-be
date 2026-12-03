@@ -18,13 +18,17 @@
 //!    (held in `matrix_partial_state_pending`) go through the receiving
 //!    pipeline again.
 //!
+//! The transaction of step 3 also records the completion as a position of the
+//! rooms stream, so `/sync` sends the room whole to clients that have only
+//! the partial state, and the room's local members are woken after it.
+//!
 //! One resync runs per room at a time and a bounded number overall: it takes
 //! the room's claim and a permit of [`Backfills`](super::backfill::Backfills),
 //! which is sized by `MATRIX_STATE_RES_CONCURRENCY`. A failure retries the job
 //! with backoff; what was fetched is stored, so a retry fetches the rest.
 //!
-//! While the state is partial, sending in the room works, `/sync` is
-//! unchanged, federation fan-out goes to the room's servers (the joined ones
+//! While the state is partial, sending in the room works, `/sync` shows the
+//! members known so far, federation fan-out goes to the room's servers (the joined ones
 //! and those the join named), and `/members` and `/joined_members` wait up to
 //! [`MEMBERS_WAIT`] for the resync ([`wait_for_resync`]). A local join of a
 //! restricted room waits for the replay of the held-back events too

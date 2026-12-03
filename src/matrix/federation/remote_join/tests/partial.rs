@@ -61,7 +61,7 @@ fn members(rig: &Rig, count: usize) -> Vec<Value> {
 /// Makes the mock answer `state_ids` and, for each of `served`, `/event/{id}`.
 ///
 /// The state is the room's, the join and every one of `all`.
-fn serve_resync(rig: &Rig, mock: &Mock, join_id: &str, all: &[Value], served: &[Value]) {
+pub(super) fn serve_resync(rig: &Rig, mock: &Mock, join_id: &str, all: &[Value], served: &[Value]) {
     let mut pdu_ids: Vec<String> = rig.room.state().iter().map(id_of).collect();
     pdu_ids.push(join_id.to_owned());
     pdu_ids.extend(all.iter().map(id_of));
