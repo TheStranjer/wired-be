@@ -1,5 +1,6 @@
 //! Tests of `GET /v1/rooms/{roomId}/hierarchy`, through the create, state and hierarchy routers.
 
+mod depth_first;
 mod remote;
 
 use axum::{
@@ -215,7 +216,7 @@ async fn join(state: &AppState, room: &str, who: &Signed) {
 }
 
 #[tokio::test]
-async fn a_two_level_space_lists_its_rooms_breadth_first() {
+async fn a_two_level_space_lists_its_rooms_in_order() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let state = quiet_state(db.pool());
     let alice = signed(db.pool(), &state, "hi_alice").await;

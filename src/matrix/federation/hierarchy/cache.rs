@@ -1,8 +1,9 @@
 //! What other servers told us of rooms in a space tree, kept for five minutes.
 //!
 //! A client walking a space asks for the same remote rooms page after page,
-//! and many clients walk the same spaces. The answers (and the fact that no
-//! server gave a room) are kept by room ID until [`TTL_MS`] has passed.
+//! and many clients walk the same spaces. The answers (and the fact that a
+//! room could not be had, see `outbound`) are kept by room ID until [`TTL_MS`]
+//! has passed.
 
 use std::{
     collections::HashMap,

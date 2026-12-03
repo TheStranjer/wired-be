@@ -6,8 +6,10 @@
 //! answers. The `room` it gets is the room's summary; each of its `children`
 //! that the room's `children_state` names, with its own `children_state`, is
 //! kept too, so the walk's next step needs no new request. A room named in
-//! `inaccessible_children` is kept as not available. Answers and failures are
-//! cached for five minutes (module `cache`).
+//! `inaccessible_children` is kept as not available. Answers are cached for
+//! five minutes (module `cache`), and so is a failure to get any answer. A
+//! refusal (a 4xx) is not: the server may allow the room as soon as it learns
+//! of a membership, and the next walk must see that.
 //!
 //! What a server sends is trusted for nothing but those fields: the summary
 //! handed to clients holds only the fields of the spec, each of the type it
@@ -69,15 +71,23 @@ pub async fn fetch_remote_hierarchy(
             Known::Nothing => None,
         };
     }
+    let mut refused = false;
     for server in candidates(room_id, via, client.server_name()) {
-        let Some(answer) = ask(client, &server, room_id).await else {
-            continue;
+        let room = match ask(client, &server, room_id).await {
+            Asked::Answered(answer) => keep(client, room_id, &answer),
+            Asked::Refused => {
+                refused = true;
+                None
+            }
+            Asked::Failed => None,
         };
-        if let Some(room) = keep(client, room_id, &answer) {
-            return Some(room);
+        if room.is_some() {
+            return room;
         }
     }
-    cache.put(room_id, client.now_ms(), Known::Nothing);
+    if !refused {
+        cache.put(room_id, client.now_ms(), Known::Nothing);
+    }
     None
 }
 
@@ -93,19 +103,33 @@ fn candidates(room_id: &str, via: &[String], own: &str) -> Vec<String> {
     servers
 }
 
-/// `GET`s the hierarchy of `room_id` from `server`, if it answers with an object.
-async fn ask(client: &FederationClient, server: &str, room_id: &str) -> Option<Value> {
+/// What came of asking one server for a room.
+enum Asked {
+    /// It answered with an object.
+    Answered(Value),
+    /// It is up and said no (a 4xx).
+    Refused,
+    /// It gave no usable answer.
+    Failed,
+}
+
+/// `GET`s the hierarchy of `room_id` from `server`.
+async fn ask(client: &FederationClient, server: &str, room_id: &str) -> Asked {
     let path = format!("{V1}/hierarchy/{}", encode(room_id));
     let options = CallOptions::default().with_timeout(ASK_TIMEOUT);
     match client.get_json_with(server, &path, &options).await {
-        Ok(answer) if answer.is_object() => Some(answer),
+        Ok(answer) if answer.is_object() => Asked::Answered(answer),
         Ok(_) => {
             debug!(server, room_id, "a hierarchy answer was not an object");
-            None
+            Asked::Failed
         }
         Err(error) => {
             debug!(server, room_id, error = %error, "a server did not give a hierarchy");
-            None
+            if error.is_live_answer() {
+                Asked::Refused
+            } else {
+                Asked::Failed
+            }
         }
     }
 }

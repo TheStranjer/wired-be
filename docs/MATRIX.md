@@ -608,12 +608,15 @@ tests/api/
 - **`federation/hierarchy.rs`.** Space trees across servers. Inbound
   `GET /v1/hierarchy/{roomId}?suggested_only=` answers `{room, children,
   inaccessible_children}` for one room, with the summaries of the client
-  hierarchy endpoint; a server sees a room it has a member in and every public
-  or restricted room, and anything else is 404. Outbound
+  hierarchy endpoint; a server sees a public, knockable or world-readable
+  room, one it has a member joined or invited in, and a restricted room when it
+  has a joined member in one of the allowed rooms (by our state), and anything
+  else is 404. The client walk is depth-first. Outbound
   `fetch_remote_hierarchy(state, room_id, via)` is what the client walk calls
   for a child this server is not in: it asks the `via` servers (then the room
   ID's server), merges the answer's room and children into the walk, and keeps
-  answers and failures for five minutes (`FederationClient::hierarchy_cache`).
+  answers for five minutes (`FederationClient::hierarchy_cache`). A failure to
+  get any answer is kept too, but a refusal (4xx) is asked again.
   A remote restricted room is shown to a user who is joined to one of its
   `allowed_room_ids`, by our copy of that room.
 - **`federation/remote_join/restricted.rs`.** A resident server that answers
