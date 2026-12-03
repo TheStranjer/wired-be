@@ -7,15 +7,16 @@
 //! - An initial sync, a room the user joined since `since` and `full_state`
 //!   send the room whole: the newest events up to the filter's `limit` as the
 //!   timeline (`limited` when there are older ones, with a `prev_batch` to
-//!   page back from) and the room's state at the start of the timeline, less
-//!   the events of the timeline. A room joined since `since` is also `limited`
-//!   when the user may see an earlier event the timeline leaves out, whatever
-//!   the timeline filter dropped, since the client has none of its history.
+//!   page back from) and the room's state at the start of the timeline and at
+//!   the end of the range, less the events of the timeline. A room joined since
+//!   `since` is also `limited` when the user may see an earlier event the
+//!   timeline leaves out, whatever the timeline filter dropped, since the
+//!   client has none of its history.
 //! - An incremental sync sends the rooms that gained events in
-//!   `(since.rooms, now.rooms]`: those events as the timeline, and the state
-//!   changes between the state at `since` and the start of the timeline. A
-//!   room whose timeline, state delta, ephemeral events and account data are
-//!   all empty is left out.
+//!   `(since.rooms, now.rooms]`: those events as the timeline, and that state
+//!   less also the state at `since` (see the `state` submodule). A room whose
+//!   timeline, state delta, ephemeral events and account data are all empty is
+//!   left out.
 //! - When one of those events follows a gap (a prev event this server does
 //!   not have, see [`last_gap`]), the timeline
 //!   starts at the newest such event, is `limited`, and its `prev_batch`
@@ -36,7 +37,8 @@
 //! members lazily is not sent a member it already has again, and gets the
 //! member events of the summary's heroes in the `state` (see the `lazy`
 //! submodule). The `state` also holds the changes of events the timeline
-//! filter skipped, which the timeline does not carry.
+//! filter skipped or of another fork of the DAG, which the timeline does not
+//! carry.
 //!
 //! Events carry `unsigned.transaction_id` when the requesting device sent
 //! them.
