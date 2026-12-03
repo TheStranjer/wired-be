@@ -5,8 +5,9 @@
 //! logging of each request/response, CORS following Pleroma's `cors_plug`
 //! (not applied under `/_matrix`, whose routers carry the Matrix spec's own
 //! CORS headers, see `crate::matrix::cors`),
-//! a 30 s request timeout answered with 408, and a 16 MiB request body limit
-//! answered with 413. Logging never emits the `Authorization` header, the
+//! a request timeout answered with 408 (30 s, or 120 s under `/_matrix` and
+//! `/_synapse`, whose long-polls and federation waits run longer), and a 16 MiB
+//! request body limit answered with 413. Logging never emits the `Authorization` header, the
 //! value of a secret query parameter (`access_token`, `mfa_token`, `code`,
 //! `state`, `token`), or the secret segment of a password-reset,
 //! or email-confirmation path.
@@ -35,7 +36,41 @@ use tracing::{Level, Span, info_span};
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 /// How long a request may run before the server answers 408 Request Timeout.
+///
+/// Requests under `/_matrix` and `/_synapse` get [`MATRIX_REQUEST_TIMEOUT`]
+/// instead.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// [`REQUEST_TIMEOUT`] for the requests under `/_matrix` and `/_synapse`.
+///
+/// The Matrix APIs hold requests open on purpose (the `/sync` long-poll, a
+/// remote join, the member list of a resyncing room, an app-service ping) and
+/// do slow work for other servers (`send_join` of a big room, `/send`). Every
+/// such wait must end at least 10 s before this limit, so that its own answer
+/// is sent; the build fails otherwise.
+pub const MATRIX_REQUEST_TIMEOUT: Duration = Duration::from_mins(2);
+
+/// Fails the build unless the Matrix waits end well before [`MATRIX_REQUEST_TIMEOUT`].
+#[cfg(feature = "matrix")]
+const _: () = {
+    use crate::matrix::{
+        appservice::ping::PING_TIMEOUT,
+        federation::{partial_state::MEMBERS_WAIT, remote_join::JOIN_WAIT},
+        sync::request::MAX_TIMEOUT,
+    };
+
+    let latest = MATRIX_REQUEST_TIMEOUT.as_secs().saturating_sub(10);
+    assert!(
+        MAX_TIMEOUT.as_secs() <= latest,
+        "the /sync wait is too long"
+    );
+    assert!(JOIN_WAIT.as_secs() <= latest, "the join wait is too long");
+    assert!(
+        MEMBERS_WAIT.as_secs() <= latest,
+        "the members wait is too long"
+    );
+    assert!(PING_TIMEOUT.as_secs() <= latest, "the ping is too long");
+};
 
 /// How long clients may cache a CORS preflight answer, the 86400 seconds of
 /// Pleroma's `cors_plug`.
@@ -43,6 +78,9 @@ pub const CORS_MAX_AGE: Duration = Duration::from_hours(24);
 
 /// The path prefix of the Matrix routes, which have their own CORS policy.
 const MATRIX_PREFIX: &str = "/_matrix";
+
+/// The path prefix of the Synapse-compatible admin routes.
+const SYNAPSE_PREFIX: &str = "/_synapse";
 
 /// Query parameters whose value must never reach the log: the bearer token
 /// the streaming API accepts, the MFA challenge token, and the OAuth callback
@@ -65,10 +103,7 @@ const REDACTED: &str = "[redacted]";
 pub fn apply(router: Router) -> Router {
     router
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            REQUEST_TIMEOUT,
-        ))
+        .layer(from_fn(timeout_by_path))
         .layer(from_fn(cors_except_matrix))
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(
@@ -114,10 +149,34 @@ fn cors_layer() -> CorsLayer {
 /// The application's CORS policy, built once for [`cors_except_matrix`].
 static APP_CORS: LazyLock<CorsLayer> = LazyLock::new(cors_layer);
 
+/// Whether `path` is `prefix` or below it, comparing whole segments.
+fn is_under(path: &str, prefix: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// Whether `path` is under `/_matrix`, whose routes carry their own CORS policy.
 fn is_matrix_path(path: &str) -> bool {
-    path.strip_prefix(MATRIX_PREFIX)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    is_under(path, MATRIX_PREFIX)
+}
+
+/// How long a request for `path` may run.
+fn timeout_for(path: &str) -> Duration {
+    if is_matrix_path(path) || is_under(path, SYNAPSE_PREFIX) {
+        MATRIX_REQUEST_TIMEOUT
+    } else {
+        REQUEST_TIMEOUT
+    }
+}
+
+/// Answers 408 to a request that outruns the limit of its path (see [`timeout_for`]).
+async fn timeout_by_path(request: Request<Body>, next: Next) -> Response {
+    let limit = timeout_for(request.uri().path());
+    TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, limit)
+        .layer(next)
+        .oneshot(request)
+        .await
+        .unwrap_or_else(|never| match never {})
 }
 
 /// Applies the application's CORS policy to everything except `/_matrix`.
@@ -463,6 +522,56 @@ mod tests {
             StatusCode::REQUEST_TIMEOUT,
             "a stalled handler is cut off"
         );
+    }
+
+    /// The status of a GET of `path` whose handler answers 200 after `delay`.
+    async fn status_after(path: &str, delay: Duration) -> StatusCode {
+        let handler = move || async move {
+            tokio::time::sleep(delay).await;
+            StatusCode::OK
+        };
+        apply(Router::new().route(path, get(handler)))
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn matrix_routes_outlive_the_ordinary_timeout() {
+        for path in ["/_matrix/slow", "/_synapse/slow"] {
+            assert_eq!(
+                status_after(path, REQUEST_TIMEOUT * 2).await,
+                StatusCode::OK,
+                "{path} has the longer limit"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn matrix_routes_time_out_with_408_past_their_own_limit() {
+        for path in ["/_matrix/slow", "/_synapse/slow"] {
+            assert_eq!(
+                status_after(path, MATRIX_REQUEST_TIMEOUT * 2).await,
+                StatusCode::REQUEST_TIMEOUT,
+                "{path} is still cut off"
+            );
+        }
+    }
+
+    #[test]
+    fn only_matrix_and_synapse_paths_get_the_longer_timeout() {
+        for path in ["/_matrix/client/v3/sync", "/_synapse/admin/v1/register"] {
+            assert_eq!(timeout_for(path), MATRIX_REQUEST_TIMEOUT, "{path}");
+        }
+        for path in [
+            "/api/v1/timelines/home",
+            "/_matrixish",
+            "/_synapsed",
+            "/api/_matrix",
+        ] {
+            assert_eq!(timeout_for(path), REQUEST_TIMEOUT, "{path}");
+        }
     }
 
     #[tokio::test]

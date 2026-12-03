@@ -30,6 +30,8 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+#[cfg(test)]
+use tokio::sync::Notify;
 use tokio::{runtime::Handle, sync::broadcast};
 use tracing::{debug, warn};
 use uuid::Uuid;
@@ -180,6 +182,9 @@ pub struct MatrixNotifier {
     /// This process' identity, tagged into every envelope it publishes and
     /// dropped by the listener so the origin never wakes twice.
     process: Uuid,
+    /// Test support: see [`MatrixNotifier::parked`].
+    #[cfg(test)]
+    parked: Arc<Notify>,
 }
 
 impl MatrixNotifier {
@@ -191,7 +196,18 @@ impl MatrixNotifier {
             tx,
             db: db.clone(),
             process: Uuid::now_v7(),
+            #[cfg(test)]
+            parked: Arc::default(),
         }
+    }
+
+    /// Test support: signalled when a `/sync` on this bus starts waiting for news.
+    ///
+    /// A test with a paused clock awaits this before it advances time, so that
+    /// the clock never moves under the queries that come before the wait.
+    #[cfg(test)]
+    pub(super) fn parked(&self) -> &Notify {
+        &self.parked
     }
 
     /// Wakes the local waiters `wakeup` names, then bridges it to the other

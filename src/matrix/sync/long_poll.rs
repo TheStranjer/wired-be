@@ -16,6 +16,8 @@ use std::{
 };
 
 use chrono::Utc;
+#[cfg(test)]
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::{
@@ -43,6 +45,9 @@ pub struct Waiter<'a> {
     early: Option<WakeReason>,
     /// The wait itself, polled once so that its subscription exists.
     wait: Pin<Box<dyn Future<Output = WakeReason> + Send + 'a>>,
+    /// Test support: told when [`Waiter::wake`] starts waiting.
+    #[cfg(test)]
+    parked: &'a Notify,
 }
 
 impl fmt::Debug for Waiter<'_> {
@@ -70,11 +75,18 @@ impl<'a> Waiter<'a> {
             Poll::Ready(reason) => Some(reason),
             Poll::Pending => None,
         };
-        Self { early, wait }
+        Self {
+            early,
+            wait,
+            #[cfg(test)]
+            parked: notifier.parked(),
+        }
     }
 
     /// Waits for the first wakeup that names the user or a room, or the timeout.
     pub async fn wake(self) -> WakeReason {
+        #[cfg(test)]
+        self.parked.notify_one();
         match self.early {
             Some(reason) => reason,
             None => self.wait.await,
