@@ -4,8 +4,9 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::super::{Actions, MAX_LOCAL_MEMBERS, evaluate_for_room};
+use super::super::{Actions, MAX_LOCAL_MEMBERS};
 use crate::{
+    matrix::error::MatrixError,
     models::{
         matrix_account,
         matrix_event::{self, MatrixEvent, NewMatrixEvent},
@@ -54,6 +55,16 @@ fn event_with(content: &Value) -> MatrixEvent {
         redacted_by: None,
         inserted_at: Utc::now(),
     }
+}
+
+/// The evaluation of the stored event `event` in `room_id`.
+async fn evaluate_for_room(
+    pool: &PgPool,
+    server_name: &str,
+    event: &MatrixEvent,
+    room_id: &str,
+) -> Result<Vec<(ruma::OwnedUserId, Actions)>, MatrixError> {
+    super::super::evaluate_for_room(pool, server_name, event.into(), room_id).await
 }
 
 /// A text message from Alice.

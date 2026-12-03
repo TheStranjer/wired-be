@@ -1,44 +1,43 @@
 //! Push actions: recording which events notify which local users.
 //!
-//! The persist pipeline queues one [`KIND_EVALUATE`] job per accepted live
-//! event on `matrix_background` ([`schedule`]), so a send does not wait for
-//! push rules. [`handle_evaluate`] runs [`evaluate_for_room`] for the event
-//! and stores a `matrix_event_push_actions` row ([`crate::models::matrix_push_action`])
-//! for each local member it notifies or highlights. `/sync` counts the rows
-//! after a user's latest read receipt, and `GET /notifications` lists them.
+//! The persist pipeline evaluates every live event before it stores it
+//! ([`evaluate_new_event`], which runs [`evaluate_for_room`]), and writes a
+//! `matrix_event_push_actions` row ([`crate::models::matrix_push_action`]) for
+//! each local member the event notifies or highlights in the transaction that
+//! stores the event ([`Evaluation::store`]). `/sync` counts the rows after a
+//! user's latest read receipt, and `GET /notifications` lists them.
 //!
-//! The rows appear a moment after the event does, so a `/sync` that returns
-//! the event right away may carry counts that do not include it yet; the next
-//! sync that returns the room does. A daily job ([`KIND_CLEANUP`]) deletes
-//! rows older than [`RETENTION_DAYS`] days. Reference:
+//! An event and its counts therefore become visible together: the `/sync` that
+//! returns an event counts it. This matters because an incremental sync leaves
+//! out a room where only the counts changed. An evaluation that fails does not
+//! refuse the event, which is then stored without rows. A daily job
+//! ([`KIND_CLEANUP`]) deletes rows older than [`RETENTION_DAYS`] days.
+//! Reference: `synapse/push/bulk_push_rule_evaluator.py` and
 //! `synapse/storage/databases/main/event_push_actions.py`.
 
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use serde::Deserialize;
+use ruma::OwnedUserId;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use tracing::info;
 
-use super::evaluate::{Actions, evaluate_for_room};
+use super::evaluate::{Actions, EventToEvaluate, evaluate_for_room};
 use crate::{
     error::AppResult,
     jobs::{
-        AttemptInfo, HandlerFuture, JobError, JobErrorExt as _, QUEUE_MATRIX_BACKGROUND,
-        enqueue_keyed, parse_args, scheduler::PeriodicJob,
+        AttemptInfo, HandlerFuture, JobErrorExt as _, QUEUE_MATRIX_BACKGROUND,
+        scheduler::PeriodicJob,
     },
+    matrix::error::MatrixError,
     models::{
-        job::NewJob,
-        matrix_event::{self, MatrixEvent},
         matrix_event_relation,
         matrix_push_action::{self, MAIN_THREAD, NewPushAction},
     },
     state::AppState,
 };
 
-/// The job kind that evaluates one event, handled by [`handle_evaluate`].
-pub const KIND_EVALUATE: &str = "matrix.push_actions";
 /// The job kind of the daily cleanup, handled by [`handle_cleanup`].
 pub const KIND_CLEANUP: &str = "matrix.push_actions_cleanup";
 /// How many days a push action is kept.
@@ -46,34 +45,6 @@ pub const RETENTION_DAYS: i64 = 30;
 
 /// How many relations deep [`resolve_thread_id`] looks for a thread.
 const MAX_RELATION_HOPS: usize = 4;
-
-/// The name of the evaluation job in the text of a failure.
-const EVALUATE_JOB: &str = "Matrix push evaluation";
-
-/// The `{event_id}` argument of the evaluation job.
-#[derive(Debug, Deserialize)]
-struct EvaluateArgs {
-    /// The event to evaluate.
-    event_id: String,
-}
-
-/// Queues the evaluation of `event_id` on `matrix_background`.
-///
-/// The job is keyed by the event, so an event is queued once at a time. A
-/// failed enqueue is logged, not returned: the event is stored either way, and
-/// missing rows only mean a missing notification count.
-pub async fn schedule(state: &AppState, event_id: &str) {
-    let key = format!("matrix_push_actions:{event_id}");
-    let request = NewJob {
-        queue: QUEUE_MATRIX_BACKGROUND,
-        kind: KIND_EVALUATE,
-        args: json!({ "event_id": event_id }),
-        run_at: None,
-        max_attempts: None,
-        unique_key: Some(&key),
-    };
-    drop(enqueue_keyed(&state.db, request, "Matrix push evaluation").await);
-}
 
 /// The thread an event is in: the root of its `m.thread` relation, else [`MAIN_THREAD`].
 #[must_use]
@@ -141,86 +112,71 @@ pub fn actions_json(actions: &Actions) -> Value {
     Value::Array(list)
 }
 
-/// Whether the event moves the room and so can notify: it is live, not rejected or soft-failed.
-const fn is_live(event: &MatrixEvent) -> bool {
-    !event.outlier
-        && event.rejected_reason.is_none()
-        && !event.soft_failed
-        && event.stream_ordering > 0
+/// The push actions of an event, worked out before it has a stream position.
+///
+/// The default holds none, for an event that cannot notify.
+#[derive(Debug, Default)]
+pub struct Evaluation {
+    /// The thread the event counts in.
+    thread_id: String,
+    /// The local members the event notifies or highlights.
+    notified: Vec<(OwnedUserId, Actions)>,
 }
 
-/// Evaluates the stored event `event_id` and stores a row for each local member it notifies.
+impl Evaluation {
+    /// Stores one row per notified member for the event `event_id` of `room_id`.
+    ///
+    /// `stream_ordering` is the event's position. Storing the same rows again
+    /// changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+    pub async fn store(
+        &self,
+        conn: &mut PgConnection,
+        event_id: &str,
+        room_id: &str,
+        stream_ordering: i64,
+    ) -> AppResult<()> {
+        for (user_id, actions) in &self.notified {
+            let list = actions_json(actions);
+            let row = NewPushAction {
+                event_id,
+                user_id: user_id.as_str(),
+                room_id,
+                stream_ordering,
+                notify: actions.notify,
+                highlight: actions.highlight,
+                thread_id: &self.thread_id,
+                actions: &list,
+            };
+            matrix_push_action::insert(&mut *conn, &row).await?;
+        }
+        Ok(())
+    }
+}
+
+/// Evaluates an event of `room_id` that is about to be stored.
 ///
-/// Returns how many rows the event produced. An event that is not live (an
-/// outlier, backfilled, rejected or soft-failed) produces none.
+/// The room is read as it is before the event. Only live events are to be
+/// evaluated: not outliers, backfilled, rejected or soft-failed ones.
 ///
 /// # Errors
 ///
-/// [`JobError::Discard`] when the event is not stored or Matrix is off;
-/// [`JobError::Retry`] on a database failure or a ruleset that cannot be read.
-pub async fn evaluate_event(state: &AppState, event_id: &str) -> Result<usize, JobError> {
-    let matrix = state.matrix.as_deref().ok_or_else(|| {
-        JobError::Discard(format!("{EVALUATE_JOB} ran while Matrix is not enabled"))
-    })?;
-    let stored = matrix_event::get(&state.db, event_id)
-        .await
-        .job_retry(EVALUATE_JOB)?;
-    let Some(event) = stored else {
-        return Err(JobError::Discard(format!(
-            "{EVALUATE_JOB} names {event_id}, which is not stored"
-        )));
-    };
-    if !is_live(&event) {
-        return Ok(0);
-    }
-    let evaluated = evaluate_for_room(
-        &state.db,
-        matrix.signing_key.server_name.as_str(),
-        &event,
-        &event.room_id,
-    )
-    .await
-    .job_retry(EVALUATE_JOB)?;
-    let thread_id = resolve_thread_id(&state.db, &event.json)
-        .await
-        .job_retry(EVALUATE_JOB)?;
-    let mut conn = state.db.acquire().await.job_retry(EVALUATE_JOB)?;
-    let mut stored_rows: usize = 0;
-    for (user_id, actions) in evaluated {
-        if !actions.notify && !actions.highlight {
-            continue;
-        }
-        let list = actions_json(&actions);
-        matrix_push_action::insert(
-            &mut conn,
-            &NewPushAction {
-                event_id: &event.event_id,
-                user_id: user_id.as_str(),
-                room_id: &event.room_id,
-                stream_ordering: event.stream_ordering,
-                notify: actions.notify,
-                highlight: actions.highlight,
-                thread_id: &thread_id,
-                actions: &list,
-            },
-        )
-        .await
-        .job_retry(EVALUATE_JOB)?;
-        stored_rows = stored_rows.saturating_add(1);
-    }
-    Ok(stored_rows)
-}
-
-/// The [`JobRegistry`](crate::jobs::JobRegistry) handler for [`KIND_EVALUATE`].
-///
-/// An event that is gone is [`JobError::Discard`]; a failed read or write is
-/// [`JobError::Retry`], and a retry stores the same rows again harmlessly.
-pub fn handle_evaluate(state: AppState, _attempt: AttemptInfo, args: Value) -> HandlerFuture {
-    Box::pin(async move {
-        let args = parse_args::<EvaluateArgs>(&args, EVALUATE_JOB)?;
-        let rows = evaluate_event(&state, &args.event_id).await?;
-        info!(event_id = %args.event_id, rows, "matrix push actions stored");
-        Ok(())
+/// A database failure, or a ruleset that cannot be read, is a [`MatrixError`].
+pub async fn evaluate_new_event(
+    db: &PgPool,
+    server_name: &str,
+    room_id: &str,
+    event: EventToEvaluate<'_>,
+) -> Result<Evaluation, MatrixError> {
+    let mut notified = evaluate_for_room(db, server_name, event, room_id).await?;
+    notified.retain(|(_, actions)| actions.notify || actions.highlight);
+    let thread_id = resolve_thread_id(db, event.json).await?;
+    Ok(Evaluation {
+        thread_id,
+        notified,
     })
 }
 
@@ -334,17 +290,15 @@ mod tests {
     }
 
     #[test]
-    fn the_cleanup_is_scheduled_and_both_handlers_are_registered() {
+    fn the_cleanup_is_scheduled_and_its_handler_is_registered() {
         assert!(
             periodic_jobs().contains(&cleanup_job()),
             "the cleanup is on the periodic schedule"
         );
-        let kinds: Vec<&str> = Matrix
+        let registered = Matrix
             .job_handlers()
             .iter()
-            .map(|&(kind, _)| kind)
-            .collect();
-        assert!(kinds.contains(&KIND_EVALUATE), "the evaluation handler");
-        assert!(kinds.contains(&KIND_CLEANUP), "the cleanup handler");
+            .any(|&(kind, _)| kind == KIND_CLEANUP);
+        assert!(registered, "the cleanup handler");
     }
 }

@@ -1,14 +1,13 @@
 //! Tests of the unread notification counts in `/sync`.
 //!
-//! Each test sends events through the persist pipeline, runs the push
-//! evaluation job's body directly (the job queue is not running in tests) and
-//! then syncs as Bob, who is joined to Alice's room.
+//! Each test sends events through the persist pipeline, which stores their
+//! push actions, and then syncs as Bob, who is joined to Alice's room.
 
 use serde_json::json;
 
 use super::support::{
-    Room, Slot, World, counts, filter_query, joined, next_batch, ok_sync, push, read_thread_to,
-    read_to, shared_room, unread, world,
+    Room, Slot, World, counts, filter_query, joined, next_batch, ok_sync, read_thread_to, read_to,
+    shared_room, unread, world,
 };
 
 /// Alice sends a text message that mentions Bob; returns the event ID.
@@ -33,9 +32,8 @@ async fn an_initial_sync_counts_the_unread_notifications() {
     let world = world(db.pool()).await;
     let alice = world.alice.mxid.clone();
     let room = shared_room(&world).await;
-    let first = world.message(&room, &alice, "one").await;
-    let second = mention(&world, &room).await;
-    let _stored = (push(&world, &first).await, push(&world, &second).await);
+    let _first = world.message(&room, &alice, "one").await;
+    let _second = mention(&world, &room).await;
 
     let body = ok_sync(&world.state, &world.bob, None, "").await;
 
@@ -72,9 +70,6 @@ async fn a_read_receipt_counts_only_what_comes_after_it() {
     let first = world.message(&room, &alice, "one").await;
     let second = mention(&world, &room).await;
     let third = world.message(&room, &alice, "three").await;
-    for event in [&first, &second, &third] {
-        assert_eq!(push(&world, event).await, 1, "Bob is notified of {event}");
-    }
     let before = ok_sync(&world.state, &world.bob, None, "").await;
     assert_eq!(unread(&before, &room), &counts(3, 1), "all three unread");
 
@@ -103,9 +98,9 @@ async fn threads_count_apart_when_the_filter_asks_and_together_otherwise() {
     let room = shared_room(&world).await;
     let opener = world.message(&room, &alice, "root").await;
     let relation = json!({"rel_type": "m.thread", "event_id": opener});
-    let mut replies = Vec::new();
+    let mut last = String::new();
     for body in ["reply one", "reply two"] {
-        let reply = world
+        last = world
             .send(
                 &room,
                 &alice,
@@ -113,10 +108,6 @@ async fn threads_count_apart_when_the_filter_asks_and_together_otherwise() {
                 &json!({"msgtype": "m.text", "body": body, "m.relates_to": relation}),
             )
             .await;
-        replies.push(reply);
-    }
-    for event in std::iter::once(&opener).chain(&replies) {
-        assert_eq!(push(&world, event).await, 1, "Bob is notified of {event}");
     }
     let threaded =
         filter_query(&json!({"room": {"timeline": {"unread_thread_notifications": true}}}));
@@ -146,8 +137,7 @@ async fn threads_count_apart_when_the_filter_asks_and_together_otherwise() {
         "the thread by its root"
     );
 
-    let last = replies.last().expect("two replies");
-    read_thread_to(&world, &room, &world.bob, &opener, last).await;
+    read_thread_to(&world, &room, &world.bob, &opener, &last).await;
     let read = ok_sync(&world.state, &world.bob, None, &threaded).await;
     assert_eq!(unread(&read, &room), &counts(1, 0), "main is still unread");
     assert!(
@@ -174,7 +164,6 @@ async fn an_unthreaded_receipt_reads_every_thread() {
                     "m.relates_to": {"rel_type": "m.thread", "event_id": opener}}),
         )
         .await;
-    let _stored = (push(&world, &opener).await, push(&world, &reply).await);
 
     read_to(&world, &room, &world.bob, "m.read", &reply).await;
     let threaded =
@@ -197,17 +186,16 @@ async fn an_incremental_sync_carries_the_counts_of_a_room_with_new_events() {
     let room = shared_room(&world).await;
     let since = next_batch(&ok_sync(&world.state, &world.bob, None, "").await);
 
-    let message = mention(&world, &room).await;
-    let _stored = push(&world, &message).await;
+    let _message = mention(&world, &room).await;
     let body = ok_sync(&world.state, &world.bob, Some(&since), "").await;
 
     assert_eq!(unread(&body, &room), &counts(1, 1), "the new mention");
-    let _quiet = world.message(&room, &alice, "not evaluated yet").await;
+    let _plain = world.message(&room, &alice, "and another").await;
     let later = ok_sync(&world.state, &world.bob, Some(&next_batch(&body)), "").await;
     assert_eq!(
         unread(&later, &room),
-        &counts(1, 1),
-        "an event the job has not reached yet is not counted"
+        &counts(2, 1),
+        "counted by the sync that returns it"
     );
 }
 
@@ -219,7 +207,6 @@ async fn a_moved_read_receipt_sends_the_room_with_its_new_counts() {
     let room = shared_room(&world).await;
     let other = shared_room(&world).await;
     let message = world.message(&room, &alice, "read me").await;
-    let _stored = push(&world, &message).await;
     let since = next_batch(&ok_sync(&world.state, &world.bob, None, "").await);
 
     read_to(&world, &room, &world.bob, "m.read", &message).await;
@@ -263,8 +250,8 @@ async fn another_users_receipt_arrives_as_a_receipt_and_leaves_the_counts_alone(
     );
     assert_eq!(
         unread(&body, &room),
-        &counts(0, 0),
-        "Bob's counts are his own"
+        &counts(1, 0),
+        "Alice's receipt reads nothing for Bob"
     );
 }
 
@@ -332,9 +319,9 @@ async fn threaded_receipts_clear_only_their_own_part() {
     let origin = related(&world, &room, "Hello world!", None, false).await;
     let thread = Some(("m.thread", origin.as_str()));
     let opener = related(&world, &room, "Start thread!", thread, false).await;
-    let hot_reply = related(&world, &room, "Thread response", thread, true).await;
+    let _hot_reply = related(&world, &room, "Thread response", thread, true).await;
     let hot_main = related(&world, &room, "Hello Bob", None, true).await;
-    let last_reply = related(&world, &room, "End thread", thread, false).await;
+    let _last_reply = related(&world, &room, "End thread", thread, false).await;
     let reference = related(
         &world,
         &room,
@@ -352,18 +339,6 @@ async fn threaded_receipts_clear_only_their_own_part() {
                 "rel_type": "m.annotation", "event_id": reference, "key": "test"}}),
         )
         .await;
-    let all = [
-        &origin,
-        &opener,
-        &hot_reply,
-        &hot_main,
-        &last_reply,
-        &reference,
-        &reaction,
-    ];
-    for event in all {
-        let _stored = push(&world, event).await;
-    }
     let tree = origin.as_str();
     assert_counts(&world, &room, (6, 2), (3, 1), Some((tree, (3, 1)))).await;
 
@@ -389,12 +364,9 @@ async fn an_event_related_to_a_thread_event_counts_in_the_thread() {
     let thread = Some(("m.thread", origin.as_str()));
     let reply = related(&world, &room, "reply", thread, false).await;
     let to_reply = Some(("m.reference", reply.as_str()));
-    let reference = related(&world, &room, "ref", to_reply, false).await;
+    let _reference = related(&world, &room, "ref", to_reply, false).await;
     let towards_origin = Some(("m.reference", origin.as_str()));
-    let on_origin = related(&world, &room, "ref root", towards_origin, false).await;
-    for event in [&origin, &reply, &reference, &on_origin] {
-        assert_eq!(push(&world, event).await, 1, "Bob is notified of {event}");
-    }
+    let _on_origin = related(&world, &room, "ref root", towards_origin, false).await;
 
     let thread_count = Some((origin.as_str(), (2, 0)));
     assert_counts(&world, &room, (4, 0), (2, 0), thread_count).await;
