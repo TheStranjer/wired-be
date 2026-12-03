@@ -5,6 +5,9 @@
 //! is not in has no state to build an event from, so it is ended through the
 //! inviting (or knock-taking) server, or here alone when that server cannot
 //! be reached (see [`reject_remote_invite`] and [`rescind_remote_knock`]).
+//! An invite another server sent is rejected that way too when this server's
+//! copy of the room cannot be trusted: no local user is joined, the state is
+//! partial or the invite is still an outlier (see the `residency` submodule).
 //!
 //! Either way the call is idempotent: leaving a room already left answers `{}`.
 
@@ -14,7 +17,7 @@ use axum::{
 };
 use serde_json::{Map, Value, json};
 
-use super::{Change, reason_of};
+use super::{Change, reason_of, residency::invite_to_reject_remotely};
 use crate::{
     matrix::{
         auth::MatrixUser,
@@ -103,11 +106,11 @@ pub(in crate::matrix::client) async fn leave_room(
 ) -> Result<(), MatrixError> {
     let user_id = caller.user_id.as_str();
     let room_id = change.room_id;
-    if local_room_version(&state.db, room_id).await?.is_some() {
+    if let Some(invite) = invite_to_reject_remotely(state, room_id, user_id).await? {
+        reject_remote_invite(state, &invite, change.reason).await?;
+    } else if local_room_version(&state.db, room_id).await?.is_some() {
         refuse_notice_invite_reject(state, caller, room_id).await?;
         leave_known_room(state, clock, change, extra).await?;
-    } else if let Some(invite) = matrix_invite_room_state::get(&state.db, room_id, user_id).await? {
-        reject_remote_invite(state, &invite, change.reason).await?;
     } else if let Some(knock) = current_remote_knock(state, room_id, user_id).await? {
         rescind_remote_knock(state, &knock, change.reason).await?;
     } else {

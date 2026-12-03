@@ -28,10 +28,17 @@
 //!
 //! A partial join (the members were left out) marks the room
 //! `partial_state` right after recording it, with the servers the answer
-//! named, so that the join's own fan-out already reaches them. Its state is
-//! known to be incomplete, so the join is authorised against its own
+//! named, so that the join's own fan-out already reaches them. The returned
+//! state is known to be incomplete, so the join is authorised against its own
 //! `auth_events` instead (as Synapse does); it still takes the returned
 //! state as its context.
+//!
+//! A room a local user is joined to already can be joined again through
+//! another server (a second user, while the state is partial or their invite
+//! is an outlier). The members a partial answer leaves out are then kept from
+//! the current state, and a room whose state is complete stays complete (see
+//! [`held_members`]). The join is still authorised against its `auth_events`:
+//! the joiner's own membership is not among the members kept.
 
 use std::collections::HashSet;
 
@@ -62,9 +69,13 @@ use crate::{
     models::{
         matrix_event, matrix_invite_room_state, matrix_partial_state,
         matrix_room::{self, NewMatrixRoom},
+        matrix_room_state,
     },
     state::AppState,
 };
+
+/// The `m.room.member` event type.
+const MEMBER: &str = "m.room.member";
 
 /// A database or pipeline failure, as the client is told it.
 fn internal(error: AppError) -> Failure {
@@ -152,9 +163,10 @@ fn state_map(state: &[Pdu], rejected: &HashSet<String>) -> Result<StateMap, Fail
 
 /// Persists the join with `before` as the state before it.
 ///
-/// A full state also authorises the join. A partial one cannot (it lacks,
-/// say, the member who authorised a restricted join), so the join is then
-/// checked against its own `auth_events`, all of them in the auth chain.
+/// A full state also authorises the join. One with the members left out
+/// cannot (it lacks, say, the member who authorised a restricted join), so the
+/// join is then checked against its own `auth_events`, all of them in the auth
+/// chain.
 async fn persist_join(
     state: &AppState,
     accepted: &Accepted,
@@ -170,7 +182,7 @@ async fn persist_join(
         ..PersistOptions::default()
     };
     let (version, join) = (accepted.version, &accepted.join);
-    let outcome = if accepted.partial_servers.is_some() {
+    let outcome = if accepted.members_omitted {
         persist_with_partial_state(state, version, join, options, context).await
     } else {
         persist_with_context(state, version, join, options, Some(context)).await
@@ -227,27 +239,91 @@ async fn persist_outliers(
     Ok(rejected)
 }
 
+/// Fits a partial answer to a room a local user is in already; returns the members to keep.
+///
+/// A partial answer leaves out members this server has, and the state before
+/// the join would drop them from the room without these. A room whose state
+/// is complete here stays so: `accepted` is no longer partial. Nothing is
+/// returned, and nothing changes, for a full answer or a room no local user
+/// is joined to.
+///
+/// # Errors
+///
+/// [`Failure::Final`] for a database failure or an unreadable current state.
+pub(super) async fn held_members(
+    state: &AppState,
+    accepted: &mut Accepted,
+) -> Result<StateMap, Failure> {
+    let mut held = StateMap::new();
+    if accepted.partial_servers.is_none() {
+        return Ok(held);
+    }
+    let servers = matrix_room_state::joined_servers(&state.db, &accepted.room_id)
+        .await
+        .map_err(internal)?;
+    if !servers.contains(&state.config.matrix.server_name) {
+        return Ok(held);
+    }
+    let entries = matrix_room_state::current_state_entries(&state.db, &accepted.room_id)
+        .await
+        .map_err(internal)?;
+    let joiner = field(&accepted.join, "state_key");
+    for (kind, state_key, event_id) in entries {
+        if kind != MEMBER || Some(state_key.as_str()) == joiner {
+            continue;
+        }
+        let id = OwnedEventId::try_from(event_id.as_str()).map_err(|error| {
+            internal(AppError::Internal(format!(
+                "current state holds a bad event id {event_id}: {error}"
+            )))
+        })?;
+        let _old: Option<OwnedEventId> = held.insert((StateEventType::RoomMember, state_key), id);
+    }
+    if !matrix_partial_state::is_partial(&state.db, &accepted.room_id)
+        .await
+        .map_err(internal)?
+    {
+        accepted.partial_servers = None;
+    }
+    Ok(held)
+}
+
 /// Persists the answer's events and the join; nothing is joined if this fails.
-async fn persist_answer(state: &AppState, accepted: &Accepted) -> Result<(), Failure> {
+async fn persist_answer(
+    state: &AppState,
+    accepted: &Accepted,
+    held: &StateMap,
+) -> Result<(), Failure> {
     if let Some(servers) = &accepted.partial_servers {
         matrix_partial_state::mark(&state.db, &accepted.room_id, servers)
             .await
             .map_err(internal)?;
     }
     let rejected = persist_outliers(state, accepted).await?;
-    let before = state_map(&accepted.state, &rejected)?;
+    let mut before = state_map(&accepted.state, &rejected)?;
+    for (slot, event_id) in held {
+        let _kept: &mut OwnedEventId = before
+            .entry(slot.clone())
+            .or_insert_with(|| event_id.clone());
+    }
     persist_join(state, accepted, before).await
 }
 
 /// Stores the room, its auth chain and state as outliers, and the join on top.
 ///
+/// `held` are the members to keep, see [`held_members`].
+///
 /// # Errors
 ///
 /// [`Failure::Final`] for a database failure, or when the room's rules
 /// refuse the join; [`Failure::Next`] when the state is not a state.
-pub(super) async fn store(state: &AppState, accepted: &Accepted) -> Result<(), Failure> {
+pub(super) async fn store(
+    state: &AppState,
+    accepted: &Accepted,
+    held: &StateMap,
+) -> Result<(), Failure> {
     let recorded = record_room(state, accepted).await?;
-    if let Err(failure) = persist_answer(state, accepted).await {
+    if let Err(failure) = persist_answer(state, accepted, held).await {
         if recorded && let Err(error) = abandon_room(state, &accepted.room_id).await {
             warn!(room_id = %accepted.room_id, %error, "the room's record of the failed join stays");
         }
