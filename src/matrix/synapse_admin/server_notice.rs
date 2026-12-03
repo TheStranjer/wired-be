@@ -60,22 +60,27 @@ fn missing(name: &str) -> MatrixError {
     MatrixError::missing_param(&format!("Missing params: {name}"))
 }
 
-/// Sends the notice `body` describes on behalf of `caller`, an admin.
+/// Sends the notice `body` describes on behalf of `caller`, who must be an admin.
+///
+/// The body arrives as the extractor's result so that a caller who is not an
+/// admin is refused before anything is said about the body, as in Synapse.
 ///
 /// # Errors
 ///
-/// 403 `M_FORBIDDEN` for a caller who is not an admin, 400 `M_MISSING_PARAM`
-/// for a body without `user_id` or `content`, 400 `M_BAD_JSON` for content
-/// that is no object, otherwise as [`send_notice`].
+/// 403 `M_FORBIDDEN` for a caller who is not an admin, then the body's own
+/// rejection (see [`MatrixJson`]), 400 `M_MISSING_PARAM` for a body without
+/// `user_id` or `content`, 400 `M_BAD_JSON` for content that is no object,
+/// otherwise as [`send_notice`].
 async fn send(
     state: &AppState,
     caller: &MatrixUser,
-    body: NoticeBody,
+    body: Result<MatrixJson<NoticeBody>, MatrixError>,
     txn_id: Option<&str>,
 ) -> Result<Json<Value>, MatrixError> {
     if !caller.user.is_admin.get() {
         return Err(MatrixError::forbidden(NOT_ADMIN));
     }
+    let MatrixJson(body) = body?;
     let user_id = body.user_id.ok_or_else(|| missing("user_id"))?;
     let content = body.content.ok_or_else(|| missing("content"))?;
     if !content.is_object() {
@@ -100,7 +105,7 @@ async fn send(
 async fn post_notice(
     State(state): State<AppState>,
     caller: MatrixUser,
-    MatrixJson(body): MatrixJson<NoticeBody>,
+    body: Result<MatrixJson<NoticeBody>, MatrixError>,
 ) -> Result<Json<Value>, MatrixError> {
     send(&state, &caller, body, None).await
 }
@@ -110,7 +115,7 @@ async fn put_notice(
     State(state): State<AppState>,
     caller: MatrixUser,
     Path(txn_id): Path<String>,
-    MatrixJson(body): MatrixJson<NoticeBody>,
+    body: Result<MatrixJson<NoticeBody>, MatrixError>,
 ) -> Result<Json<Value>, MatrixError> {
     send(&state, &caller, body, Some(&txn_id)).await
 }
