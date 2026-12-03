@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// Gives the account `nickname` the display name `name`.
-async fn set_name(pool: &PgPool, nickname: &str, name: &str) {
+pub(in crate::matrix::client::rooms) async fn set_name(pool: &PgPool, nickname: &str, name: &str) {
     let changed = sqlx::query("UPDATE users SET name = $1 WHERE nickname = $2")
         .bind(name)
         .bind(nickname)
@@ -26,7 +26,7 @@ async fn set_name(pool: &PgPool, nickname: &str, name: &str) {
 }
 
 /// Gives the account `nickname` the Matrix avatar `mxc`.
-async fn set_avatar(pool: &PgPool, nickname: &str, mxc: &str) {
+pub(in crate::matrix::client::rooms) async fn set_avatar(pool: &PgPool, nickname: &str, mxc: &str) {
     let account = matrix_account::get_by_localpart(pool, nickname)
         .await
         .expect("the account reads")

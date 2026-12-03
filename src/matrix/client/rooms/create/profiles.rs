@@ -1,5 +1,7 @@
 //! The profile fields of the member events `POST /createRoom` sends.
 //!
+//! The room upgrade's join takes them from here too ([`join_content`]).
+//!
 //! The creator's join carries the creator's `displayname` and `avatar_url`,
 //! and an invite carries the invitee's, as Synapse does, so clients show names
 //! instead of raw user IDs. A local user's profile is the one `POST /join`
@@ -57,6 +59,24 @@ fn insert_fields(
     if let Some(url) = avatar {
         let _previous = content.insert("avatar_url".to_owned(), json!(url));
     }
+}
+
+/// The content of a join by `user_id`, with the profile fields that are set.
+///
+/// For joins made outside createRoom's steps, such as the room upgrade's.
+///
+/// # Errors
+///
+/// A database failure reading the profile.
+pub(in crate::matrix::client::rooms) async fn join_content(
+    state: &AppState,
+    user_id: &str,
+) -> Result<Value, MatrixError> {
+    let (displayname, avatar) = fields_of(state, user_id).await?;
+    let mut content = Map::new();
+    let _previous = content.insert("membership".to_owned(), json!("join"));
+    insert_fields(&mut content, displayname, avatar);
+    Ok(Value::Object(content))
 }
 
 /// The content to send for `step`: its own, plus the member's profile for the
