@@ -6,7 +6,7 @@ mod invited;
 mod partial;
 mod restricted;
 mod retry;
-mod support;
+pub(in crate::matrix) mod support;
 mod versions;
 
 use std::{collections::BTreeSet, time::Duration};

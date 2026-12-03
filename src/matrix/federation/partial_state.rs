@@ -26,10 +26,9 @@
 //! While the state is partial, sending in the room works, `/sync` is
 //! unchanged, federation fan-out goes to the room's servers (the joined ones
 //! and those the join named), and `/members` and `/joined_members` wait up to
-//! [`MEMBERS_WAIT`] for the resync ([`wait_for_resync`]). A local join of a
-//! restricted room waits for the replay of the held-back events too
-//! ([`wait_for_replay`]), and inbound `make_join`/`send_join` are answered 404
-//! (see [`joins`](super::joins)).
+//! [`MEMBERS_WAIT`] for the resync ([`wait_for_resync`]). A local join by a
+//! user who is not in the room yet goes through another server, and inbound
+//! `make_join`/`send_join` are answered 404 (see [`joins`](super::joins)).
 //!
 //! Spec: Server-Server API, `send_join` (`omit_members`, `members_omitted`,
 //! `servers_in_room`). Reference: Synapse `FederationHandler`
@@ -250,48 +249,11 @@ pub async fn wait_for_resync(
     room_id: &str,
     limit: Duration,
 ) -> bool {
-    wait_until_settled(state, user_id, room_id, limit, false).await
-}
-
-/// Waits until the state of `room_id` is complete and its held-back events are replayed, but at most `limit`.
-///
-/// As [`wait_for_resync`], and the events other servers pushed meanwhile
-/// (power levels, say) have gone through the receiving pipeline again, so
-/// the room's current state is what the other servers see.
-pub async fn wait_for_replay(
-    state: &AppState,
-    user_id: &str,
-    room_id: &str,
-    limit: Duration,
-) -> bool {
-    wait_until_settled(state, user_id, room_id, limit, true).await
-}
-
-/// Whether the room's state is complete and, when `replayed`, no held-back event is left.
-async fn is_settled(state: &AppState, room_id: &str, replayed: bool) -> AppResult<bool> {
-    if matrix_partial_state::is_partial(&state.db, room_id).await? {
-        return Ok(false);
-    }
-    if !replayed {
-        return Ok(true);
-    }
-    let held = matrix_partial_state::pending(&state.db, room_id).await?;
-    Ok(held.is_empty())
-}
-
-/// The wait of [`wait_for_resync`] and [`wait_for_replay`].
-async fn wait_until_settled(
-    state: &AppState,
-    user_id: &str,
-    room_id: &str,
-    limit: Duration,
-    replayed: bool,
-) -> bool {
     let waiting = async {
         loop {
-            match is_settled(state, room_id, replayed).await {
-                Ok(true) => return,
-                Ok(false) => {}
+            match matrix_partial_state::is_partial(&state.db, room_id).await {
+                Ok(false) => return,
+                Ok(true) => {}
                 Err(error) => {
                     warn!(room_id, %error, "could not read whether the room's state is partial");
                     return;

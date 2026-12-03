@@ -9,26 +9,27 @@
 //! the auth rules (join rules, bans, invites) decide it and a refusal is 403
 //! `M_FORBIDDEN` with the reason. A caller who is joined already gets the
 //! room ID back without a new event, unless their profile changed, in which
-//! case a new join event carries the new profile.
+//! case a new join event carries the new profile. "In" the room means that a
+//! local user is joined, the state is complete here and the caller's invite is
+//! no longer an outlier, or that the caller is joined already; see the
+//! `residency` submodule.
 //!
 //! A room whose join rule is `restricted` or `knock_restricted` lets in a
 //! caller who is joined to one of the rooms its `allow` list names; the join
 //! event then names, as `join_authorised_via_users_server`, a local member
 //! with the power to invite. A caller who is invited joins without the field.
 //! A caller in none of the allowed rooms, or a room where no local member can
-//! authorise, gets 403 `M_FORBIDDEN`. While such a room's state is partial the
-//! join waits (up to [`MEMBERS_WAIT`]) for the resync and for the replay of the
-//! events held back meanwhile, so the power levels are current when the
-//! authorising user is picked. Membership of an allowed room is read
+//! authorise, gets 403 `M_FORBIDDEN`. Membership of an allowed room is read
 //! from this server's own copy of it, so an allowed room on another server
 //! that this server is in counts like a local one; an allowed room this
 //! server is not in counts as a room the caller is not in.
 //!
-//! A room this server is not in is joined through the servers that have it,
-//! by [`remote_join::join_remote`]: the servers of the `via` and
-//! `server_name` query parameters, then the alias's, then the one the room ID
-//! names. A join that takes longer than a minute carries on as a job and the
-//! request answers 500 `M_UNKNOWN`; asking again waits for the same job.
+//! Any other room is joined through the servers that have it, by
+//! [`remote_join::join_remote`]: the servers of the `via` and `server_name`
+//! query parameters, then the server of whoever invited the caller, then those
+//! of a partial-state room, then the alias's, then the one the room ID names.
+//! A join that takes longer than a minute carries on as a job and the request
+//! answers 500 `M_UNKNOWN`; asking again waits for the same job.
 //!
 //! Once the caller is in, a room whose create event names a `predecessor` the
 //! caller was joined to gets the caller's push rules and tags of that room,
@@ -48,7 +49,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use url::form_urlencoded;
 
-use super::send_membership;
+use super::{
+    residency::{join_via, joins_here},
+    send_membership,
+};
 use crate::{
     matrix::{
         appservice::query,
@@ -64,16 +68,12 @@ use crate::{
             clock::{EventClock, SystemEventClock},
         },
         federation::{
-            joins::restricted::{Joining, Voucher, room_is_restricted, voucher},
-            partial_state::{MEMBERS_WAIT, wait_for_replay},
+            joins::restricted::{Joining, Voucher, voucher},
             remote_join::{self, RemoteJoin},
         },
         json::MatrixJsonOrEmpty,
     },
-    models::{
-        matrix_partial_state,
-        matrix_room_state::{self, MatrixMembership},
-    },
+    models::matrix_room_state::{self, MatrixMembership},
     state::AppState,
 };
 
@@ -230,29 +230,6 @@ pub(super) async fn destination(
     }
 }
 
-/// Whether the room is one this server is in, so a join can be sent here.
-///
-/// True when a local user is joined, or when the caller holds an invite to a
-/// room this server has a record of.
-async fn server_is_in(
-    state: &AppState,
-    room_id: &str,
-    existing: Option<&MatrixMembership>,
-) -> Result<bool, MatrixError> {
-    let servers = matrix_room_state::joined_servers(&state.db, room_id).await?;
-    if servers
-        .iter()
-        .any(|server| *server == state.config.matrix.server_name)
-    {
-        return Ok(true);
-    }
-    let invited = existing.is_some_and(|row| row.membership == "invite");
-    Ok(invited
-        && matrix_room_state::room_version(&state.db, room_id)
-            .await?
-            .is_some())
-}
-
 /// Whether the caller's joined membership already carries `profile`.
 fn profile_unchanged(row: &MatrixMembership, profile: &LocalProfile) -> bool {
     row.membership == "join"
@@ -310,9 +287,10 @@ async fn join(
     } = destination(state, target, query).await?;
     let user_id = caller.user_id.as_str();
     let existing = matrix_room_state::membership_of(&state.db, &room_id, user_id).await?;
-    let here = server_is_in(state, &room_id, existing.as_ref()).await?;
+    let here = joins_here(state, &room_id, existing.as_ref()).await?;
     let profile = local_profile(state, user_id).await?;
     if !here {
+        let via = join_via(state, &room_id, existing.as_ref(), via).await?;
         let remote = RemoteJoin {
             user_id: user_id.to_owned(),
             room_id,
@@ -392,7 +370,7 @@ pub(in crate::matrix::client) async fn join_here(
 ) -> Result<(), MatrixError> {
     let existing =
         matrix_room_state::membership_of(&state.db, room_id, caller.user_id.as_str()).await?;
-    if !server_is_in(state, room_id, existing.as_ref()).await? {
+    if !joins_here(state, room_id, existing.as_ref()).await? {
         return Err(MatrixError::forbidden(NOT_IN_ROOM_MESSAGE));
     }
     let profile = local_profile(state, caller.user_id.as_str()).await?;
@@ -425,9 +403,6 @@ async fn authoriser_for(
     if membership == Some("ban") {
         return Ok(None);
     }
-    if !matches!(membership, Some("join" | "invite")) {
-        settle_restricted(state, room_id, caller).await?;
-    }
     let version = room_version_of(&state.db, room_id).await?;
     let joining = Joining {
         room_id,
@@ -440,29 +415,6 @@ async fn authoriser_for(
         Voucher::User(user) => Ok(Some(user)),
         Voucher::Nobody => Err(MatrixError::forbidden(NO_AUTHORISER_MESSAGE)),
     }
-}
-
-/// Waits for a partial-state restricted room to be complete before a local user is picked to vouch.
-///
-/// Whoever may invite is read from the power levels, and those another
-/// server sent while the state was partial can still be held back, so the
-/// choice would be made on stale levels. Synapse reads the full state here.
-/// A room that is not restricted, or whose state is complete, costs no wait.
-///
-/// # Errors
-///
-/// Any database failure arrives as a 500.
-async fn settle_restricted(
-    state: &AppState,
-    room_id: &str,
-    caller: &MatrixUser,
-) -> Result<(), MatrixError> {
-    if matrix_partial_state::is_partial(&state.db, room_id).await?
-        && room_is_restricted(state, room_id).await?
-    {
-        let _settled = wait_for_replay(state, caller.user_id.as_str(), room_id, MEMBERS_WAIT).await;
-    }
-    Ok(())
 }
 
 /// Adds `join_authorised_via_users_server` to the join `content` when there is an `authoriser`.
