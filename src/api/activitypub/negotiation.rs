@@ -50,7 +50,9 @@ pub(super) fn wants_html(headers: &HeaderMap) -> bool {
 ///
 /// A missing, unreadable or blank `Accept`, `*/*` and `text/*` count, as
 /// Phoenix's `accepts` plug with `html` first reads them on Pleroma's post
-/// routes (`:accepts_html_json`). Anything else that names no `text/html`
+/// routes (`:accepts_html_json`) and on its actor document
+/// `/users/{nickname}` (`:accepts_html_xml_json`); the actor collections
+/// keep [`wants_html`]. Anything else that names no `text/html`
 /// (`application/json`, `text/plain`, `application/xml`) is no page. Callers
 /// test [`wants_activity_json`] first, so `application/activity+json, */*`
 /// still gets the document.

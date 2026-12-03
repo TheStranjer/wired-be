@@ -9,6 +9,7 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use wired_be::{
+    config::Toggle,
     models::{
         activitypub_actor::ActivityPubActorWrite,
         custom_emoji::{self, NewCustomEmoji},
@@ -374,9 +375,32 @@ async fn ld_json_clients_get_the_actor_too() {
     }
 }
 
-/// A browser is not an `ActivityPub` client: it gets Pleroma's redirect to
-/// the frontend profile page, 302 with `Location: {FRONTEND_BASE_URL}/users/{nickname}`.
-/// A client that asks for neither `ActivityPub` nor HTML still gets the
+/// Asserts `response` is the 302 to alice's frontend profile page, varying on `Accept`.
+fn assert_profile_redirect(response: &common::TestResponse, what: &str) {
+    assert_eq!(
+        response.status,
+        StatusCode::FOUND,
+        "{what} is redirected, not served a document"
+    );
+    assert_eq!(
+        response.header("location"),
+        Some("https://test.example/users/alice"),
+        "{what} is sent to the frontend profile URL"
+    );
+    assert_eq!(
+        response.header("vary"),
+        Some("Accept"),
+        "the redirect for {what} says it varies on Accept"
+    );
+}
+
+/// A browser or link-preview fetcher is not an `ActivityPub` client.
+///
+/// `text/html`, `*/*`, `text/*` and a blank `Accept` get Pleroma's redirect
+/// to the frontend profile page, 302 with
+/// `Location: {FRONTEND_BASE_URL}/users/{nickname}`, as Pleroma's
+/// `:accepts_html_xml_json` pipeline serves them HTML. A client that names
+/// another format (`application/json`, `text/plain`) still gets the
 /// router-level 404 (this backend is API-only and serves no HTML, decision
 /// 1).
 #[tokio::test]
@@ -385,28 +409,26 @@ async fn a_browser_is_redirected_to_the_frontend() {
     let pool = db.pool().clone();
     let alice = common::create_local_user(&pool, "alice").await;
     let app = common::test_app(pool.clone());
-    for accept in ["text/html", "text/html,application/xhtml+xml"] {
+    for accept in [
+        "text/html",
+        "text/html,application/xhtml+xml",
+        "*/*",
+        "text/*",
+        "image/webp,*/*",
+        "",
+    ] {
         let response = common::TestRequest::get(&format!("/users/{}", alice.nickname))
             .header("accept", accept)
             .send(&app)
             .await;
-        assert_eq!(
-            response.status,
-            StatusCode::FOUND,
-            "{accept} is redirected, not served a document"
-        );
-        assert_eq!(
-            response.header("location"),
-            Some("https://test.example/users/alice"),
-            "{accept} is sent to the frontend profile URL"
-        );
-        assert_eq!(
-            response.header("vary"),
-            Some("Accept"),
-            "the redirect for {accept} says it varies on Accept"
-        );
+        assert_profile_redirect(&response, &format!("Accept {accept:?}"));
     }
-    for accept in ["*/*", "application/json", "application/activity+xml"] {
+    for accept in [
+        "application/json",
+        "application/activity+xml",
+        "text/plain",
+        "application/xml",
+    ] {
         let response = common::TestRequest::get(&format!("/users/{}", alice.nickname))
             .header("accept", accept)
             .send(&app)
@@ -432,6 +454,52 @@ async fn a_browser_is_redirected_to_the_frontend() {
             "the fallback wording for {accept}"
         );
     }
+}
+
+/// A `GET /users/{nickname}` with no `Accept` at all, as crawlers send, is a page ask.
+#[tokio::test]
+async fn a_request_without_accept_is_sent_to_the_profile_page() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let _alice = common::create_local_user(&pool, "alice").await;
+    let app = common::test_app(pool);
+    let response = common::TestRequest::get("/users/alice").send(&app).await;
+    assert_profile_redirect(&response, "a request with no Accept");
+}
+
+/// The production regression: a `HEAD` probe with `Accept: */*` gets the 302, not the 404.
+#[tokio::test]
+async fn a_head_probe_with_wildcard_accept_is_redirected() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let _alice = common::create_local_user(&pool, "alice").await;
+    let app = common::test_app(pool);
+    let response = common::TestRequest::head("/users/alice")
+        .header("accept", "*/*")
+        .send(&app)
+        .await;
+    assert_profile_redirect(&response, "a wildcard HEAD");
+}
+
+/// Under `AUTHORIZED_FETCH`, an unsigned wildcard or Accept-less ask still gets the 302.
+///
+/// The negotiation answers before the signature gate, as it does for a
+/// browser's `text/html`, so no 401 is demanded.
+#[tokio::test]
+async fn unsigned_wildcard_asks_are_redirected_under_authorized_fetch() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let mut config = common::test_config();
+    config.fetch.authorized_fetch = Toggle::new(true);
+    let _alice = common::create_local_user(&pool, "alice").await;
+    let app = common::test_app_with_config(pool, config);
+    let wildcard = common::TestRequest::get("/users/alice")
+        .header("accept", "*/*")
+        .send(&app)
+        .await;
+    assert_profile_redirect(&wildcard, "an unsigned wildcard GET");
+    let bare = common::TestRequest::get("/users/alice").send(&app).await;
+    assert_profile_redirect(&bare, "an unsigned Accept-less GET");
 }
 
 /// An unknown nickname and a remote mirror are both 404s: this route serves
@@ -830,17 +898,18 @@ async fn a_nickname_no_location_header_can_carry_is_the_plain_404() {
     }
 }
 
-/// An `Accept` that is neither `ActivityPub` nor HTML is still the 404 on
-/// every actor-gated route, with no redirect.
+/// The collections keep the 404 for `*/*` and `application/json`, with no redirect.
+///
+/// Unlike the actor document, Pleroma answers `*/*` on its collections with
+/// the JSON collection, not a page, so only `text/html` is redirected there.
 #[tokio::test]
-async fn a_non_browser_accept_is_the_404_on_every_actor_gated_route() {
+async fn a_non_browser_accept_is_the_404_on_every_actor_collection() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let _alice = common::create_local_user(&pool, "alice").await;
     let app = common::test_app(pool);
 
     for path in [
-        "/users/alice",
         "/users/alice/outbox",
         "/users/alice/followers",
         "/users/alice/following",
