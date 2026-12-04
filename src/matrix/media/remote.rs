@@ -116,7 +116,8 @@ impl From<FederationError> for FetchFailure {
             | FederationError::Blocked(_)
             | FederationError::Remote { .. }
             | FederationError::InvalidResponse(_)
-            | FederationError::Signing(_) => Self::BadGateway(err.to_string()),
+            | FederationError::Signing(_)
+            | FederationError::Interrupted => Self::BadGateway(err.to_string()),
         }
     }
 }

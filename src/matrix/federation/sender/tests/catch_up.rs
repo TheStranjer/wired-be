@@ -14,12 +14,12 @@ use crate::{
 };
 
 /// The event ID of the event [`store_event`] stores as number `n`.
-fn ev(n: i32) -> String {
+pub(super) fn ev(n: i32) -> String {
     format!("$ev{n}:x.test")
 }
 
 /// Stores event number `n` in `room`, sent by `sender`, and returns its stream ordering.
-async fn store_event(pool: &PgPool, room: &str, n: i32, sender: &str) -> i64 {
+pub(super) async fn store_event(pool: &PgPool, room: &str, n: i32, sender: &str) -> i64 {
     let id = ev(n);
     sqlx::query_scalar::<_, i64>(
         "INSERT INTO matrix_events
@@ -39,7 +39,7 @@ async fn store_event(pool: &PgPool, room: &str, n: i32, sender: &str) -> i64 {
 }
 
 /// Makes `ids` the forward extremities of `room`.
-async fn set_extremities(pool: &PgPool, room: &str, ids: &[String]) {
+pub(super) async fn set_extremities(pool: &PgPool, room: &str, ids: &[String]) {
     sqlx::query("DELETE FROM matrix_forward_extremities WHERE room_id = $1")
         .bind(room)
         .execute(pool)
@@ -59,7 +59,7 @@ async fn set_extremities(pool: &PgPool, room: &str, ids: &[String]) {
 }
 
 /// Makes `user` a joined member of `room`.
-async fn join(pool: &PgPool, room: &str, user: &str) {
+pub(super) async fn join(pool: &PgPool, room: &str, user: &str) {
     sqlx::query(
         "INSERT INTO matrix_memberships
              (room_id, user_id, membership, event_id, stream_ordering, sender)

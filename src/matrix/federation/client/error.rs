@@ -65,6 +65,10 @@ pub enum FederationError {
     InvalidResponse(String),
     /// The request could not be signed; the detail.
     Signing(String),
+    /// Shutdown began while a retrying send waited to try again.
+    ///
+    /// Says nothing about the destination: it is not backed off for it.
+    Interrupted,
 }
 
 impl FederationError {
@@ -106,6 +110,7 @@ impl FederationError {
             Self::Remote { .. } => "remote",
             Self::InvalidResponse(_) => "invalid_response",
             Self::Signing(_) => "signing",
+            Self::Interrupted => "interrupted",
         }
     }
 
@@ -125,7 +130,8 @@ impl FederationError {
             | Self::Blocked(_)
             | Self::TooLarge
             | Self::InvalidResponse(_)
-            | Self::Signing(_) => false,
+            | Self::Signing(_)
+            | Self::Interrupted => false,
         }
     }
 
@@ -158,6 +164,7 @@ impl fmt::Display for FederationError {
             } => write!(f, "the server answered {status} {errcode}: {error}"),
             Self::InvalidResponse(detail) => write!(f, "the response is not JSON: {detail}"),
             Self::Signing(detail) => write!(f, "the request could not be signed: {detail}"),
+            Self::Interrupted => f.write_str("shutdown interrupted the retries"),
         }
     }
 }
@@ -320,6 +327,14 @@ mod tests {
         assert!(!FederationError::TooLarge.is_destination_failure(), "size");
         assert!(!FederationError::OwnServer.is_destination_failure(), "own");
         assert!(
+            !FederationError::Interrupted.is_destination_failure(),
+            "a shutdown is not the destination's fault"
+        );
+        assert!(
+            !FederationError::Interrupted.is_live_answer(),
+            "nor an answer from it"
+        );
+        assert!(
             remote(404).is_live_answer(),
             "a 404 came from a live server"
         );
@@ -347,6 +362,7 @@ mod tests {
             FederationError::from_response(404, b"{}"),
             FederationError::InvalidResponse("x".to_owned()),
             FederationError::Signing("x".to_owned()),
+            FederationError::Interrupted,
         ];
         let mut kinds: Vec<&str> = all.iter().map(FederationError::kind).collect();
         kinds.sort_unstable();

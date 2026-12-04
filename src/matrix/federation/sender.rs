@@ -30,6 +30,17 @@
 //! as it is up. The queued EDUs wait through all this, and expire after
 //! [`EDU_MAX_AGE_MS`].
 //!
+//! Shutdown cuts those pauses short: the job worker waits for the jobs in
+//! flight before the process exits, so a send waiting to try again would
+//! hold the process for up to a minute and then back the destination off,
+//! and the restarted server would honour that back-off. Instead, when the
+//! client's shutdown signal fires (see
+//! [`FederationClient::with_shutdown`]), the send stops between attempts
+//! with [`Outcome::Interrupted`]: the rows stay, the destination's health is
+//! not touched, and the job is due again at once, so [`resume_pending`]
+//! sends to it as soon as the server is back. An attempt already under way
+//! is let finish.
+//!
 //! A destination that backs off is also woken early: [`Sender::destination_is_up`]
 //! ends its back-off and makes its job due when it sends this server an
 //! authenticated request, and [`resume_pending`] schedules the destinations
@@ -124,6 +135,11 @@ pub enum Outcome {
     },
     /// The destination can never be sent to; the failure.
     Refused(FederationError),
+    /// Shutdown began while a transaction waited to be tried again.
+    ///
+    /// The rows are kept and the destination is not backed off for it, so
+    /// the job is due again at once and the next process sends at startup.
+    Interrupted,
 }
 
 impl Outcome {
@@ -133,10 +149,19 @@ impl Outcome {
     ///
     /// [`JobError::RetryAfter`] when the destination's back-off says when to
     /// come back, [`JobError::Retry`] for a failure without one and
-    /// [`JobError::Discard`] for a destination that is refused.
+    /// [`JobError::Discard`] for a destination that is refused. An
+    /// [`Interrupted`](Self::Interrupted) run is a [`JobError::RetryAfter`]
+    /// of zero: the job is due at once. Like every retry it uses up one of
+    /// the job's attempts; a job discarded at its budget is replaced at the
+    /// next start, since [`Sender::resume`] schedules every destination that
+    /// still holds rows.
     pub fn into_job_result(self, destination: &str) -> Result<(), JobError> {
         match self {
             Self::Drained => Ok(()),
+            Self::Interrupted => Err(JobError::RetryAfter(
+                Duration::ZERO,
+                format!("sending to {destination} was interrupted by shutdown"),
+            )),
             Self::Backoff(wait) => Err(JobError::RetryAfter(
                 wait,
                 format!("{destination} is backing off"),
@@ -313,7 +338,9 @@ impl<'a> Sender<'a> {
     ///
     /// Holds one of the sender's permits throughout, so only so many
     /// destinations are sent to at once. Stops at the first failure, which
-    /// leaves the rows queued.
+    /// leaves the rows queued, and at a shutdown that interrupts the retries
+    /// ([`Outcome::Interrupted`]), which leaves the rows and the destination's
+    /// health as they were.
     ///
     /// # Errors
     ///
@@ -372,6 +399,7 @@ impl<'a> Sender<'a> {
                 let _sent = outbox::delete(self.pool, &ids).await?;
                 Ok(None)
             }
+            Err(FederationError::Interrupted) => Ok(Some(Outcome::Interrupted)),
             Err(error) => self.failed(destination, error).await.map(Some),
         }
     }

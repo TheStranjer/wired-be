@@ -151,7 +151,8 @@ fn refusal(err: &FederationError, server: &str) -> MatrixError {
         | FederationError::TooLarge
         | FederationError::Remote { .. }
         | FederationError::InvalidResponse(_)
-        | FederationError::Signing(_) => MatrixError::new(
+        | FederationError::Signing(_)
+        | FederationError::Interrupted => MatrixError::new(
             StatusCode::BAD_GATEWAY,
             "M_UNKNOWN",
             &format!(

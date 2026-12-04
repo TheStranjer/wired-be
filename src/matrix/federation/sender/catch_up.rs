@@ -22,6 +22,7 @@ use super::{
 };
 use crate::{
     error::AppResult,
+    matrix::federation::client::FederationError,
     models::{
         matrix_destination::{self, MODE_CATCH_UP, MODE_NORMAL},
         matrix_destination_room, matrix_federation_outbox as outbox,
@@ -66,8 +67,9 @@ impl Sender<'_> {
     /// Sends a catching-up `destination` the events it lacks, then returns it to normal mode.
     ///
     /// `None` when it is back in normal mode and the queue may be sent; the
-    /// [`Outcome`] when the destination is backing off or a transaction
-    /// failed, which leaves it in catch-up mode.
+    /// [`Outcome`] when the destination is backing off, a transaction
+    /// failed or shutdown interrupted its retries, which leaves it in
+    /// catch-up mode.
     ///
     /// # Errors
     ///
@@ -106,6 +108,7 @@ impl Sender<'_> {
                     matrix_destination_room::record_sent(self.pool, destination, &txn.event_ids)
                         .await?;
                 }
+                Err(FederationError::Interrupted) => return Ok(Some(Outcome::Interrupted)),
                 Err(error) => return self.failed(destination, error).await.map(Some),
             }
         }

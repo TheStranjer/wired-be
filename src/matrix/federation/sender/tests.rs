@@ -10,6 +10,7 @@ mod handler;
 mod queueing;
 mod retry;
 mod sending;
+mod shutdown;
 mod wake;
 
 use std::{

@@ -12,7 +12,10 @@
 //!   (`_wake_destinations_needing_catchup`).
 //!
 //! The wake is as good as the back-off it respects: a destination that is
-//! still backing off at startup keeps its window.
+//! still backing off at startup keeps its window. A send that shutdown
+//! interrupted between its retries records no back-off
+//! ([`Outcome::Interrupted`](super::Outcome::Interrupted)), so a destination
+//! that was down when the process stopped is sent to as soon as it starts.
 
 use tracing::{info, warn};
 
