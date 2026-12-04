@@ -147,6 +147,16 @@ async fn expand_accounts_validates_against_the_documented_modes() {
     common::assert_answer(&stranger, StatusCode::NOT_FOUND, "a stranger on the count");
 }
 
+/// Asserts `group` names the unicode `emoji` and a `null` image for it.
+fn assert_unicode_group(group: &serde_json::Value, emoji: &str) {
+    assert_eq!(group["emoji"], emoji, "the group names its emoji");
+    assert_eq!(
+        group.get("emoji_url"),
+        Some(&serde_json::Value::Null),
+        "a unicode group's image is null"
+    );
+}
+
 /// Emoji reactions group per status *and* emoji — the emoji rides in the
 /// key — and the encoded key reads, accounts and dismisses like any other.
 #[tokio::test]
@@ -174,6 +184,7 @@ async fn emoji_reaction_groups_carry_their_emoji() {
         json!(format!("pleroma:emoji_reaction-{}-❤️", post.id)),
         "the newest emoji first"
     );
+    assert_unicode_group(listed[0], "❤️");
     assert_eq!(
         listed[0]["most_recent_notification_id"],
         heart.id.to_string(),

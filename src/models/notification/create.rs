@@ -40,8 +40,8 @@ where
     let row = sqlx::query_as::<_, Notification>(
         "INSERT INTO notifications
              (id, user_id, from_account_id, type, status_id, emoji, report_id, chat_message_id,
-              group_key)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+              group_key, emoji_url)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          RETURNING *",
     )
     .bind(new_id())
@@ -53,6 +53,7 @@ where
     .bind(new.report_id)
     .bind(new.chat_message_id)
     .bind(group_key)
+    .bind(new.emoji_url)
     .fetch_one(executor)
     .await?;
     Ok(row)
@@ -176,6 +177,7 @@ mod tests {
                 notification_type: TYPE_FAVOURITE,
                 status_id: Some(status_id),
                 emoji: None,
+                emoji_url: None,
                 report_id: None,
                 chat_message_id: None,
             },
@@ -201,6 +203,7 @@ mod tests {
                 notification_type: "follow",
                 status_id: None,
                 emoji: None,
+                emoji_url: None,
                 report_id: None,
                 chat_message_id: None,
             },
@@ -251,6 +254,7 @@ mod tests {
             notification_type,
             status_id: None,
             emoji: None,
+            emoji_url: None,
             report_id: None,
             chat_message_id: None,
         }
@@ -596,6 +600,7 @@ mod tests {
             notification_type: "mention",
             status_id: None,
             emoji: None,
+            emoji_url: None,
             report_id: None,
             chat_message_id: None,
         };

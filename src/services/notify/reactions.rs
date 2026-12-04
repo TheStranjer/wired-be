@@ -8,7 +8,7 @@ use crate::{
     error::AppResult,
     models::{
         emoji_reaction::EmojiReaction as ReactionRow,
-        notification::{self, TYPE_EMOJI_REACTION, Telling},
+        notification::{self, NewNotification, TYPE_EMOJI_REACTION, Telling},
         status, user,
     },
     state::AppState,
@@ -73,7 +73,11 @@ async fn reaction_telling(
     if author.id == reaction.user_id {
         return Ok(());
     }
-    announce(state, &author, &told_row(&telling)).await
+    let note = NewNotification {
+        emoji_url: reaction.url.as_deref(),
+        ..told_row(&telling)
+    };
+    announce(state, &author, &note).await
 }
 
 #[cfg(test)]
@@ -147,6 +151,45 @@ mod tests {
             left.first().expect("the standing telling").emoji.as_deref(),
             Some("🎉"),
             "and it is the one that was not withdrawn"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_custom_reaction_stores_its_image() {
+        const CAT: &str = "https://remote.example/emoji/cat.png";
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        let state = app_state(pool);
+        let alice = local(pool, "ri-alice").await;
+        let bob = local(pool, "ri-bob").await;
+        let posted = post(pool, &alice, "react with a picture").await;
+
+        let reaction = emoji_reaction::react(
+            pool,
+            BASE,
+            &NewReaction {
+                user_id: bob.id,
+                status_id: posted.id,
+                emoji: ":cat:",
+                url: Some(CAT),
+            },
+        )
+        .await
+        .expect("the reaction writes");
+        on_reaction_changed(&state, &reaction, true).await;
+
+        let notes = rows(pool, alice.id).await;
+        assert_eq!(notes.len(), 1, "the reaction is told");
+        let note = notes.first().expect("the telling");
+        assert_eq!(note.emoji.as_deref(), Some(":cat:"));
+        assert_eq!(note.emoji_url.as_deref(), Some(CAT), "with its image");
+
+        reacted(&state, pool, &bob, &posted, "👍").await;
+        let newest = rows(pool, alice.id).await;
+        assert_eq!(
+            newest.first().expect("the unicode telling").emoji_url,
+            None,
+            "a unicode reaction has no image"
         );
     }
 

@@ -162,7 +162,8 @@ mod tests {
     use super::*;
 
     use crate::models::notification::{
-        NewNotification, TYPE_FAVOURITE, TYPE_REBLOG, create, test_support::trio,
+        NewNotification, TYPE_FAVOURITE, TYPE_REBLOG, create,
+        test_support::{note, trio},
     };
 
     #[tokio::test]
@@ -178,6 +179,7 @@ mod tests {
                 notification_type: TYPE_FAVOURITE,
                 status_id: Some(status_id),
                 emoji: None,
+                emoji_url: None,
                 report_id: None,
                 chat_message_id: None,
             },
@@ -235,48 +237,10 @@ mod tests {
         .await
         .expect("stranger fixture");
         let other = stranger.id;
-        let mine_one = create(
-            pool,
-            &NewNotification {
-                user_id: recipient,
-                from_account_id: actor,
-                notification_type: TYPE_FAVOURITE,
-                status_id: Some(status_id),
-                emoji: None,
-                report_id: None,
-                chat_message_id: None,
-            },
-        )
-        .await
-        .expect("the first notification inserts");
-        let _mine_two = create(
-            pool,
-            &NewNotification {
-                user_id: recipient,
-                from_account_id: actor,
-                notification_type: TYPE_REBLOG,
-                status_id: Some(status_id),
-                emoji: None,
-                report_id: None,
-                chat_message_id: None,
-            },
-        )
-        .await
-        .expect("the second notification inserts");
-        let theirs = create(
-            pool,
-            &NewNotification {
-                user_id: other,
-                from_account_id: actor,
-                notification_type: TYPE_FAVOURITE,
-                status_id: Some(status_id),
-                emoji: None,
-                report_id: None,
-                chat_message_id: None,
-            },
-        )
-        .await
-        .expect("the foreign notification inserts");
+        let about = Some(status_id);
+        let mine_one = note(pool, recipient, actor, TYPE_FAVOURITE, about).await;
+        let _mine_two = note(pool, recipient, actor, TYPE_REBLOG, about).await;
+        let theirs = note(pool, other, actor, TYPE_FAVOURITE, about).await;
 
         let bulk = dismiss_ids(pool, recipient, &[mine_one.id, theirs.id, Uuid::now_v7()])
             .await
@@ -315,6 +279,7 @@ mod tests {
                 notification_type: TYPE_FAVOURITE,
                 status_id: Some(status_id),
                 emoji: None,
+                emoji_url: None,
                 report_id: None,
                 chat_message_id: None,
             },
@@ -329,6 +294,7 @@ mod tests {
                 notification_type: TYPE_REBLOG,
                 status_id: Some(status_id),
                 emoji: None,
+                emoji_url: None,
                 report_id: None,
                 chat_message_id: None,
             },

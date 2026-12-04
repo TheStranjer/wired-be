@@ -149,6 +149,7 @@ mod tests {
                 notification_type: "favourite",
                 status_id: Some(row.id),
                 emoji: None,
+                emoji_url: None,
                 report_id: None,
                 chat_message_id: None,
             },

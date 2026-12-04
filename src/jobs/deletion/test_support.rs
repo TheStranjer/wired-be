@@ -135,6 +135,7 @@ pub(super) async fn notify(pool: &PgPool, recipient: &User, actor: &User) -> Not
             notification_type: "follow",
             status_id: None,
             emoji: None,
+            emoji_url: None,
             report_id: None,
             chat_message_id: None,
         },

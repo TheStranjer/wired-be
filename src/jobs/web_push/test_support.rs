@@ -247,6 +247,7 @@ pub(super) async fn note_about(
             notification_type: event_type,
             status_id,
             emoji: None,
+            emoji_url: None,
             report_id: None,
             chat_message_id: None,
         },

@@ -46,9 +46,20 @@ use crate::{
         account::{Account, JsonBool},
         status::Status,
     },
-    models::notification::{GroupInfo, Notification as NotificationRow, UNGROUNDED_PREFIX},
+    models::notification::{
+        GroupInfo, Notification as NotificationRow, TYPE_EMOJI_REACTION, UNGROUNDED_PREFIX,
+    },
     util::time::mastodon_time,
 };
+
+/// The `emoji_url` key of a notification of `notification_type`.
+///
+/// A reaction always carries it, JSON `null` for a unicode emoji (Pleroma's
+/// `put_emoji`); every other type leaves it out. The URL is the stored one,
+/// as the Status entity's `pleroma.emoji_reactions[].url` serves it.
+fn emoji_url_key(notification_type: &str, url: Option<&str>) -> Option<Value> {
+    (notification_type == TYPE_EMOJI_REACTION).then(|| Value::from(url))
+}
 
 /// One notification as the flat (v1 and Pleroma-API) reads render it.
 ///
@@ -95,6 +106,10 @@ pub struct Notification {
     /// type.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub emoji: Option<String>,
+    /// The image of a `pleroma:emoji_reaction`'s custom emoji, `null` for a
+    /// unicode one; absent for every other type.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emoji_url: Option<Value>,
     /// The chat message a `pleroma:chat_mention` names, rendered as the
     /// reader sees it (a [`ChatMessage`](crate::entities::chat::ChatMessage)
     /// entity built from the reader's own
@@ -146,6 +161,7 @@ impl Notification {
             account,
             status,
             emoji: row.emoji.clone(),
+            emoji_url: emoji_url_key(&row.event_type, row.emoji_url.as_deref()),
             chat_message,
             pleroma: NotificationPleroma {
                 is_muted: JsonBool(is_muted),
@@ -187,6 +203,15 @@ pub struct NotificationGroup {
     /// notifications name none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_id: Option<String>,
+    /// The emoji of a `pleroma:emoji_reaction` group, from its newest
+    /// notification (Pleroma's `put_group_details`); absent for every other
+    /// type.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+    /// That emoji's image, `null` for a unicode one; absent for every other
+    /// type.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emoji_url: Option<Value>,
 }
 
 impl NotificationGroup {
@@ -215,6 +240,8 @@ impl NotificationGroup {
             most_recent_notification_id,
             sample_account_ids,
             status_id: info.status_id.map(|id| id.to_string()),
+            emoji: info.emoji.clone(),
+            emoji_url: emoji_url_key(&info.notification_type, info.emoji_url.as_deref()),
         }
     }
 }
@@ -270,7 +297,33 @@ mod tests {
                 Uuid::parse_str("01890b9a-2c1f-7d7e-9a0b-3c4d5e6f7a8b").expect("fixture id"),
             ),
             sample_account_ids: vec![Uuid::nil(), Uuid::nil(), Uuid::max()],
+            emoji: None,
+            emoji_url: None,
         }
+    }
+
+    #[test]
+    fn a_reaction_group_carries_its_emoji_and_image() {
+        let mut reaction = info();
+        reaction.notification_type = TYPE_EMOJI_REACTION.to_owned();
+        reaction.emoji = Some(":cat:".to_owned());
+        reaction.emoji_url = Some("https://remote.example/cat.png".to_owned());
+        let value = json!(NotificationGroup::from_group("k", &reaction));
+        assert_eq!(value["emoji"], ":cat:", "the group's emoji");
+        assert_eq!(
+            value["emoji_url"], "https://remote.example/cat.png",
+            "and its image"
+        );
+
+        reaction.emoji = Some("🎉".to_owned());
+        reaction.emoji_url = None;
+        let unicode = json!(NotificationGroup::from_group("k", &reaction));
+        assert_eq!(unicode["emoji"], "🎉", "a unicode group names its emoji");
+        assert_eq!(
+            unicode.get("emoji_url"),
+            Some(&Value::Null),
+            "with a null image, not an absent one"
+        );
     }
 
     #[test]
@@ -390,6 +443,7 @@ mod tests {
             event_type: "favourite".to_owned(),
             status_id: Some(id(STATUS_ID)),
             emoji: None,
+            emoji_url: None,
             report_id: None,
             chat_message_id: None,
             group_key: Some(format!("favourite-{}", id(STATUS_ID))),
@@ -517,6 +571,7 @@ mod tests {
         assert_eq!(value["pleroma"]["is_muted"], false, "an unmuted actor");
         assert!(value.get("status").is_none(), "no status was given");
         assert!(value.get("emoji").is_none(), "and no emoji");
+        assert!(value.get("emoji_url").is_none(), "nor an emoji image");
     }
 
     #[test]
@@ -543,6 +598,19 @@ mod tests {
         row.emoji = Some("🎉".to_owned());
         let value = render_flat(&row, false);
         assert_eq!(value["emoji"], "🎉", "the emoji the reaction stored");
+        assert_eq!(
+            value.get("emoji_url"),
+            Some(&Value::Null),
+            "a unicode emoji's image is null, not absent"
+        );
+
+        row.emoji = Some(":cat:".to_owned());
+        row.emoji_url = Some("https://remote.example/cat.png".to_owned());
+        let custom = render_flat(&row, false);
+        assert_eq!(
+            custom["emoji_url"], "https://remote.example/cat.png",
+            "a custom emoji carries its image"
+        );
         assert_eq!(
             value["group_key"],
             format!("favourite-{STATUS_ID}"),

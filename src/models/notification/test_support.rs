@@ -75,6 +75,7 @@ pub(super) async fn note(
             notification_type,
             status_id,
             emoji: None,
+            emoji_url: None,
             report_id: None,
             chat_message_id: None,
         },
