@@ -409,6 +409,33 @@ impl World {
             .unwrap_or_default()
     }
 
+    /// The creator sends `more` messages, then the local user joins again; returns that join.
+    ///
+    /// The messages are added to [`Self::history`].
+    ///
+    /// # Panics
+    ///
+    /// If an event cannot be built or persisted.
+    pub async fn grow(&mut self, more: usize) -> Pdu {
+        let first = self.servers.first().expect("at least one server");
+        let creator = format!("@alice:{}", first.name);
+        let remote = state_signing_as(self.db.pool(), Arc::clone(&first.key));
+        let sent = BEFORE_JOIN + AFTER_JOIN;
+        for number in sent..sent + more {
+            let message = say(&remote, &self.room_id, &creator, number).await;
+            self.history.push(message);
+        }
+        join(&remote, &self.room_id, &self.local_user()).await
+    }
+
+    /// The messages sent after the local user's first join.
+    #[must_use]
+    pub fn since_join(&self) -> &[Pdu] {
+        self.history
+            .get(OPENING + BEFORE_JOIN..)
+            .unwrap_or_default()
+    }
+
     /// Removes `events` from the database, as if this server had never held them.
     ///
     /// # Panics

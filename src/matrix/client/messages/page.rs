@@ -16,6 +16,12 @@
 //! (a stream position `N`) bounds `stream_ordering` alone: going backwards the
 //! events with `stream_ordering <= N`, going forwards those above it, still in
 //! topological order.
+//!
+//! A backwards page without a `to` that is not full, or whose events skip
+//! depths ([`has_holes`]), may have crossed history this server lacks. As
+//! Synapse's `get_messages`, when a backward extremity is within reach of the
+//! `from` position the room is backfilled, and if that brought anything the
+//! page is read again from the same `from`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -34,6 +40,7 @@ use crate::{
             aggregations::{Viewer, attach_bundle, bundled_for},
             visibility,
         },
+        federation::backfill::{depth_at_stream, hole_within_reach},
         filter::Filter,
         ignored_users::{ignored_users, retain_visible},
         room_version::SupportedRoomVersion,
@@ -47,6 +54,12 @@ use crate::{
 
 /// The most database batches one page reads while looking for visible events.
 const MAX_BATCHES: usize = 5;
+
+/// A step between two depths of a page larger than this is a big hole.
+const BIG_GAP: i64 = 2;
+
+/// A page that skips depths more often than this is backfilled.
+const TOO_MANY_GAPS: usize = 3;
 
 /// Before every event: where a forward walk from the start of the room begins.
 const BEGINNING: TimelineBound = TimelineBound::Position(TimelinePosition {
@@ -145,6 +158,8 @@ struct Collected {
     next: TimelineBound,
     /// Whether the walk stopped before the end of history.
     more: bool,
+    /// The depth of every event the walk went over, kept or not.
+    depths: Vec<i64>,
 }
 
 impl Collected {
@@ -161,6 +176,7 @@ impl Collected {
     ) -> bool {
         for (index, (row, event)) in rows.iter().zip(shown).enumerate() {
             self.next = past(row, self.direction);
+            self.depths.push(row.depth);
             self.chunk.extend(event);
             if self.chunk.len() >= limit {
                 self.more = has_more || index + 1 < rows.len();
@@ -300,6 +316,7 @@ async fn collect(
         chunk: Vec::new(),
         next: from,
         more: false,
+        depths: Vec::new(),
     };
     for _ in 0..MAX_BATCHES {
         let mut rows = scan.fetch(found.next, limit.saturating_add(1)).await?;
@@ -313,28 +330,59 @@ async fn collect(
     Ok(found)
 }
 
-/// Adds what a backfill brings to a backwards walk that ran out of local history.
+/// Whether events at `depths` skip enough of them to suggest history is missing.
 ///
-/// The walk goes on from where it stopped, up to the room `limit` leaves.
-/// When the page was already full, it only says that there may be more.
-async fn extend_with_backfill(
+/// As Synapse: any step of more than [`BIG_GAP`], or more than
+/// [`TOO_MANY_GAPS`] steps of more than one.
+fn has_holes(depths: &[i64]) -> bool {
+    let mut sorted = depths.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let gaps: Vec<i64> = sorted
+        .iter()
+        .zip(sorted.iter().skip(1))
+        .map(|(low, high)| high.saturating_sub(*low))
+        .filter(|step| *step > 1)
+        .collect();
+    gaps.len() > TOO_MANY_GAPS || gaps.iter().any(|step| *step > BIG_GAP)
+}
+
+/// The depth a walk from `from` starts at.
+///
+/// A sync token, and the room's end, name no depth: it is looked up by stream
+/// position.
+async fn depth_of(scan: &Scan<'_>, from: TimelineBound) -> Result<i64, MatrixError> {
+    let stream = match from {
+        TimelineBound::Position(position) if position.topological_ordering < i64::MAX => {
+            return Ok(position.topological_ordering);
+        }
+        TimelineBound::Position(_) => i64::MAX,
+        TimelineBound::Stream(stream) => stream,
+    };
+    Ok(depth_at_stream(&scan.state.db, scan.request.room_id, stream).await?)
+}
+
+/// Backfills what the backwards page `found` is missing and reads it again from `from`.
+///
+/// `found` is the answer when it is full without holes, when no backward
+/// extremity is within reach, or when the backfill brought nothing.
+async fn backfilled(
     scan: &Scan<'_>,
-    mut found: Collected,
+    from: TimelineBound,
+    found: Collected,
 ) -> Result<Collected, MatrixError> {
-    let end = token_of(found.next);
-    if !maybe_backfill(scan.state, scan.request.room_id, &end).await {
+    let limit = scan.request.limit;
+    if found.chunk.len() >= limit && !has_holes(&found.depths) {
         return Ok(found);
     }
-    let left = scan.request.limit.saturating_sub(found.chunk.len());
-    if left == 0 {
-        found.more = true;
+    let room_id = scan.request.room_id;
+    let depth = depth_of(scan, from).await?;
+    if !hole_within_reach(&scan.state.db, room_id, depth, limit).await?
+        || !maybe_backfill(scan.state, room_id, depth).await
+    {
         return Ok(found);
     }
-    let more = collect(scan, found.next, left).await?;
-    found.chunk.extend(more.chunk);
-    found.next = more.next;
-    found.more = more.more;
-    Ok(found)
+    collect(scan, from, limit).await
 }
 
 /// Answers `request` for `caller`, who the handler has checked may read the room.
@@ -368,8 +416,8 @@ pub(super) async fn run(
         ignored: &ignored,
     };
     let mut found = collect(&scan, from, request.limit).await?;
-    if request.direction == Direction::Backwards && !found.more && request.to.is_none() {
-        found = extend_with_backfill(&scan, found).await?;
+    if request.direction == Direction::Backwards && request.to.is_none() {
+        found = backfilled(&scan, from, found).await?;
     }
     let end = token_of(found.next);
     let loader = lazy::Lazy {
@@ -386,4 +434,26 @@ pub(super) async fn run(
         state: lazy_members,
         start,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Neighbouring and equal depths are one chain.
+    #[test]
+    fn contiguous_depths_have_no_holes() {
+        assert!(!has_holes(&[]), "an empty page");
+        assert!(!has_holes(&[7]), "one event");
+        assert!(!has_holes(&[9, 8, 8, 7]), "a fork at one depth");
+    }
+
+    /// Synapse's thresholds on the steps between depths.
+    #[test]
+    fn a_big_step_or_many_small_ones_are_holes() {
+        assert!(!has_holes(&[1, 3, 5, 7]), "three steps of two");
+        assert!(has_holes(&[1, 3, 5, 7, 9]), "four steps of two");
+        assert!(has_holes(&[29, 8, 7]), "one big step");
+        assert!(has_holes(&[1, 4]), "a step of three");
+    }
 }

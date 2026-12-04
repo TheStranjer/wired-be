@@ -50,7 +50,7 @@ async fn stored_count(world: &World) -> i64 {
 
 /// Runs the backfill of the room on the local server.
 async fn run(world: &World) -> Outcome {
-    backfill_room(&world.local, &world.room_id)
+    backfill_room(&world.local, &world.room_id, i64::MAX)
         .await
         .expect("the backfill runs")
 }
@@ -145,7 +145,7 @@ async fn nothing_is_sent_when_federation_is_off() {
     let mut off = world.local.clone();
     off.config = Arc::new(config);
 
-    let outcome = backfill_room(&off, &world.room_id)
+    let outcome = backfill_room(&off, &world.room_id, i64::MAX)
         .await
         .expect("the backfill runs");
 
@@ -291,7 +291,7 @@ async fn a_running_backfill_is_waited_for() {
     world.serve_backfill(0, &world.history_newest_first());
     let claim = world.matrix().backfills.try_claim(&world.room_id);
     assert!(claim.is_some(), "the room is claimed");
-    let mut waiting = Box::pin(backfill_room(&world.local, &world.room_id));
+    let mut waiting = Box::pin(backfill_room(&world.local, &world.room_id, i64::MAX));
     assert!(
         poll!(waiting.as_mut()).is_pending(),
         "the second backfill waits while the room is claimed"
@@ -322,8 +322,8 @@ async fn two_backfills_at_once_fetch_once() {
     world.serve_backfill(0, &world.history_newest_first());
 
     let (first, second) = tokio::join!(
-        backfill_room(&world.local, &world.room_id),
-        backfill_room(&world.local, &world.room_id)
+        backfill_room(&world.local, &world.room_id, i64::MAX),
+        backfill_room(&world.local, &world.room_id, i64::MAX)
     );
 
     let (first, second) = (
