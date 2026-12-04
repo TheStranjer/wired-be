@@ -12,6 +12,14 @@
 //!   `since` is also `limited` when the user may see an earlier event the
 //!   timeline leaves out, whatever the timeline filter dropped, since the
 //!   client has none of its history.
+//! - A room seen afresh (an initial sync, a room joined since `since`, or one
+//!   sent anew below) has its timeline in topological order, as Synapse's
+//!   `_load_filtered_recents`: the newest events by depth among those persisted
+//!   up to `now.rooms`, so an event of another fork that arrived late sits at
+//!   its depth rather than at the end. Its `prev_batch` is the topological
+//!   token just before the first event. Every other timeline, `full_state`
+//!   with `since` included, is in stream order with a stream-token
+//!   `prev_batch` (see the `timeline` submodule).
 //! - An incremental sync sends the rooms that gained events in
 //!   `(since.rooms, now.rooms]`: those events as the timeline, and that state
 //!   less also the state at `since` (see the `state` submodule). A room whose
@@ -70,9 +78,9 @@ use self::{
     lazy::{HeroRequest, hero_members, reset_device},
     state::{StateRequest, state_at, state_events},
     summary::{SummaryRequest, build as build_summary},
-    timeline::{Timeline, gather, left_out},
+    timeline::{Order, Timeline, gather, left_out},
 };
-use super::context::SyncContext;
+use super::{context::SyncContext, token::TopologicalToken};
 use crate::{
     error::AppError,
     matrix::{
@@ -248,8 +256,12 @@ pub(super) async fn render(
 
 /// The `timeline` object of a room.
 ///
-/// Its `prev_batch` is the stream position just before the first event
-/// ([`StreamToken::prev_batch`](super::token::StreamToken::prev_batch)).
+/// Its `prev_batch` is the position just before the first event: for a
+/// stream-ordered timeline the stream token
+/// ([`StreamToken::prev_batch`](super::token::StreamToken::prev_batch)), for a
+/// topological one the topological token
+/// ([`TopologicalToken::before`](super::token::TopologicalToken::before)), as
+/// Synapse's pagination of each ends on.
 pub(super) fn timeline_json(
     ctx: &SyncContext<'_>,
     timeline: &Timeline,
@@ -259,8 +271,13 @@ pub(super) fn timeline_json(
     drop(object.insert("events".to_owned(), Value::Array(events)));
     drop(object.insert("limited".to_owned(), json!(timeline.limited)));
     if let Some(first) = timeline.events.first() {
-        let next_batch = ctx.since.map_or(ctx.now, |since| since.max(ctx.now));
-        let prev_batch = next_batch.prev_batch(first);
+        let prev_batch = match timeline.order {
+            Order::Stream => {
+                let next_batch = ctx.since.map_or(ctx.now, |since| since.max(ctx.now));
+                next_batch.prev_batch(first)
+            }
+            Order::Topological => TopologicalToken::before(first).to_string(),
+        };
         drop(object.insert("prev_batch".to_owned(), json!(prev_batch)));
     }
     Value::Object(object)
@@ -376,7 +393,15 @@ async fn build_room(
         // (from the client's position to the timeline's start) covers the gap.
         range.after = at.saturating_sub(1).max(range.after);
     }
-    let mut timeline = gather(ctx, &range).await?;
+    // A room seen afresh is a historical section of the room, in topological
+    // order; what changed since the client's position is in stream order.
+    let afresh = ctx.since.is_none() || newly_joined || plan.scope.forces_limited();
+    let order = if afresh {
+        Order::Topological
+    } else {
+        Order::Stream
+    };
+    let mut timeline = gather(ctx, &range, order).await?;
     timeline.limited |= plan.scope.forces_limited() || gap.is_some();
     if newly_joined && !timeline.limited {
         timeline.limited = left_out(ctx, &range, &timeline).await?;
