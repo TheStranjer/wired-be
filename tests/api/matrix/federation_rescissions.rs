@@ -107,7 +107,7 @@ fn leave_of(room: &FakeRoom, sender: &str, target: &str) -> Pdu {
     )
 }
 
-/// Sends `pdu` in the transaction `txn_id` and returns the result it got.
+/// Sends `pdu` in the transaction `txn_id` and returns the result it got, `null` when left out.
 async fn send(world: &World, txn_id: &str, pdu: &Pdu, raw: &Value) -> Value {
     let path = format!("/_matrix/federation/v1/send/{txn_id}");
     let body = json!({
@@ -234,7 +234,7 @@ async fn a_leave_by_another_user_is_dropped() {
 
     let result = send(&world, "t1", &leave, &pdu_json(&leave)).await;
 
-    assert_eq!(result, json!({"error": "not in room"}), "dropped");
+    assert_eq!(result, Value::Null, "dropped: left out of the answer");
     assert_still_invited(&world, &invited.room.room_id).await;
 }
 
@@ -247,7 +247,7 @@ async fn a_leave_without_the_invite_in_its_auth_events_is_dropped() {
 
     let result = send(&world, "t1", &leave, &pdu_json(&leave)).await;
 
-    assert_eq!(result, json!({"error": "not in room"}), "dropped");
+    assert_eq!(result, Value::Null, "dropped: left out of the answer");
     assert_still_invited(&world, &invited.room.room_id).await;
 }
 
@@ -261,7 +261,7 @@ async fn a_leave_of_a_user_with_no_invite_is_dropped() {
 
     let result = send(&world, "t1", &leave, &pdu_json(&leave)).await;
 
-    assert_eq!(result, json!({"error": "not in room"}), "dropped");
+    assert_eq!(result, Value::Null, "dropped: left out of the answer");
     assert_eq!(
         membership(&world, &invited.room.room_id, &dave.user_id).await,
         None,

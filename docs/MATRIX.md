@@ -769,7 +769,11 @@ tests/api/
   go to the `PduHandler` and EDUs to the `EduHandlers` registry (one handler
   per type in `federation/edu/`, unknown types ignored; each is given the
   `AppState`); both are `MatrixState::inbound`. The answer is `200 {"pdus":
-  {event_id: {} | {error}}}` even when some PDUs failed. `edu/typing.rs` and
+  {event_id: {} | {error}}}` even when some PDUs failed; as in Synapse, only
+  a PDU that fails the server ACL, the format or the signatures gets
+  `{error}`, every later ending (rejected, soft-failed, missing prevs or auth
+  events) gets `{}`, and a PDU of a room this server is not in, or of an
+  unsupported room version, is left out. `edu/typing.rs` and
   `edu/receipt.rs` do both directions: a local user's typing and public
   `m.read` receipts are queued as EDUs for the room's other servers
   (`m.read.private` never leaves), and inbound ones are stored (typing for 30
@@ -778,21 +782,22 @@ tests/api/
   debug.
   The PDU handler is `transactions/receive.rs`, which does the spec's checks
   on receipt of a PDU: the room must be known and joined by this server
-  (else the error is `not in room`); the format and signatures must fit the
+  (else the PDU is left out of the answer); the format and signatures must fit the
   room version (a bad signature drops the PDU, a wrong content hash stores it
   redacted); missing prev events are fetched with one `get_missing_events`
   (`latest_events` is the PDU alone, `earliest_events` this server's forward
-  extremities and the prevs it has, at most 10, persisted oldest first) and,
-  if still missing, the state at them is fetched (`state_ids`, then `/event`
-  or `state`, and the missing prev itself) and persisted as outliers, with the
-  resolved state used as the state before the PDU. A fetched event with its
-  own missing prevs gets the state at once, never another
-  `get_missing_events`. Fetched events that are malformed for the room version
-  are dropped, and one that cannot be persisted is left out; neither stops the
-  state being asked for. An event of that state that cannot be fetched alone,
-  or whose auth events are not stored, is left out too, and the auth rules
-  judge the PDU on the rest. The PDU is refused when the state itself cannot
-  be fetched.
+  extremities and the prevs it has, at most 10, persisted oldest first). If
+  prevs of the pushed PDU are still missing after that, it is refused
+  (`missing_prev_events`) with no state fetched, as Synapse's
+  `on_receive_pdu` does. A fetched event with its own missing prevs gets the
+  state at them at once, never another `get_missing_events`: `state_ids`,
+  then `/event` or `state`, and the missing prev itself, persisted as
+  outliers, with the resolved state used as the state before the fetched
+  event. Fetched events that are malformed for the room version are dropped,
+  and one that cannot be persisted is left out. An event of that state that
+  cannot be fetched alone, or whose auth events are not stored, is left out
+  too, and the auth rules judge the fetched event on the rest. The fetched
+  event is refused when the state itself cannot be fetched.
   `/sync` marks a room `limited` when an event in its range follows a gap (a
   prev not stored as a live event), and starts the timeline at that event.
   Missing auth events are fetched with `event_auth`; then `persist_event`

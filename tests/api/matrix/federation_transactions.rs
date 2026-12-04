@@ -210,9 +210,9 @@ async fn a_valid_transaction_is_answered_per_event() {
     }
 }
 
-/// With the default handlers, PDUs of a room this server is not in are refused per event.
+/// With the default handlers, PDUs of a room this server is not in are left out of the answer.
 #[tokio::test]
-async fn the_default_handler_refuses_pdus_of_an_unknown_room() {
+async fn the_default_handler_leaves_out_pdus_of_an_unknown_room() {
     let db = common::test_db().await;
     let fed = matrix_app_federating_with(&db, FederationHandlers::default()).await;
     let fake = FakeServer::new(REMOTE);
@@ -227,10 +227,11 @@ async fn the_default_handler_refuses_pdus_of_an_unknown_room() {
 
     assert_eq!(status, StatusCode::OK, "answered {answer}");
     assert_eq!(
-        answer["pdus"][said.as_str()],
-        json!({"error": "not in room"}),
-        "refused as an event of an unknown room"
+        answer["pdus"].get(said.as_str()),
+        None,
+        "an event of an unknown room is left out: {answer}"
     );
+    assert_eq!(answer["pdus"], json!({}), "nothing is answered");
 }
 
 /// A repeated transaction ID gets the stored answer and is not processed again.

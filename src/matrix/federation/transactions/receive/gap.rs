@@ -1,23 +1,25 @@
 //! Fetching what a received PDU needs before it can be persisted.
 //!
 //! A PDU can name prev events this server lacks: the origin sent it without
-//! the events in between, or this server missed them. [`fill_prevs`] first
-//! asks the origin for the events in between (one `get_missing_events` whose
-//! `latest_events` is the PDU alone, at most ten events) and persists them,
-//! oldest first, through the same steps as the PDU. An event of the answer
-//! that is malformed for the room version is dropped and logged. A fetched
-//! event whose own prevs are missing gets the room state at them instead of
-//! another `get_missing_events`, as in Synapse's `_process_pulled_event`.
+//! the events in between, or this server missed them. For a PDU the origin
+//! pushed, [`fill_prevs`] asks the origin for the events in between (one
+//! `get_missing_events` whose `latest_events` is the PDU alone, at most ten
+//! events) and persists them, oldest first, through the same steps as the
+//! PDU. An event of the answer that is malformed for the room version is
+//! dropped and logged. If prevs of the pushed PDU are still missing after
+//! that, whatever the reason, the PDU is refused (`missing_prev_events`) and
+//! no state is fetched for it, as in Synapse's `on_receive_pdu`.
 //!
-//! If prevs of the PDU are still missing, whether or not anything of the
-//! answer was dropped or failed to persist, it asks for the room state at
-//! each of them (`state_ids`, then the events of it, and the prev itself,
-//! that it does not have), persists those events as outliers, and gives the
-//! state before the PDU for the persist step to use, as the prev events
+//! A fetched event whose own prevs are missing gets the room state at them
+//! instead of another `get_missing_events`, as in Synapse's
+//! `_process_pulled_event`: [`fill_prevs`] asks for the room state at each of
+//! them (`state_ids`, then the events of it, and the prev itself, that it
+//! does not have), persists those events as outliers, and gives the state
+//! before the fetched event for the persist step to use, as the prev events
 //! cannot give it. An event that cannot be fetched on its own, or cannot be
-//! stored, is left out of that state, and the auth rules judge the PDU on
-//! what remains. The PDU is refused when the state itself cannot be fetched
-//! (`state_ids`, or `state` when many events are unknown).
+//! stored, is left out of that state, and the auth rules judge the fetched
+//! event on what remains. The fetched event is refused when the state itself
+//! cannot be fetched (`state_ids`, or `state` when many events are unknown).
 //!
 //! [`fill_auth`] fetches missing auth events, with their own auth chain, from
 //! the origin, and persists them as outliers. An outlier whose auth events
@@ -89,8 +91,10 @@ async fn missing_prevs(ctx: &Ctx<'_>, pdu: &Pdu) -> Result<Vec<String>, Ended> {
 /// Makes the prev events of `pdu` known, and gives the state before it if they cannot be.
 ///
 /// `None` when every prev event has a state stored, so the persist step can
-/// compute the state before `pdu` itself. `Some` is the state before `pdu`,
-/// from the state fetched at the prevs that are still missing.
+/// compute the state before `pdu` itself. `Some` is the state before a
+/// fetched `pdu`, from the state fetched at the prevs that are still missing.
+/// A pushed `pdu` (`Fetching::Gap`) whose prevs are still missing after
+/// `get_missing_events` is refused, with no state fetched.
 pub(super) async fn fill_prevs(
     ctx: &Ctx<'_>,
     pdu: &Pdu,
@@ -107,7 +111,21 @@ pub(super) async fn fill_prevs(
     if missing.is_empty() {
         return Ok(None);
     }
-    state_before(ctx, pdu, &missing).await.map(Some)
+    match fetching {
+        Fetching::Gap => {
+            warn!(
+                room_id = ctx.room_id,
+                event_id = %pdu.event_id,
+                ?missing,
+                "refusing a PDU whose prev events could not be fetched"
+            );
+            Err(ended(
+                "missing_prev_events",
+                "the prev events are unavailable",
+            ))
+        }
+        Fetching::StateOnly => state_before(ctx, pdu, &missing).await.map(Some),
+    }
 }
 
 /// The `earliest_events` of a request for the events before `pdu`.
@@ -130,8 +148,8 @@ async fn earliest_events(
 
 /// The events the origin has between this server's latest and `pdu`.
 ///
-/// A failed fetch is not an error: it gives no events, and the state is tried
-/// next. How many events the fetcher dropped as malformed is logged.
+/// A failed fetch is not an error: it gives no events, so the prevs stay
+/// missing. How many events the fetcher dropped as malformed is logged.
 async fn request_missing_events(
     ctx: &Ctx<'_>,
     pdu: &Pdu,
