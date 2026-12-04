@@ -89,6 +89,14 @@ const UPSERT_SQL: &str = "INSERT INTO users (
 const NICKNAME_HOLDER_SQL: &str = "SELECT ap_id, COALESCE(NOT local AND domain = $3, false)
      FROM users WHERE nickname = $1::citext AND ap_id <> $2 FOR UPDATE";
 
+/// Serialises upserts claiming one nickname (lowered, as citext compares) until commit.
+///
+/// `ON CONFLICT (ap_id)` absorbs only races on `ap_id`: two uncommitted inserts
+/// of one handle trip `users_nickname_key` instead, and `FOR UPDATE` cannot lock
+/// a row no one has committed yet.
+const LOCK_NICKNAME_SQL: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended('users.nickname:' || lower($1), 0))";
+
 /// Frees a nickname held by a stale mirror: prefixes it with the row's id,
 /// `<old id>.<nickname>`, the way Pleroma's `maybe_handle_clashing_nickname`
 /// does, so the old row keeps existing (its statuses and relationships stay
@@ -114,9 +122,9 @@ const RELEASE_KEY_ID_SQL: &str = "UPDATE activitypub_actors SET public_key_id = 
 /// The first fetch inserts a row with a fresh `UUIDv7` (decision 4); later
 /// fetches apply to the row with the same `ap_id`, updating the profile
 /// fields in place. Two fetches of one actor racing each other (a search
-/// retried while its detached lookup still runs) converge on that one row:
-/// the insert is keyed on `ap_id`, so the loser updates what the winner
-/// inserted. The actor's keys and endpoints are written to its
+/// retried while its detached lookup still runs) converge on that one row: a
+/// per-nickname lock orders them and the insert is keyed on `ap_id`, so the
+/// loser updates what the winner inserted. The actor's keys and endpoints are written to its
 /// `activitypub_actors` row in the same transaction, stamped
 /// `last_fetched_at` with the time of the fetch.
 ///
@@ -156,6 +164,10 @@ const RELEASE_KEY_ID_SQL: &str = "UPDATE activitypub_actors SET public_key_id = 
 /// record.
 pub async fn upsert_remote_user(pool: &PgPool, new: NewRemoteUser) -> Result<User, ActorError> {
     let mut tx = pool.begin().await?;
+    let _locked = sqlx::query(LOCK_NICKNAME_SQL)
+        .bind(new.nickname.as_str())
+        .execute(&mut *tx)
+        .await?;
     let holder: Option<(String, bool)> = sqlx::query_as(NICKNAME_HOLDER_SQL)
         .bind(new.nickname.as_str())
         .bind(new.ap_id.as_str())

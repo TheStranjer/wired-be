@@ -52,3 +52,46 @@ async fn racing_upserts_of_one_actor_converge_on_one_row() {
         .expect("the row count reads");
     assert_eq!(rows.0, 1, "one mirror, however many fetches raced");
 }
+
+/// Stores the fixture actor under `ap_id`, from its own task.
+async fn store_as(pool: PgPool, ap_id: &'static str) -> Result<User, String> {
+    let mut new = parse_actor(&fixture(MASTODON)).map_err(|err| err.to_string())?;
+    new.ap_id = ap_id.to_owned();
+    upsert_remote_user(&pool, new)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+/// Two actor ids of one origin racing for one handle both store: the later
+/// holds it and the other is renamed as a stale mirror, never a unique error.
+#[tokio::test]
+async fn racing_upserts_of_two_ids_on_one_handle_both_succeed() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let mut racers = JoinSet::new();
+    for ap_id in [
+        "https://mastodon.example/users/alice",
+        "https://mastodon.example/u/alice",
+    ] {
+        drop(racers.spawn(store_as(pool.clone(), ap_id)));
+    }
+    while let Some(joined) = racers.join_next().await {
+        let stored = joined
+            .expect("the racer did not panic")
+            .expect("the racing upsert did not fail");
+        assert_eq!(stored.domain.as_deref(), Some("mastodon.example"));
+    }
+    let nicknames: Vec<String> = sqlx::query_scalar("SELECT nickname::text FROM users")
+        .fetch_all(&pool)
+        .await
+        .expect("the nicknames read");
+    assert_eq!(nicknames.len(), 2, "one row per actor id: {nicknames:?}");
+    assert_eq!(
+        nicknames
+            .iter()
+            .filter(|nickname| nickname.as_str() == "alice@mastodon.example")
+            .count(),
+        1,
+        "exactly one row holds the handle: {nicknames:?}"
+    );
+}
