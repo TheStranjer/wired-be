@@ -22,6 +22,13 @@ use crate::{
 pub struct AppState {
     /// PostgreSQL connection pool.
     pub db: PgPool,
+    /// The connections that hold Matrix client transaction locks, apart from [`db`](Self::db).
+    ///
+    /// Built by [`lock_pool`](crate::models::matrix_event_txn::lock_pool),
+    /// which says why; it connects only once Matrix sends. Compiled by the
+    /// `matrix` feature.
+    #[cfg(feature = "matrix")]
+    pub matrix_txn_locks: PgPool,
     /// Wakes this process's idle job worker (see [`Worker`](crate::jobs::Worker)).
     ///
     /// Call `notify_one` after enqueueing a job that should not wait for the
@@ -103,8 +110,12 @@ impl AppState {
     #[must_use]
     pub fn new(db: PgPool, config: Arc<Config>) -> Self {
         let hub = Hub::new(&db);
+        #[cfg(feature = "matrix")]
+        let matrix_txn_locks = crate::models::matrix_event_txn::lock_pool(&db);
         Self {
             db,
+            #[cfg(feature = "matrix")]
+            matrix_txn_locks,
             job_wake: Arc::default(),
             hub,
             http_client: HttpClient::from(config.as_ref()),

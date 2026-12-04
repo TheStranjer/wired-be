@@ -3,10 +3,12 @@
 //! The client picks a transaction ID per send. A retry with the same ID from
 //! the same device (the same user and device) answers with the event ID of the
 //! first send and sends nothing, so a lost answer never double-posts. The
-//! handler looks the transaction up first; otherwise it builds the event,
-//! checks its size, persists it, and records the transaction. [`txn_id_for`]
-//! is the reverse lookup: the event renderer calls it so the sending device
-//! sees `unsigned.transaction_id` when it reads the event back.
+//! requests of one transaction run one at a time, across processes: the handler
+//! locks the transaction and looks it up; otherwise it builds the event, checks
+//! its size, records the transaction and persists the event (see `idempotent`).
+//! [`txn_id_for`] is the reverse lookup: the event renderer calls it so the
+//! sending device sees `unsigned.transaction_id` when it reads the event back,
+//! from the first `/sync` that shows it.
 //!
 //! Refused:
 //! - any send by a suspended account (403 `M_USER_SUSPENDED`; it may still
@@ -19,7 +21,7 @@
 //! - an event whose whole PDU, signatures included, is over
 //!   [`MAX_PDU_BYTES`] (413 `M_TOO_LARGE`);
 //! - an event the room's auth rules reject (403 `M_FORBIDDEN` with the
-//!   reason). Nothing is recorded then, so a retry is judged again.
+//!   reason). No transaction stays recorded, so a retry is judged again.
 //!
 //! An application service may set an event's `origin_server_ts` with `?ts=`
 //! (see `request_clock`); the event still goes at the tip of the room.
@@ -29,15 +31,14 @@
 //! state alone (as Synapse).
 //!
 //! `m.room.encrypted` is an ordinary message type with opaque content. Sends
-//! count against the message bucket, [`MATRIX_MESSAGE`]. Two retries that
-//! race each other before the first is recorded may both send; the later
-//! recording loses and answers with the first event's ID. A job on
+//! count against the message bucket, [`MATRIX_MESSAGE`]. A job on
 //! `matrix_background` ([`sweep_job`]) forgets transactions after a day.
 //!
 //! `PUT /v3/rooms/{roomId}/redact/{eventId}/{txnId}` lives in the `redact`
 //! submodule and shares the transaction table.
 
 mod expiry;
+mod idempotent;
 mod redact;
 #[cfg(test)]
 mod tests;
@@ -47,11 +48,11 @@ use axum::{
     extract::{Path, RawQuery, State},
     routing::put,
 };
-use chrono::Utc;
 use serde_json::{Value, json};
 use url::form_urlencoded;
 
 pub use self::expiry::{KIND_SWEEP, handle_sweep, sweep, sweep_job};
+use self::idempotent::persist_recorded;
 pub use crate::models::matrix_event_txn::txn_id_for;
 use crate::{
     error::AppError,
@@ -63,12 +64,12 @@ use crate::{
             builder::{BuildRequest, Pdu, build_event},
             check::Verdict,
             clock::{EventClock, RequestClock},
-            persist::{PersistOptions, PersistOutcome, persist_event},
+            persist::PersistOutcome,
         },
         json::MatrixJson,
         rate_limit::{MATRIX_MESSAGE, matrix_rate_limit},
     },
-    models::matrix_event_txn::{self, NewTxn, send_scope},
+    models::matrix_event_txn::{self, TxnKey, send_scope},
     state::AppState,
 };
 
@@ -186,17 +187,9 @@ pub(super) async fn build_checked(
     Ok(pdu)
 }
 
-/// Builds and persists the event `request` describes; returns its event ID.
-///
-/// The room's auth rules decide: a rejected or soft-failed event is the
-/// sender's doing and answers 403.
-pub(in crate::matrix) async fn build_and_persist(
-    state: &AppState,
-    clock: &dyn EventClock,
-    request: &BuildRequest<'_>,
-) -> Result<String, MatrixError> {
-    let pdu = build_checked(state, clock, request).await?;
-    match persist_event(state, pdu.version, &pdu, PersistOptions::default()).await? {
+/// The event ID of a send's outcome, or why the event was not sent.
+fn accepted_id(outcome: PersistOutcome) -> Result<String, MatrixError> {
+    match outcome {
         PersistOutcome::Persisted {
             event_id,
             verdict: Verdict::Accepted,
@@ -216,6 +209,21 @@ pub(in crate::matrix) async fn build_and_persist(
     }
 }
 
+/// Builds and persists the event `request` describes; returns its event ID.
+///
+/// The room's auth rules decide: a rejected or soft-failed event is the
+/// sender's doing and answers 403. With a `txn`, which the caller has locked,
+/// the transaction is recorded as [`persist_recorded`] does.
+pub(in crate::matrix) async fn build_and_persist(
+    state: &AppState,
+    clock: &dyn EventClock,
+    request: &BuildRequest<'_>,
+    txn: Option<&TxnKey<'_>>,
+) -> Result<String, MatrixError> {
+    let pdu = build_checked(state, clock, request).await?;
+    persist_recorded(state, txn, &pdu, accepted_id).await
+}
+
 /// `PUT /v3/rooms/{roomId}/send/{eventType}/{txnId}`: the new event's ID.
 async fn send_event(
     State(state): State<AppState>,
@@ -228,9 +236,15 @@ async fn send_event(
     let user_id = caller.user_id.as_str();
     let device_id = caller.device_key();
     let scope = send_scope(&room_id, &event_type);
-    if let Some(event_id) =
-        matrix_event_txn::get(&state.db, user_id, device_id, &scope, &txn_id).await?
-    {
+    let key = TxnKey {
+        user_id,
+        device_id,
+        scope: &scope,
+        txn_id: &txn_id,
+    };
+    // Held until the request ends: a retry waits here and then finds the event.
+    let _lock = matrix_event_txn::lock_txn(&state.matrix_txn_locks, &key).await?;
+    if let Some(event_id) = matrix_event_txn::find_sent(&state.db, &key).await? {
         return Ok(Json(json!({ "event_id": event_id })));
     }
     check_type(&event_type)?;
@@ -240,7 +254,7 @@ async fn send_event(
         ));
     }
     check_numbers(&content)?;
-    let sent = build_and_persist(
+    let event_id = build_and_persist(
         &state,
         &request_clock(&caller, query.as_deref())?,
         &BuildRequest {
@@ -251,26 +265,8 @@ async fn send_event(
             content: &content,
             redacts: None,
         },
+        Some(&key),
     )
     .await?;
-    let recorded = matrix_event_txn::insert(
-        &state.db,
-        &NewTxn {
-            user_id,
-            device_id,
-            txn_id: &txn_id,
-            event_id: &sent,
-            inserted_at: Utc::now(),
-            scope: &scope,
-        },
-    )
-    .await?;
-    let event_id = if recorded {
-        sent
-    } else {
-        matrix_event_txn::get(&state.db, user_id, device_id, &scope, &txn_id)
-            .await?
-            .ok_or_else(|| AppError::Internal("a recorded transaction vanished".to_owned()))?
-    };
     Ok(Json(json!({ "event_id": event_id })))
 }

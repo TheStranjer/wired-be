@@ -1,18 +1,23 @@
 //! The `matrix_event_txns` table: the client transaction each sent event came from.
 //!
-//! `/send` looks a transaction up with [`get`] (a retry finds its event) and
-//! records the one it creates with [`insert`]; [`record`] is the same without
-//! a time. `/sync` and the history endpoints ask [`txn_id_for`] which of the
-//! events they are about to return were sent by the requesting device, so
-//! that only that device sees `unsigned.transaction_id`. [`sweep`] deletes the
-//! rows that outlived [`RETENTION`]. Transaction IDs are scoped to the sending
-//! user, device and endpoint path (the `scope`: [`send_scope`], [`redact_scope`]).
+//! `/send` holds a transaction with [`lock_txn`], looks it up with
+//! [`find_sent`] (a retry finds its event) and records the one it creates with
+//! [`insert`] before the event is stored, [`delete`]-ing it again if the event
+//! is refused; [`record`] is [`insert`] without a time. `/sync` and the history
+//! endpoints ask [`txn_id_for`] which of the events they are about to return
+//! were sent by the requesting device, so that only that device sees
+//! `unsigned.transaction_id`. [`sweep`] deletes the rows that outlived
+//! [`RETENTION`]. Transaction IDs are scoped to the sending user, device and
+//! endpoint path (the `scope`: [`send_scope`], [`redact_scope`]).
+
+mod lock;
 
 use std::{collections::HashMap, time::Duration};
 
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 
+pub use self::lock::{TxnKey, find_sent, lock_pool, lock_txn};
 use crate::error::AppResult;
 
 /// The scope of a `/send` transaction: the room and the event type in the path.
@@ -48,6 +53,10 @@ const GET_SQL: &str = "SELECT event_id FROM matrix_event_txns
 /// [`txn_id_for`]: the transactions of one device among some events.
 const TXN_ID_FOR_SQL: &str = "SELECT event_id, txn_id FROM matrix_event_txns
   WHERE user_id = $1 AND device_id = $2 AND event_id = ANY($3)";
+
+/// [`delete`]: forgets one transaction.
+const DELETE_SQL: &str = "DELETE FROM matrix_event_txns
+    WHERE user_id = $1 AND device_id = $2 AND scope = $3 AND txn_id = $4";
 
 /// [`sweep`]: deletes the rows written before `$1`.
 const SWEEP_SQL: &str = "DELETE FROM matrix_event_txns WHERE inserted_at < $1";
@@ -144,6 +153,29 @@ pub async fn get<'e, E: PgExecutor<'e>>(
         .fetch_optional(executor)
         .await?;
     Ok(found)
+}
+
+/// Forgets the device's transaction `txn_id` at `scope`, if it is recorded.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn delete<'e, E: PgExecutor<'e>>(
+    executor: E,
+    user_id: &str,
+    device_id: &str,
+    scope: &str,
+    txn_id: &str,
+) -> AppResult<()> {
+    sqlx::query(DELETE_SQL)
+        .bind(user_id)
+        .bind(device_id)
+        .bind(scope)
+        .bind(txn_id)
+        .execute(executor)
+        .await
+        .map(drop)?;
+    Ok(())
 }
 
 /// The transaction ids of those `event_ids` that `device_id` of `user_id` sent.
@@ -339,6 +371,32 @@ mod tests {
             .expect("get");
         assert_eq!(found_a, Some("$a".to_owned()), "room A keeps its event");
         assert_eq!(found_b, Some("$b".to_owned()), "room B has its own");
+    }
+
+    #[tokio::test]
+    async fn delete_forgets_only_the_named_transaction() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let now = Utc::now();
+        let gone = insert(db.pool(), &new_txn("t1", "$one", now))
+            .await
+            .expect("insert");
+        let kept = insert(db.pool(), &new_txn("t2", "$two", now))
+            .await
+            .expect("insert");
+        assert!(gone && kept, "both rows were written");
+
+        delete(db.pool(), "@alice:example.test", "DEV", "", "t1")
+            .await
+            .expect("delete");
+
+        let first = get(db.pool(), "@alice:example.test", "DEV", "", "t1").await;
+        let second = get(db.pool(), "@alice:example.test", "DEV", "", "t2").await;
+        assert_eq!(first.expect("get"), None, "the named one is gone");
+        assert_eq!(
+            second.expect("get"),
+            Some("$two".to_owned()),
+            "the other stays"
+        );
     }
 
     #[test]
