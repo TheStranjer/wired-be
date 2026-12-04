@@ -9,7 +9,9 @@
 //! CORS ([`cors`]), rate limiting ([`rate_limit::matrix_rate_limit`]), and the `M_UNRECOGNIZED` fallbacks for an unknown path
 //! (404, under any `/_matrix/` path) and a wrong method (405); `r0` client
 //! paths are aliases of `v3` ([`aliases`]). The `/_synapse` family holds the
-//! shared-secret registration only while a secret is configured.
+//! shared-secret registration only while a secret is configured. A request
+//! that changes state runs to completion even when its client goes away or it
+//! times out ([`detach`]).
 
 pub mod account_events;
 pub mod aliases;
@@ -19,6 +21,7 @@ pub mod avatar_sync;
 pub mod client;
 pub mod cors;
 pub mod cross_signing_reset;
+pub mod detach;
 pub mod e2ee;
 pub mod ephemeral;
 pub mod error;
@@ -86,13 +89,16 @@ where
 ///
 /// A wrong method is 405 `M_UNRECOGNIZED`, and every response, errors and
 /// fallbacks included, carries the CORS headers; an `OPTIONS` preflight is
-/// answered 204 before it reaches a handler.
+/// answered 204 before it reaches a handler. A request other than `GET`,
+/// `HEAD` or `OPTIONS` runs in its own task ([`detach::run_to_completion`]),
+/// inside the application's request timeout.
 fn with_conventions<S>(router: Router<S>) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
     router
         .method_not_allowed_fallback(unrecognized_method)
+        .layer(from_fn(detach::run_to_completion))
         .layer(cors::layer())
         .layer(from_fn(cors::preflight_answer))
 }

@@ -24,7 +24,7 @@ use crate::error::AppError;
 mod tests;
 
 /// What a client is told for a server-side failure; the cause stays in the log.
-const INTERNAL_MESSAGE: &str = "Internal server error";
+pub(super) const INTERNAL_MESSAGE: &str = "Internal server error";
 /// The `retry_after_ms` sent for a rate limit that does not say how long to wait.
 const DEFAULT_RETRY_AFTER_MS: u64 = 1000;
 
