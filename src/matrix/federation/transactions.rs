@@ -2,7 +2,9 @@
 //!
 //! A transaction carries up to 50 PDUs (room events) and 100 EDUs (ephemeral
 //! data). It is answered `200 {"pdus": {event_id: {} | {error}}}` even when
-//! some PDUs failed: a failure is per event. The transaction is checked
+//! some PDUs failed: a failure is per event, and, as in Synapse, only a
+//! failure before processing (server ACL, format, signatures) is an
+//! `error`; a PDU of a room this server is not in is left out. The transaction is checked
 //! against the authenticated origin, de-duplicated by `(origin, txn_id)` (a
 //! repeat gets the stored answer and is not processed again), and handled
 //! one at a time per origin, under an advisory lock.
@@ -117,7 +119,7 @@ async fn process_pdus(
     let mut results = Map::new();
     for pdu in pdus {
         let Some(outcome) = handlers.pdu.handle_pdu(state, origin, pdu).await else {
-            warn!(%origin, "ignoring a PDU that has no event ID");
+            warn!(%origin, "leaving a PDU out of the answer: no event ID, or an unknown room");
             continue;
         };
         let _previous = results.insert(outcome.event_id, result_json(outcome.result));

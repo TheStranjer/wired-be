@@ -77,7 +77,7 @@ async fn without_partial_state_the_message_of_an_unknown_member_is_rejected() {
 
     let outcome = rig.handle(&scene.message).await;
 
-    assert!(outcome.result.is_err(), "refused: {outcome:?}");
+    assert_eq!(outcome.result, Ok(()), "a rejection is answered {{}}");
     let row = rig.row(&scene.message.event_id).await.expect("stored");
     assert!(row.rejected_reason.is_some(), "stored as rejected");
 }

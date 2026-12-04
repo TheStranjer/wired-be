@@ -19,7 +19,7 @@
 
 use serde_json::Value;
 
-use super::{Ctx, Ended, Handled, ended, not_in_room, read, verified};
+use super::{Ctx, Ended, Handled, ended, not_in_room, read, unsupported_version, verified};
 use crate::{
     matrix::{
         federation::leaves::{
@@ -90,8 +90,7 @@ async fn version_of(
     user_id: &str,
 ) -> Result<SupportedRoomVersion, Ended> {
     if let Some(name) = read(matrix_room_state::room_version(&state.db, room_id).await)? {
-        return SupportedRoomVersion::parse(&name)
-            .map_err(|_unsupported| ended("rejected", "the room has an unsupported version"));
+        return SupportedRoomVersion::parse(&name).map_err(|_unsupported| unsupported_version());
     }
     let invite = read(matrix_invite_room_state::get(&state.db, room_id, user_id).await)?;
     Ok(invite.map_or(SupportedRoomVersion::DEFAULT, |stub| {

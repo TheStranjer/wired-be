@@ -2,6 +2,7 @@
 
 mod gaps;
 mod partial;
+mod pushed;
 mod support;
 
 use futures::FutureExt as _;
@@ -9,13 +10,14 @@ use ruma::events::StateEventType;
 use serde_json::{Value, json};
 
 use self::support::{
-    ALICE, BOB, MESSAGE, REMOTE, ROOM, Rig, Spec, event, insert_room, persist_accepted, raw,
+    ALICE, BOB, MESSAGE, REMOTE, ROOM, Rig, Spec, VERSION, event, insert_room, persist_accepted,
+    raw,
 };
 use super::RoomLocks;
 use crate::{
     matrix::{
         events::builder::Pdu, federation::transactions::pdu::PduOutcome, media::test_rig::key_of,
-        state::StateMap,
+        room_version::event_id_for, signing::to_canonical_object, state::StateMap,
     },
     models::{
         matrix_account, matrix_push_action,
@@ -84,47 +86,59 @@ async fn a_pdu_delivered_twice_is_accepted_twice() {
     );
 }
 
-/// A PDU of a room this server does not know is refused as `not in room`.
+/// The event ID of the raw PDU `raw`, in the test room's version.
+fn id_of(raw: &Value) -> String {
+    let object = to_canonical_object(raw).expect("the PDU is an object");
+    event_id_for(&object, VERSION).expect("the PDU is named")
+}
+
+/// A PDU of a room this server does not know is left out of the answer, as Synapse does.
 #[tokio::test]
-async fn a_pdu_of_an_unknown_room_is_refused() {
+async fn a_pdu_of_an_unknown_room_is_left_out() {
     let rig = Rig::new().await;
     let message = rig.message("hello", &[&rig.room.bob_join]);
     let mut stray = raw(&message);
     stray["room_id"] = json!("!nowhere:remote.test");
 
-    let outcome = rig
-        .handle_raw(&stray)
-        .await
-        .expect("the PDU has an event ID");
+    let outcome = rig.handle_raw(&stray).await;
 
-    assert_eq!(
-        outcome.result,
-        Err("not in room".to_owned()),
-        "refused for the room"
-    );
-    assert!(rig.row(&outcome.event_id).await.is_none(), "not stored");
+    assert_eq!(outcome, None, "left out of the answer");
+    assert!(rig.row(&id_of(&stray)).await.is_none(), "not stored");
     assert!(rig.mock.seen().is_empty(), "nothing was fetched");
 }
 
-/// A PDU of a room this server knows but has no member in is refused as `not in room`.
+/// A PDU of a room this server knows but has no member in is left out of the answer.
 #[tokio::test]
-async fn a_pdu_of_a_room_this_server_left_is_refused() {
+async fn a_pdu_of_a_room_this_server_left_is_left_out() {
     let rig = Rig::new().await;
     insert_room(&rig.state, "!empty:remote.test").await;
     let message = rig.message("hello", &[&rig.room.bob_join]);
     let mut stray = raw(&message);
     stray["room_id"] = json!("!empty:remote.test");
 
-    let outcome = rig
-        .handle_raw(&stray)
-        .await
-        .expect("the PDU has an event ID");
+    let outcome = rig.handle_raw(&stray).await;
 
-    assert_eq!(
-        outcome.result,
-        Err("not in room".to_owned()),
-        "no local member"
-    );
+    assert_eq!(outcome, None, "no local member: left out");
+    assert!(rig.row(&id_of(&stray)).await.is_none(), "not stored");
+}
+
+/// A PDU of a room whose version this server does not support is left out of the answer.
+#[tokio::test]
+async fn a_pdu_of_a_room_of_an_unsupported_version_is_left_out() {
+    let rig = Rig::new().await;
+    sqlx::query("UPDATE matrix_rooms SET room_version = 'org.test.unknown' WHERE room_id = $1")
+        .bind(ROOM)
+        .execute(&rig.state.db)
+        .await
+        .map(drop)
+        .expect("the version updates");
+    let message = rig.message("hello", &[&rig.room.bob_join]);
+
+    let outcome = rig.handle_raw(&raw(&message)).await;
+
+    assert_eq!(outcome, None, "left out of the answer");
+    assert!(rig.row(&message.event_id).await.is_none(), "not stored");
+    assert!(rig.mock.seen().is_empty(), "nothing was fetched");
 }
 
 /// A PDU that fails the format checks is refused and not stored.
@@ -232,9 +246,9 @@ async fn a_gap_is_filled_through_get_missing_events() {
     assert_eq!(body["limit"], json!(10), "ten events at most");
 }
 
-/// A gap `get_missing_events` cannot fill is filled with the room state at the missing prev.
+/// A fetched event whose own prev is unknown gets the room state there, and the pushed PDU is stored.
 #[tokio::test]
-async fn a_big_gap_is_filled_through_the_state() {
+async fn a_fetched_event_gets_the_state_and_the_pushed_pdu_is_stored() {
     let rig = Rig::new().await;
     let r = &rig.room;
     let topic_spec = rig.alice(
@@ -246,9 +260,9 @@ async fn a_big_gap_is_filled_through_the_state() {
     let topic = event(&rig.remote, &topic_spec);
     let second = rig.message("two", &[&topic]);
     let third = rig.message("three", &[&second]);
-    rig.serve_missing(&[]);
+    rig.serve_missing(&[&second]);
     rig.serve_state_ids(
-        &second,
+        &topic,
         &[
             &r.create,
             &r.alice_join,
@@ -256,7 +270,6 @@ async fn a_big_gap_is_filled_through_the_state() {
             &r.rules,
             &r.local_join,
             &r.bob_join,
-            &topic,
         ],
         &[],
     );
@@ -266,20 +279,24 @@ async fn a_big_gap_is_filled_through_the_state() {
 
     assert_eq!(outcome.result, Ok(()), "accepted");
     let fetched = rig.row(&topic.event_id).await.expect("the topic is stored");
-    assert!(fetched.outlier, "the state event came in as an outlier");
-    let stored = rig.row(&third.event_id).await.expect("stored");
-    assert!(!stored.outlier, "the PDU is a regular event");
-    assert!(stored.rejected_reason.is_none(), "not rejected");
-    assert!(
-        rig.row(&second.event_id).await.is_none(),
-        "the missing prev stays missing"
-    );
-    let before = state_before(&rig, &third).await.expect("a state is stored");
+    assert!(fetched.outlier, "the missing prev came in as an outlier");
+    for pdu in [&second, &third] {
+        let row = rig.row(&pdu.event_id).await.expect("stored");
+        assert!(!row.outlier, "{} is a regular event", pdu.event_id);
+        assert!(
+            row.rejected_reason.is_none(),
+            "{} is not rejected",
+            pdu.event_id
+        );
+    }
+    let before = state_before(&rig, &second)
+        .await
+        .expect("a state is stored");
     let key = (StateEventType::from("m.room.topic"), String::new());
     assert_eq!(
         before.get(&key).map(|id| id.as_str().to_owned()),
         Some(topic.event_id.clone()),
-        "the state before the PDU has the fetched topic"
+        "the state before the fetched event has the topic"
     );
     let methods: Vec<String> = rig
         .mock
@@ -289,12 +306,21 @@ async fn a_big_gap_is_filled_through_the_state() {
         .collect();
     assert_eq!(
         methods,
-        ["POST", "GET", "GET", "GET"],
-        "missing events, state ids, the topic, the prev the origin does not give"
+        ["POST", "GET", "GET"],
+        "missing events, then the state ids and the prev of the fetched event"
+    );
+    let extremities = rig.extremities().await;
+    assert!(
+        extremities.contains(&third.event_id),
+        "the chain ends in the pushed PDU: {extremities:?}"
+    );
+    assert!(
+        !extremities.contains(&second.event_id),
+        "the fetched event is followed by the pushed PDU: {extremities:?}"
     );
 }
 
-/// A gap that cannot be fetched at all refuses the PDU and stores nothing.
+/// A pushed PDU whose gap cannot be fetched is refused, stores nothing, and is answered `{}`.
 #[tokio::test]
 async fn an_unfetchable_gap_is_refused() {
     let rig = Rig::new().await;
@@ -303,13 +329,18 @@ async fn an_unfetchable_gap_is_refused() {
 
     let outcome = rig.handle(&second).await;
 
-    let reason = outcome.result.expect_err("the gap cannot be filled");
-    assert!(reason.contains("could not fetch"), "the reason: {reason}");
+    assert_eq!(outcome.result, Ok(()), "refused after the checks: {{}}");
     assert!(rig.row(&second.event_id).await.is_none(), "not stored");
     assert_eq!(
         rig.extremities().await,
         vec![rig.room.bob_join.event_id.clone()],
         "the room did not move"
+    );
+    let seen = rig.mock.seen();
+    assert_eq!(seen.len(), 1, "get_missing_events alone: {seen:?}");
+    assert!(
+        seen.iter().all(|request| request.method == "POST"),
+        "no state was asked for: {seen:?}"
     );
 }
 

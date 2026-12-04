@@ -13,12 +13,14 @@ use crate::{
     state::AppState,
 };
 
-/// What became of one PDU: its event ID and whether it was accepted.
+/// What the sender is told of one PDU: its event ID and `{}` or an error.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PduOutcome {
     /// The event ID, hashed per the room's version.
     pub event_id: String,
-    /// `Ok` when the PDU was accepted, else the reason it was not.
+    /// `Err` with the reason when the PDU failed a check made before it is
+    /// processed (server ACL, format, signatures), else `Ok`, as Synapse
+    /// answers: what processing decides is logged, not told.
     pub result: Result<(), String>,
 }
 
@@ -28,9 +30,10 @@ pub trait PduHandler: fmt::Debug + Send + Sync {
     ///
     /// The event ID comes from hashing the PDU per its room's version, which
     /// only the handler knows, so it returns the ID with the result. `None`
-    /// is for a PDU so malformed that it has no ID: it is left out of the
-    /// answer, as Synapse does. `state` is the application state, for the
-    /// database and the federation client.
+    /// is for a PDU left out of the answer, as Synapse does: one so malformed
+    /// that it has no ID, or one of a room this server is not in or whose
+    /// version it does not support. `state` is the application state, for
+    /// the database and the federation client.
     fn handle_pdu<'a>(
         &'a self,
         state: &'a AppState,

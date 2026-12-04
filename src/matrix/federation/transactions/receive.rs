@@ -12,11 +12,11 @@
 //! 3. The signatures must verify (the sender's server, and any other signer
 //!    the room version requires): a failure drops the PDU. A content hash
 //!    that does not match keeps the PDU in its redacted form.
-//! 4. Prev events this server lacks are filled in: first from
+//! 4. Prev events this server lacks are asked for once, with
 //!    `get_missing_events` of the origin (`latest_events` is the PDU itself),
-//!    then, if some are still missing, from the room state at them, also when
-//!    that first step dropped or could not persist an event. The PDU is
-//!    refused only when the state itself cannot be fetched.
+//!    and what it returns is persisted. If prevs of the PDU are still missing
+//!    after that, the PDU is refused (`missing_prev_events`), with no state
+//!    fetched for it, as Synapse does.
 //! 5. Auth events this server lacks are fetched from the origin, as outliers.
 //! 6. [`persist_event`](crate::matrix::events::persist::persist_event) runs the auth checks and stores the PDU: rejected, or
 //!    soft-failed, as the checks decide. In a room whose state is partial
@@ -24,15 +24,23 @@
 //!    reprocessed once the state is complete.
 //!
 //! The events fetched in step 4 go through the same steps, except that their
-//! own missing prevs are filled from the room state at once, never with
-//! another `get_missing_events`. PDUs of one room are handled one at a time,
-//! so filling a gap does not race another PDU of the room. Each PDU is logged once, with its
-//! `room_id`, `event_id`, `origin`, `outcome`, `reason` and the number of
-//! events `fetched` for it.
+//! own missing prevs are filled from the room state at them, fetched from the
+//! origin, never with another `get_missing_events`; they are refused only
+//! when that state cannot be fetched. PDUs of one room are handled one at a
+//! time, so filling a gap does not race another PDU of the room. Each PDU is
+//! logged once, with its `room_id`, `event_id`, `origin`, `outcome`, `reason`
+//! and the number of events `fetched` for it.
+//!
+//! The answer to the sender is Synapse's: `{"error": ...}` only for a PDU
+//! that fails before step 4 (the server ACL, the format, the signatures), and
+//! `{}` for every later ending, which Synapse reaches in the background. A
+//! PDU of a room this server is not in, or of a room version it does not
+//! support, is left out of the answer.
 //!
 //! Reference: Synapse `federation_event.py` (`on_receive_pdu`,
 //! `_process_pulled_events`, `_get_missing_events_for_pdu`,
-//! `_compute_event_context_with_maybe_missing_prevs`).
+//! `_compute_event_context_with_maybe_missing_prevs`) and
+//! `federation_server.py` (`_handle_pdus_in_txn`, `_handle_received_pdu`).
 
 mod format;
 mod gap;
@@ -77,7 +85,7 @@ use crate::{
 /// How the prev events a PDU lacks may be fetched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fetching {
-    /// A PDU the origin sent: ask for the events in between, then for the state.
+    /// A PDU the origin sent: ask for the events in between, then refuse it if prevs stay missing.
     Gap,
     /// An event fetched for a PDU: go straight to the state at its missing prevs.
     StateOnly,
@@ -86,13 +94,26 @@ enum Fetching {
 /// Why a PDU of a server the room's ACL denies is dropped.
 const SERVER_ACL_REASON: &str = "server ACL";
 
+/// What the sender of a PDU is told of it in the answer to the transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Told {
+    /// `{}`: the PDU got past the checks made before it is processed.
+    Nothing,
+    /// `{"error": reason}`: the PDU failed the server ACL, the format or the signatures.
+    Error,
+    /// Nothing at all: the PDU is left out of the answer.
+    Omitted,
+}
+
 /// How handling a PDU ended: what is logged, and what the sender is told.
 #[derive(Debug)]
 struct Ended {
     /// The outcome, as logged: `accepted`, `soft_failed`, `rejected`, `dropped`, ...
     outcome: &'static str,
-    /// Why, for the log and the sender; empty for an accepted PDU.
+    /// Why, for the log, and for the sender when it is told an error; empty for an accepted PDU.
     reason: String,
+    /// What the sender is told.
+    told: Told,
 }
 
 /// How a PDU of a room is taken, with the room's version.
@@ -116,11 +137,28 @@ impl Route {
 /// `Ok` when the PDU is in (stored now, or before), `Err` when it is refused.
 type Handled = Result<Ended, Ended>;
 
-/// An ending with `outcome` and `reason`.
+/// An ending with `outcome` and `reason`, after which the sender is told `{}`.
 fn ended(outcome: &'static str, reason: &str) -> Ended {
     Ended {
         outcome,
         reason: reason.to_owned(),
+        told: Told::Nothing,
+    }
+}
+
+/// An ending before the PDU is processed, which the sender is told as an error.
+fn refused_early(outcome: &'static str, reason: &str) -> Ended {
+    Ended {
+        told: Told::Error,
+        ..ended(outcome, reason)
+    }
+}
+
+/// An ending that leaves the PDU out of the answer.
+fn omitted(outcome: &'static str, reason: &str) -> Ended {
+    Ended {
+        told: Told::Omitted,
+        ..ended(outcome, reason)
     }
 }
 
@@ -129,7 +167,12 @@ const NOT_IN_ROOM: &str = "not_in_room";
 
 /// The ending of a PDU for a room this server is not in.
 fn not_in_room() -> Ended {
-    ended(NOT_IN_ROOM, "not in room")
+    omitted(NOT_IN_ROOM, "not in room")
+}
+
+/// The ending of a PDU of a room whose version this server does not support.
+fn unsupported_version() -> Ended {
+    omitted("unsupported_version", "the room has an unsupported version")
 }
 
 /// The ending of a server fault, which is logged and not told to the sender.
@@ -226,7 +269,8 @@ impl PduHandler for ReceivingPduHandler {
 impl ReceivingPduHandler {
     /// Handles `raw`, which `origin` sent, and logs how it ended.
     ///
-    /// `None` when the PDU has no event ID, or Matrix is not running.
+    /// `None` when the PDU has no event ID, is of a room this server is not
+    /// in or does not support, or Matrix is not running.
     async fn receive(&self, state: &AppState, origin: &str, raw: &Value) -> Option<PduOutcome> {
         let matrix = state.matrix.as_deref()?;
         let object = to_canonical_object(raw).ok()?;
@@ -264,10 +308,12 @@ impl ReceivingPduHandler {
             fetched = ctx.fetched(),
             "handled a received PDU"
         );
-        Some(PduOutcome {
-            event_id,
-            result: handled.map(drop).map_err(|refusal| refusal.reason),
-        })
+        let result = match done.told {
+            Told::Nothing => Ok(()),
+            Told::Error => Err(done.reason.clone()),
+            Told::Omitted => return None,
+        };
+        Some(PduOutcome { event_id, result })
     }
 
     /// Handles `raw` of a known room, holding the room's lock.
@@ -279,7 +325,7 @@ impl ReceivingPduHandler {
                 Route::Rescission(_) => rescission::process(ctx, raw).await,
             }
         } else {
-            Err(ended("dropped", SERVER_ACL_REASON))
+            Err(refused_early("dropped", SERVER_ACL_REASON))
         };
         drop(room);
         handled
@@ -321,18 +367,17 @@ async fn known_room(
     if !servers.contains(&matrix.signing_key.server_name) {
         return Err(not_in_room());
     }
-    SupportedRoomVersion::parse(&version)
-        .map_err(|_unsupported| ended("rejected", "the room has an unsupported version"))
+    SupportedRoomVersion::parse(&version).map_err(|_unsupported| unsupported_version())
 }
 
 /// Steps 2 and 3: `raw` as a PDU of the right format whose signatures verify.
 async fn verified(ctx: &Ctx<'_>, raw: &Value) -> Result<Pdu, Ended> {
-    format::validate(raw, ctx.version).map_err(|reason| ended("invalid", &reason))?;
+    format::validate(raw, ctx.version).map_err(|reason| refused_early("invalid", &reason))?;
     ctx.matrix
         .fetcher()
         .verify_pdu(raw, ctx.version)
         .await
-        .map_err(|error| ended("dropped", &error.to_string()))
+        .map_err(|error| refused_early("dropped", &error.to_string()))
 }
 
 /// Steps 2 and 3 for `raw`, then the rest of the way.

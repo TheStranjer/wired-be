@@ -1,28 +1,17 @@
-//! Tests of how a gap before a received PDU is asked for: events in between, then the state.
+//! Tests of how a gap before a received PDU is asked for.
+//!
+//! A pushed PDU gets one `get_missing_events` and is refused when its prevs
+//! stay missing; an event that call returns gets the room state at its own
+//! missing prevs.
 
-use axum::{
-    Router,
-    body::Body,
-    http::{Request, StatusCode, header::AUTHORIZATION},
-};
-use http_body_util::BodyExt as _;
 use ruma::events::StateEventType;
-use serde_json::{Value, json};
-use tower::ServiceExt as _;
+use serde_json::json;
 
 use super::{
     MEMBER, state_before,
-    support::{ALICE, BOB, MESSAGE, ROOM, Rig, Spec, event, persist_accepted, raw},
+    support::{ALICE, BOB, MESSAGE, Rig, Spec, event, persist_accepted, raw},
 };
-use crate::{
-    matrix::{client::sync::router, events::builder::Pdu},
-    models::{
-        matrix_account, matrix_device,
-        oauth_app::{NewOauthApp, create as create_app},
-        oauth_token::{NewToken, create_token},
-    },
-    test_fixtures::local_user,
-};
+use crate::matrix::events::builder::Pdu;
 
 /// The events of the room's setup, which is the state at its first message.
 const fn setup_state(rig: &Rig) -> [&Pdu; 6] {
@@ -46,6 +35,15 @@ fn methods(rig: &Rig) -> Vec<String> {
         .collect()
 }
 
+/// How many requests the mock saw whose path holds `part`.
+fn requests_to(rig: &Rig, part: &str) -> usize {
+    rig.mock
+        .seen()
+        .iter()
+        .filter(|seen| seen.uri.contains(part))
+        .count()
+}
+
 /// The event the state before `pdu` holds for `kind` and `state_key`.
 async fn held(rig: &Rig, pdu: &Pdu, kind: StateEventType, state_key: &str) -> Option<String> {
     let before = state_before(rig, pdu).await.expect("a state is stored");
@@ -54,62 +52,26 @@ async fn held(rig: &Rig, pdu: &Pdu, kind: StateEventType, state_key: &str) -> Op
         .map(|id| id.as_str().to_owned())
 }
 
-/// The answer of an initial `/sync` of the room's local user.
-async fn sync_of_local(rig: &Rig) -> Value {
-    let pool = &rig.state.db;
-    let account = local_user(pool, "local").await;
-    let wrote = matrix_account::insert_new(pool, account.id, "local")
-        .await
-        .expect("the Matrix account inserts");
-    assert!(wrote, "the Matrix account was written");
-    let app = create_app(
-        pool,
-        &NewOauthApp {
-            client_name: "matrix-client".to_owned(),
-            redirect_uris: "https://client.example/callback".to_owned(),
-            scopes: "read".to_owned(),
-            website: None,
-            user_id: None,
-        },
-    )
-    .await
-    .expect("the app inserts");
-    let token = create_token(
-        pool,
-        &NewToken {
-            user_id: Some(account.id),
-            app_id: app.id,
-            scopes: "read".to_owned(),
-            ttl: None,
-        },
-    )
-    .await
-    .expect("the token inserts");
-    let _device = matrix_device::upsert(pool, account.id, "DEVICE1", None)
-        .await
-        .expect("the device inserts");
-    let bound = matrix_device::bind_token(pool, account.id, "DEVICE1", token.id)
-        .await
-        .expect("the token binds");
-    assert!(bound, "the token was bound");
-    let request = Request::get("/_matrix/client/v3/sync")
-        .header(AUTHORIZATION, format!("Bearer {}", token.token))
-        .body(Body::empty())
-        .expect("the request is valid");
-    let response = Router::new()
-        .nest("/_matrix/client", router())
-        .with_state(rig.state.clone())
-        .oneshot(request)
-        .await
-        .expect("the router answers");
-    assert_eq!(response.status(), StatusCode::OK, "sync answers");
-    let bytes = response
-        .into_body()
-        .collect()
-        .await
-        .expect("the body collects")
-        .to_bytes();
-    serde_json::from_slice(&bytes).expect("the answer is JSON")
+/// Asserts that `pdu` is stored as a regular event that is not rejected.
+async fn assert_accepted(rig: &Rig, pdu: &Pdu) {
+    let row = rig.row(&pdu.event_id).await.expect("stored");
+    assert!(!row.outlier, "{} is a regular event", pdu.event_id);
+    assert!(
+        row.rejected_reason.is_none(),
+        "{} is not rejected",
+        pdu.event_id
+    );
+}
+
+/// Pushes Alice's message after `pulled`, which `get_missing_events` answers, and returns it.
+///
+/// The pushed message is answered `{}`, however it ends.
+async fn push_after(rig: &Rig, pulled: &Pdu) -> Pdu {
+    let pushed = rig.message("pushed", &[pulled]);
+    rig.serve_missing(&[pulled]);
+    let outcome = rig.handle(&pushed).await;
+    assert_eq!(outcome.result, Ok(()), "the pushed PDU is answered {{}}");
+    pushed
 }
 
 /// `get_missing_events` names the PDU alone as the latest event, whatever the fetched events need.
@@ -140,9 +102,7 @@ async fn the_request_for_missing_events_names_only_the_pdu_as_latest() {
         "one get_missing_events, then the state and prev of the fetched event"
     );
     for pdu in [&first, &third] {
-        let row = rig.row(&pdu.event_id).await.expect("stored");
-        assert!(!row.outlier, "{} is a regular event", pdu.event_id);
-        assert!(row.rejected_reason.is_none(), "not rejected");
+        assert_accepted(&rig, pdu).await;
     }
     assert!(
         rig.row(&lost.event_id).await.is_none(),
@@ -161,7 +121,11 @@ async fn the_request_names_the_extremities_and_the_prevs_this_server_has() {
 
     let outcome = rig.handle(&pdu).await;
 
-    assert!(outcome.result.is_err(), "nothing could be fetched");
+    assert_eq!(outcome.result, Ok(()), "refused after the checks: {{}}");
+    assert!(
+        rig.row(&pdu.event_id).await.is_none(),
+        "nothing was fetched"
+    );
     let seen = rig.mock.seen();
     let body = seen
         .first()
@@ -179,9 +143,9 @@ async fn the_request_names_the_extremities_and_the_prevs_this_server_has() {
     );
 }
 
-/// A missing event with bad JSON is dropped, and the PDU is accepted on the fetched state.
+/// A pushed PDU after a dropped bad event is refused, with no state asked for, and answered `{}`.
 #[tokio::test]
-async fn a_pdu_after_a_dropped_bad_event_is_accepted_and_synced() {
+async fn a_pdu_after_a_dropped_bad_event_is_refused_without_the_state() {
     let rig = Rig::new().await;
     let lost = rig.message("lost", &[&rig.room.bob_join]);
     let top = rig.message("top", &[&lost]);
@@ -189,34 +153,31 @@ async fn a_pdu_after_a_dropped_bad_event_is_accepted_and_synced() {
     bad["content"]["bad_val"] = json!(1.1);
     rig.serve_missing_raw(&[bad]);
     rig.serve_state_ids(&lost, &setup_state(&rig), &[]);
+    rig.serve_state(&lost, &setup_state(&rig));
 
     let outcome = rig.handle(&top).await;
 
-    assert_eq!(outcome.result, Ok(()), "accepted");
+    assert_eq!(outcome.result, Ok(()), "refused after the checks: {{}}");
     assert!(
         rig.row(&lost.event_id).await.is_none(),
         "the bad event is not stored"
     );
-    assert_eq!(
-        methods(&rig),
-        ["POST", "GET", "GET"],
-        "missing events, state ids, the prev"
-    );
-    let synced = sync_of_local(&rig).await;
-    let timeline = synced["rooms"]["join"][ROOM]["timeline"]["events"]
-        .as_array()
-        .expect("a timeline");
     assert!(
-        timeline
-            .iter()
-            .any(|item| item["event_id"] == json!(top.event_id)),
-        "the PDU is in /sync: {synced}"
+        rig.row(&top.event_id).await.is_none(),
+        "the PDU is not stored"
+    );
+    assert_eq!(methods(&rig), ["POST"], "get_missing_events alone");
+    assert_eq!(requests_to(&rig, "/state"), 0, "no state was asked for");
+    assert_eq!(
+        rig.extremities().await,
+        vec![rig.room.bob_join.event_id.clone()],
+        "the room did not move"
     );
 }
 
-/// A missing event that cannot be persisted does not stop the state being asked for.
+/// A pushed PDU after a fetched event that cannot be persisted is refused, with no state of its own.
 #[tokio::test]
-async fn a_pdu_after_an_event_that_cannot_be_persisted_gets_the_state() {
+async fn a_pdu_after_an_event_that_cannot_be_persisted_is_refused() {
     let rig = Rig::new().await;
     let lost = rig.message("lost", &[&rig.room.bob_join]);
     let pulled = rig.message("pulled", &[&lost]);
@@ -226,44 +187,28 @@ async fn a_pdu_after_an_event_that_cannot_be_persisted_gets_the_state() {
 
     let outcome = rig.handle(&top).await;
 
-    assert_eq!(outcome.result, Ok(()), "accepted");
+    assert_eq!(outcome.result, Ok(()), "refused after the checks: {{}}");
     assert!(
         rig.row(&pulled.event_id).await.is_none(),
         "the fetched event had no state, so it is not stored"
-    );
-    assert!(rig.row(&top.event_id).await.is_some(), "the PDU is stored");
-    assert_eq!(
-        methods(&rig),
-        ["POST", "GET", "GET", "GET"],
-        "missing events, the refused state, the state at the PDU's prev, that prev"
-    );
-}
-
-/// A PDU is refused when the state at its missing prev cannot be fetched.
-#[tokio::test]
-async fn a_pdu_whose_state_cannot_be_fetched_is_refused() {
-    let rig = Rig::new().await;
-    let lost = rig.message("lost", &[&rig.room.bob_join]);
-    let top = rig.message("top", &[&lost]);
-    let mut bad = raw(&lost);
-    bad["content"]["bad_val"] = json!(1.1);
-    rig.serve_missing_raw(&[bad]);
-
-    let outcome = rig.handle(&top).await;
-
-    let reason = outcome.result.expect_err("there is no state");
-    assert!(
-        reason.contains("could not fetch the room state"),
-        "the reason: {reason}"
     );
     assert!(
         rig.row(&top.event_id).await.is_none(),
         "the PDU is not stored"
     );
-    assert_eq!(methods(&rig), ["POST", "GET"], "state ids was asked for");
+    assert_eq!(
+        methods(&rig),
+        ["POST", "GET"],
+        "missing events, then the state the fetched event could not get"
+    );
+    assert_eq!(
+        requests_to(&rig, "/state_ids/"),
+        1,
+        "the state is asked for once, for the fetched event"
+    );
 }
 
-/// A missing prev that is a state event is fetched and is part of the state before the PDU.
+/// A missing prev of a fetched event that is a state event is part of the state before it.
 #[tokio::test]
 async fn the_missing_prev_itself_is_part_of_the_state() {
     let rig = Rig::new().await;
@@ -286,13 +231,12 @@ async fn the_missing_prev_itself_is_part_of_the_state() {
             .after(&[&renamed])
             .authorised_by(&[&r.create, &r.levels, &renamed]),
     );
-    rig.serve_missing(&[]);
     rig.serve_state_ids(&renamed, &setup_state(&rig), &[]);
     rig.serve_event(&renamed);
 
-    let outcome = rig.handle(&top).await;
+    let _pushed = push_after(&rig, &top).await;
 
-    assert_eq!(outcome.result, Ok(()), "accepted");
+    assert_accepted(&rig, &top).await;
     let prev = rig
         .row(&renamed.event_id)
         .await
@@ -301,7 +245,7 @@ async fn the_missing_prev_itself_is_part_of_the_state() {
     assert_eq!(
         held(&rig, &top, StateEventType::RoomMember, ALICE).await,
         Some(renamed.event_id.clone()),
-        "the state before the PDU is the state after its prev"
+        "the state before the fetched event is the state after its prev"
     );
 }
 
@@ -322,9 +266,9 @@ fn renames(rig: &Rig, user: &str, joined: &Pdu) -> (Pdu, Pdu) {
     (first, second)
 }
 
-/// An auth event that cannot be fetched leaves out what depends on it, not the PDU.
+/// An auth event that cannot be fetched leaves out what depends on it, not the fetched event.
 #[tokio::test]
-async fn a_failed_auth_event_drops_its_dependents_and_the_pdu_is_judged_on_the_rest() {
+async fn a_failed_auth_event_drops_its_dependents_and_the_event_is_judged_on_the_rest() {
     let rig = Rig::new().await;
     let r = &rig.room;
     let (first, second) = renames(&rig, BOB, &r.bob_join);
@@ -338,13 +282,13 @@ async fn a_failed_auth_event_drops_its_dependents_and_the_pdu_is_judged_on_the_r
         &r.local_join,
         &second,
     ];
-    rig.serve_missing(&[]);
     rig.serve_state_ids(&lost, &state, &[&first]);
     rig.serve_event(&second);
 
-    let outcome = rig.handle(&top).await;
+    let pushed = push_after(&rig, &top).await;
 
-    assert_eq!(outcome.result, Ok(()), "accepted: Alice is still joined");
+    assert_accepted(&rig, &top).await;
+    assert_accepted(&rig, &pushed).await;
     for pdu in [&first, &second] {
         assert!(
             rig.row(&pdu.event_id).await.is_none(),
@@ -359,9 +303,9 @@ async fn a_failed_auth_event_drops_its_dependents_and_the_pdu_is_judged_on_the_r
     );
 }
 
-/// A PDU whose sender's membership was dropped from the fetched state is rejected.
+/// A fetched event whose sender's membership was dropped from the fetched state is rejected.
 #[tokio::test]
-async fn a_pdu_the_remaining_state_does_not_allow_is_rejected() {
+async fn an_event_the_remaining_state_does_not_allow_is_rejected() {
     let rig = Rig::new().await;
     let r = &rig.room;
     let (first, second) = renames(&rig, ALICE, &r.alice_join);
@@ -375,18 +319,22 @@ async fn a_pdu_the_remaining_state_does_not_allow_is_rejected() {
         &r.local_join,
         &r.bob_join,
     ];
-    rig.serve_missing(&[]);
     rig.serve_state_ids(&lost, &state, &[&first]);
     rig.serve_event(&second);
 
-    let outcome = rig.handle(&top).await;
+    let pushed = push_after(&rig, &top).await;
 
-    assert!(outcome.result.is_err(), "Alice is not in the state");
     let row = rig.row(&top.event_id).await.expect("stored");
     assert!(row.rejected_reason.is_some(), "as rejected");
     assert!(
         rig.row(&second.event_id).await.is_none(),
         "the dependent event is not stored"
+    );
+    assert!(
+        rig.row(&pushed.event_id)
+            .await
+            .is_none_or(|stored| stored.rejected_reason.is_some()),
+        "the pushed PDU after it is not let in either"
     );
 }
 
@@ -418,13 +366,13 @@ async fn a_fetched_event_with_a_missing_auth_event_is_not_persisted() {
     let top = rig.message("top", &[&lost]);
     let mut state = setup_state(&rig).to_vec();
     state.push(&topic);
-    rig.serve_missing(&[]);
     rig.serve_state_ids(&lost, &state, &[]);
     rig.serve_event(&topic);
 
-    let outcome = rig.handle(&top).await;
+    let pushed = push_after(&rig, &top).await;
 
-    assert_eq!(outcome.result, Ok(()), "accepted without the topic");
+    assert_accepted(&rig, &top).await;
+    assert_accepted(&rig, &pushed).await;
     assert!(
         rig.row(&topic.event_id).await.is_none(),
         "the event is not stored, not even as a rejected outlier"
@@ -456,14 +404,14 @@ async fn a_big_state_comes_in_one_call_and_the_prev_on_its_own() {
     let top = rig.message("top", &[&lost]);
     let mut state = setup_state(&rig).to_vec();
     state.extend(items.iter());
-    rig.serve_missing(&[]);
     rig.serve_state_ids(&lost, &state, &[]);
     rig.serve_state(&lost, &state);
     rig.serve_event(&lost);
 
-    let outcome = rig.handle(&top).await;
+    let pushed = push_after(&rig, &top).await;
 
-    assert_eq!(outcome.result, Ok(()), "accepted");
+    assert_accepted(&rig, &top).await;
+    assert_accepted(&rig, &pushed).await;
     assert_eq!(
         methods(&rig),
         ["POST", "GET", "GET", "GET"],
