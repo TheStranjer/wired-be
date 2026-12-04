@@ -572,6 +572,7 @@ const fn chat_mention<'a>(
         notification_type: TYPE_CHAT_MENTION,
         status_id: None,
         emoji: None,
+        emoji_url: None,
         report_id: None,
         chat_message_id: Some(message_id),
     }

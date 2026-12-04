@@ -181,6 +181,7 @@ async fn tell(
             notification_type: event_type,
             status_id,
             emoji: None,
+            emoji_url: None,
             report_id: None,
             chat_message_id: None,
         },
@@ -254,7 +255,8 @@ async fn forget(
 }
 
 /// The [`NewNotification`] a [`Telling`] key names, carrying the key's
-/// emoji — the shape the `poll` and reaction tellings are told in.
+/// emoji — the shape the `poll` and reaction tellings are told in. A custom
+/// reaction's image is not in the key; its caller adds it.
 const fn told_row<'a>(telling: &Telling<'a>) -> NewNotification<'a> {
     NewNotification {
         user_id: telling.user_id,
@@ -262,6 +264,7 @@ const fn told_row<'a>(telling: &Telling<'a>) -> NewNotification<'a> {
         notification_type: telling.notification_type,
         status_id: telling.status_id,
         emoji: telling.emoji,
+        emoji_url: None,
         report_id: None,
         chat_message_id: None,
     }

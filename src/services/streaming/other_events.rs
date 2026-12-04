@@ -249,6 +249,7 @@ mod tests {
                 notification_type: TYPE_FAVOURITE,
                 status_id: None,
                 emoji: None,
+                emoji_url: None,
                 report_id: None,
                 chat_message_id: None,
             },

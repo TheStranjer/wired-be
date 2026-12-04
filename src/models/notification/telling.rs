@@ -138,6 +138,7 @@ mod tests {
                 notification_type: TYPE_EMOJI_REACTION,
                 status_id: Some(status_id),
                 emoji: Some(emoji),
+                emoji_url: None,
                 report_id: None,
                 chat_message_id: None,
             },

@@ -29,7 +29,9 @@ const GROUP_AGGREGATES: &str = "
        (array_agg(id ORDER BY id))[1] AS page_min_id,
        max(inserted_at) AS latest_page_notification_at,
        (array_agg(status_id ORDER BY id DESC) FILTER (WHERE status_id IS NOT NULL))[1]
-           AS status_id,";
+           AS status_id,
+       (array_agg(emoji ORDER BY id DESC))[1] AS emoji,
+       (array_agg(emoji_url ORDER BY id DESC))[1] AS emoji_url,";
 
 /// One group's metadata, as the reads aggregate it.
 ///
@@ -55,6 +57,10 @@ pub struct GroupInfo {
     pub latest_page_notification_at: DateTime<Utc>,
     /// The status the group is about, when it names one.
     pub status_id: Option<Uuid>,
+    /// The newest member's reaction emoji; `None` outside reaction groups.
+    pub emoji: Option<String>,
+    /// The newest member's emoji image; `None` for a unicode emoji.
+    pub emoji_url: Option<String>,
     /// The actors of up to [`SAMPLE_SIZE`](super::SAMPLE_SIZE) newest members, newest first.
     pub sample_account_ids: Vec<Uuid>,
 }
@@ -101,7 +107,7 @@ fn push_keyed_groups(qb: &mut QueryBuilder<Postgres>, params: &GroupPageParams<'
     let _head: &mut _ = qb
         .push(
             "WITH keyed AS (SELECT n.id, n.inserted_at, n.type, n.status_id, n.from_account_id, \
-             CASE WHEN n.group_key IS NOT NULL AND n.type = ANY(",
+             n.emoji, n.emoji_url, CASE WHEN n.group_key IS NOT NULL AND n.type = ANY(",
         )
         .push_bind(params.grouped_types.clone())
         .push(") THEN n.group_key ELSE '")
@@ -175,7 +181,7 @@ pub async fn group_page(pool: &PgPool, params: &GroupPageParams<'_>) -> AppResul
     let _tail: &mut _ = qb.push(
         ") SELECT g.key AS group_key, g.notifications_count, g.notification_type, \
          g.most_recent_id, g.page_min_id, g.latest_page_notification_at, g.status_id, \
-         g.sample_account_ids FROM grouped g ORDER BY g.most_recent_id",
+         g.emoji, g.emoji_url, g.sample_account_ids FROM grouped g ORDER BY g.most_recent_id",
     );
     let _ordered: &mut _ = qb.push(order);
     let rows = qb.build_query_as::<GroupEntry>().fetch_all(pool).await?;
@@ -209,7 +215,7 @@ async fn single_info(pool: &PgPool, user_id: Uuid, id: Uuid) -> AppResult<Option
     let mut qb = QueryBuilder::<Postgres>::new(
         "SELECT 1::bigint AS notifications_count, n.type AS notification_type, \
          n.id AS most_recent_id, n.id AS page_min_id, n.inserted_at \
-         AS latest_page_notification_at, n.status_id, \
+         AS latest_page_notification_at, n.status_id, n.emoji, n.emoji_url, \
          ARRAY[n.from_account_id]::uuid[] AS sample_account_ids FROM notifications n",
     );
     push_visible_scope(&mut qb, user_id, false);
@@ -315,6 +321,60 @@ mod tests {
             filters: NotificationFilters::default(),
             with_muted,
             page: PageParams::from_query(Some(""), MAX_LIMIT),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reaction_group_reads_its_newest_emoji_and_image() {
+        use crate::models::notification::{NewNotification, TYPE_EMOJI_REACTION, create};
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        let (alice, actor, status_id) = trio(pool).await;
+        let mut newest = None;
+        for url in ["https://a.example/cat.png", "https://b.example/cat.png"] {
+            let row = create(
+                pool,
+                &NewNotification {
+                    user_id: alice,
+                    from_account_id: actor,
+                    notification_type: TYPE_EMOJI_REACTION,
+                    status_id: Some(status_id),
+                    emoji: Some(":cat:"),
+                    emoji_url: Some(url),
+                    report_id: None,
+                    chat_message_id: None,
+                },
+            )
+            .await
+            .expect("the reaction notification inserts");
+            newest = Some(row);
+        }
+        let newest = newest.expect("two rows were written");
+        let want = (Some(":cat:"), Some("https://b.example/cat.png"));
+
+        let page = group_page(pool, &open(alice, false))
+            .await
+            .expect("the page reads");
+        let listed = &page.first().expect("one group").info;
+        assert_eq!(
+            (listed.emoji.as_deref(), listed.emoji_url.as_deref()),
+            want,
+            "the listing takes the newest member's"
+        );
+        let key = newest.group_key.clone().expect("a reaction is keyed");
+        for selector in [
+            GroupSelector::GroupKey(key),
+            GroupSelector::Notification(newest.id),
+        ] {
+            let info = group_info(pool, alice, &selector)
+                .await
+                .expect("the read runs")
+                .expect("the group exists");
+            assert_eq!(
+                (info.emoji.as_deref(), info.emoji_url.as_deref()),
+                want,
+                "and so do the single reads"
+            );
         }
     }
 

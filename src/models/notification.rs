@@ -184,6 +184,9 @@ pub struct Notification {
     pub status_id: Option<Uuid>,
     /// The emoji of a reaction; `None` for every other type.
     pub emoji: Option<String>,
+    /// The image of a custom reaction emoji; `None` for a unicode reaction
+    /// and for every other type.
+    pub emoji_url: Option<String>,
     /// The report of a `pleroma:report` notification; `None` otherwise.
     pub report_id: Option<Uuid>,
     /// The chat message of a `pleroma:chat_mention` notification; `None`
@@ -217,6 +220,8 @@ pub struct NewNotification<'a> {
     pub status_id: Option<Uuid>,
     /// The reaction emoji, for a `pleroma:emoji_reaction`.
     pub emoji: Option<&'a str>,
+    /// The image of a custom reaction emoji. Not part of the telling's key.
+    pub emoji_url: Option<&'a str>,
     /// The report, for a `pleroma:report`.
     pub report_id: Option<Uuid>,
     /// The chat message, for a [`TYPE_CHAT_MENTION`].
