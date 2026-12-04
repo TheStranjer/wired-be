@@ -4,10 +4,14 @@
 //! positions of `matrix_events.stream_ordering`. Backfilled events have
 //! negative positions and so never fall in a range that starts at 0 or above.
 //! Outliers, rejected events and soft-failed events are never returned.
+//!
+//! A room seen for the first time reads its events in topological order
+//! instead ([`events_topological_before`]), bounded by stream position only at
+//! the top, so backfilled events count there.
 
 use sqlx::PgExecutor;
 
-use super::matrix_event::MatrixEvent;
+use super::matrix_event::{MatrixEvent, TimelinePosition};
 use crate::error::AppResult;
 
 /// [`events_in_range`]: a room's events in `($2, $3]`, newest first.
@@ -16,6 +20,18 @@ const RANGE_SQL: &str = "SELECT * FROM matrix_events
        AND stream_ordering > $2 AND stream_ordering <= $3
   ORDER BY stream_ordering DESC
      LIMIT $4";
+
+/// [`events_topological_before`]: a room's events in topological order, newest first.
+///
+/// Only events at stream positions up to `$2` and, when `$3` is set, strictly
+/// before the position `($3, $4)`.
+const TOPOLOGICAL_SQL: &str = "SELECT * FROM matrix_events
+     WHERE room_id = $1 AND NOT outlier AND rejected_reason IS NULL AND NOT soft_failed
+       AND stream_ordering <= $2
+       AND ($3::bigint IS NULL
+            OR (topological_ordering, stream_ordering) < ($3::bigint, $4::bigint))
+  ORDER BY topological_ordering DESC, stream_ordering DESC
+     LIMIT $5";
 
 /// [`rooms_with_events`]: which of the rooms in `$1` have an event in `($2, $3]`.
 const ROOMS_WITH_EVENTS_SQL: &str = "SELECT DISTINCT room_id FROM matrix_events
@@ -60,6 +76,42 @@ pub async fn events_in_range<'e, E: PgExecutor<'e>>(
         .bind(range.room_id)
         .bind(range.after)
         .bind(range.up_to)
+        .bind(limit)
+        .fetch_all(executor)
+        .await?;
+    Ok(rows)
+}
+
+/// What [`events_topological_before`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TopologicalWindow<'a> {
+    /// The room.
+    pub room_id: &'a str,
+    /// The last stream position read; later events are left out whatever their depth.
+    pub up_to: i64,
+    /// Only events strictly before this position; `None` for no such bound.
+    pub before: Option<TimelinePosition>,
+}
+
+/// Up to `limit` events of the window, newest first in topological order.
+///
+/// The order is `(topological_ordering, stream_ordering)`, as Synapse pages an
+/// initial sync's timeline. Backfilled events (negative stream positions) are
+/// included.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn events_topological_before<'e, E: PgExecutor<'e>>(
+    executor: E,
+    window: &TopologicalWindow<'_>,
+    limit: i64,
+) -> AppResult<Vec<MatrixEvent>> {
+    let rows = sqlx::query_as::<_, MatrixEvent>(TOPOLOGICAL_SQL)
+        .bind(window.room_id)
+        .bind(window.up_to)
+        .bind(window.before.map(|at| at.topological_ordering))
+        .bind(window.before.map(|at| at.stream_ordering))
         .bind(limit)
         .fetch_all(executor)
         .await?;
@@ -126,6 +178,17 @@ mod tests {
         flags: (bool, bool),
         backfilled: bool,
     ) -> MatrixEvent {
+        store_at(pool, (room, id), 1, flags, backfilled).await
+    }
+
+    /// Stores the message `id` of `room` at depth `depth`, as [`store`] does.
+    async fn store_at(
+        pool: &PgPool,
+        (room, id): (&str, &str),
+        depth: i64,
+        flags: (bool, bool),
+        backfilled: bool,
+    ) -> MatrixEvent {
         let body = json!({"type": "m.room.message", "content": {}});
         let new = NewMatrixEvent {
             event_id: id,
@@ -134,8 +197,8 @@ mod tests {
             state_key: None,
             sender: "@alice:example.test",
             origin_server_ts: 1_700_000_000_000,
-            depth: 1,
-            topological_ordering: 1,
+            depth,
+            topological_ordering: depth,
             json: &body,
             outlier: flags.1,
             rejected_reason: None,
@@ -191,6 +254,59 @@ mod tests {
 
         let limited = events_in_range(pool, &range, 1).await.expect("reads");
         assert_eq!(limited.len(), 1, "the limit applies");
+    }
+
+    #[tokio::test]
+    async fn a_topological_read_orders_by_depth_and_stops_at_the_stream_end() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        let room = "!topo:example.test";
+        let live = (false, false);
+        let _old = store_at(pool, (room, "$old"), 0, live, true).await;
+        let _low = store_at(pool, (room, "$low"), 1, live, false).await;
+        let _high = store_at(pool, (room, "$high"), 3, live, false).await;
+        let _mid = store_at(pool, (room, "$mid"), 2, live, false).await;
+        let tie = store_at(pool, (room, "$tie"), 2, live, false).await;
+        let _soft = store_at(pool, (room, "$soft"), 4, (true, false), false).await;
+        let _late = store_at(pool, (room, "$late"), 5, live, false).await;
+        let _other = store_at(pool, ("!other:example.test", "$other"), 9, live, false).await;
+        let window = TopologicalWindow {
+            room_id: room,
+            up_to: tie.stream_ordering,
+            before: None,
+        };
+        let ids = |rows: &[MatrixEvent]| -> Vec<String> {
+            rows.iter().map(|row| row.event_id.clone()).collect()
+        };
+
+        let all = events_topological_before(pool, &window, 10)
+            .await
+            .expect("reads");
+        let below_tie = TopologicalWindow {
+            before: Some(TimelinePosition {
+                topological_ordering: tie.topological_ordering,
+                stream_ordering: tie.stream_ordering,
+            }),
+            ..window
+        };
+        let older = events_topological_before(pool, &below_tie, 10)
+            .await
+            .expect("reads");
+        let newest = events_topological_before(pool, &window, 2)
+            .await
+            .expect("reads");
+
+        assert_eq!(
+            ids(&all),
+            ["$high", "$tie", "$mid", "$low", "$old"],
+            "by depth, then stream; backfilled included, later and soft-failed left out"
+        );
+        assert_eq!(
+            ids(&older),
+            ["$mid", "$low", "$old"],
+            "strictly before the position"
+        );
+        assert_eq!(ids(&newest), ["$high", "$tie"], "the limit applies");
     }
 
     /// Records that `event` follows `prev`.

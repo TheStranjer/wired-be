@@ -7,7 +7,8 @@
 //! an incremental sync lists a leave in its range whether or not the room was
 //! forgotten since.
 //!
-//! Each room has the `timeline` up to and including the member event, and the
+//! Each room has the `timeline` up to and including the member event, in
+//! stream order (a left room's timeline is never topological), and the
 //! `state` at that point as [`build_joined_rooms`] would
 //! send it (the changes since the client's position when it had the room, the
 //! whole state otherwise). A user who was not joined just before the member
@@ -27,7 +28,7 @@ use super::{
     joined_rooms::{
         finish, position, render,
         state::{StateRequest, state_around, state_at, state_events},
-        timeline::{Timeline, gather},
+        timeline::{Order, Timeline, gather},
         timeline_json, was_joined,
     },
 };
@@ -128,7 +129,7 @@ async fn left_room(
         after,
         up_to: leave.stream_ordering,
     };
-    let timeline = gather(ctx, &range).await?;
+    let timeline = gather(ctx, &range, Order::Stream).await?;
     let state = left_state(ctx, &leave, after, &timeline).await?;
     let events = finish(ctx, render(ctx, &timeline.events).await?, |_event| true);
     let timeline_section = timeline_json(ctx, &timeline, events);

@@ -13,8 +13,10 @@
 //!
 //! As in Synapse, both name a place *between* events. A topological token sits
 //! just after the event at its `(topological, stream)` position; a stream
-//! token passed to `/messages` bounds `stream_ordering` alone. A `/sync`
-//! timeline's `prev_batch` is the stream token just before its first event.
+//! token passed to `/messages` bounds `stream_ordering` alone. An incremental
+//! `/sync` timeline's `prev_batch` is the stream token just before its first
+//! event; that of a room seen for the first time, whose timeline is in
+//! topological order, is the topological token just before its first event.
 
 use std::{fmt, str::FromStr};
 
@@ -116,19 +118,14 @@ impl StreamToken {
     /// `(topological, stream - 1)`.
     #[must_use]
     pub fn prev_batch(self, first: &MatrixEvent) -> String {
-        let before = first.stream_ordering.saturating_sub(1);
         if first.stream_ordering > 0 {
             Self {
-                rooms: u64::try_from(before).unwrap_or(0),
+                rooms: u64::try_from(first.stream_ordering.saturating_sub(1)).unwrap_or(0),
                 ..self
             }
             .to_string()
         } else {
-            TopologicalToken::from(TimelinePosition {
-                topological_ordering: first.topological_ordering,
-                stream_ordering: before,
-            })
-            .to_string()
+            TopologicalToken::before(first).to_string()
         }
     }
 }
@@ -172,6 +169,21 @@ pub struct TopologicalToken {
     ///
     /// A backfilled event's is negative and is held as its two's complement.
     pub stream: u64,
+}
+
+impl TopologicalToken {
+    /// The token just before `event`: `(topological, stream - 1)`.
+    ///
+    /// It is the `prev_batch` of a topologically ordered `/sync` timeline
+    /// that begins with `event`: `/messages` paging back from it starts with
+    /// the event before `event` in topological order, and never with `event`.
+    #[must_use]
+    pub fn before(event: &MatrixEvent) -> Self {
+        Self::from(TimelinePosition {
+            topological_ordering: event.topological_ordering,
+            stream_ordering: event.stream_ordering.saturating_sub(1),
+        })
+    }
 }
 
 impl From<TimelinePosition> for TopologicalToken {
@@ -643,6 +655,22 @@ mod tests {
             "just below the event, two's complement"
         );
         assert_eq!(at_zero, "t7-18446744073709551615", "0 - 1 is -1");
+    }
+
+    #[test]
+    fn the_topological_token_before_an_event_is_one_stream_step_below_it() {
+        let live = TopologicalToken::before(&event_at(9, 12));
+        let backfilled = TopologicalToken::before(&event_at(4, -1));
+
+        assert_eq!(live.to_string(), "t9-11", "the event's depth, stream - 1");
+        assert_eq!(
+            TimelinePosition::from(backfilled),
+            TimelinePosition {
+                topological_ordering: 4,
+                stream_ordering: -2,
+            },
+            "a negative stream ordering goes further down"
+        );
     }
 
     #[test]

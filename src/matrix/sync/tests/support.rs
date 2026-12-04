@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     matrix::{
-        client::sync::router,
+        client::{messages, sync::router},
         events::{
             builder::{BuildRequest, Pdu, build_create_event, build_event},
             check::Verdict,
@@ -309,10 +309,15 @@ impl World {
 
 /// `GET /_matrix/client/v3/sync?{query}` as `who`.
 pub(super) async fn sync(state: &AppState, who: &User, query: &str) -> (StatusCode, Value) {
+    client_get(state, who, &format!("/v3/sync?{query}")).await
+}
+
+/// `GET /_matrix/client{path}` as `who`, routed to `/sync` and the history routes (`/messages`).
+pub(super) async fn client_get(state: &AppState, who: &User, path: &str) -> (StatusCode, Value) {
     let app = Router::new()
-        .nest("/_matrix/client", router())
+        .nest("/_matrix/client", router().merge(messages::router()))
         .with_state(state.clone());
-    let request = Request::get(format!("/_matrix/client/v3/sync?{query}"))
+    let request = Request::get(format!("/_matrix/client{path}"))
         .header(AUTHORIZATION, format!("Bearer {}", who.token))
         .body(Body::empty())
         .expect("the request is valid");

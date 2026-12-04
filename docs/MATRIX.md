@@ -263,11 +263,15 @@ The route is `client/sync.rs`; the logic is in `sync/`, one `build_*` function
 per response section, each in its own file and each reading the same
 `SyncContext` (`response.rs` calls them). `rooms.join` (`joined_rooms.rs`) is
 built: an initial sync, a room joined since `since` and `full_state=true` send
-a room whole (the newest `limit` visible events, `limited`, a `prev_batch`
-topological token, and the state at the start of the timeline less the
-timeline's events); an incremental sync sends the rooms with events in
-`(since.rooms, now.rooms]`, with the state delta between `since` and the
-timeline's start. A room joined since `since` is also `limited` when the user
+a room whole (the newest `limit` visible events, `limited`, a `prev_batch`,
+and the state at the start of the timeline less the timeline's events); an
+incremental sync sends the rooms with events in `(since.rooms, now.rooms]`,
+with the state delta between `since` and the timeline's start. As Synapse's
+`_load_filtered_recents`, a room seen afresh (initial sync, newly joined, sent
+anew) takes its timeline in topological order, `(topological_ordering,
+stream_ordering)` among the events persisted up to `now.rooms`, with a
+topological `prev_batch` just before its first event; every other timeline is
+in stream order with a stream-token `prev_batch`. A room joined since `since` is also `limited` when the user
 may see an earlier event the timeline left out, including one the timeline
 filter dropped (`timeline.rs::left_out`). The `presence` section of an
 incremental sync also carries, once, the current presence of every user who
