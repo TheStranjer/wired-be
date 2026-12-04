@@ -192,7 +192,7 @@ mod tests {
         config::TEST_BASE_URL,
         federation::delivery::test_support::{
             INBOX_PATH, LOOPBACK_HOST, activity, actor, attempt_to, bind, first_attempt, mark_of,
-            mirror, origin, outcome_text, second_attempt, spawn, status_only, test_state,
+            mirror, origin, outcome_text, refused, second_attempt, spawn, status_only, test_state,
             throttled,
         },
         models::user::{NewUser, insert, local_ap_id},
@@ -434,9 +434,8 @@ mod tests {
         let pool = db.pool().clone();
         let alice = actor(&pool).await;
         let state = test_state(&pool);
-        let listener = bind().await;
-        let inbox = format!("{}{INBOX_PATH}", origin(&listener));
-        drop(listener);
+        let dead = refused();
+        let inbox = format!("{}{INBOX_PATH}", dead.origin());
 
         let outcome = attempt_to(&state, &inbox, alice.id, first_attempt()).await;
 

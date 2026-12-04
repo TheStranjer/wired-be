@@ -6,7 +6,6 @@ use std::sync::atomic::Ordering;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
 use wired_be::services::emoji_packs;
 
 use super::{
@@ -94,10 +93,9 @@ async fn remote_refuses_bad_urls_and_broken_remotes() {
         );
     }
 
-    // A port nothing listens on any more: the connect failure is the 500.
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // A port nothing listens on: the connect failure is the 500.
+    let held = common::refused();
+    let dead_port = held.port();
     let dead = common::TestRequest::get(&format!(
         "/api/v1/pleroma/emoji/packs/remote?url=http://127.0.0.1:{dead_port}"
     ))

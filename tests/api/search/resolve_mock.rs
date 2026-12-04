@@ -149,18 +149,6 @@ impl Drop for MockPeer {
     }
 }
 
-/// The origin of a port nothing listens on any more: every request to it
-/// fails to connect, which is how an unreachable peer reads here without
-/// waiting on any network or timer.
-pub(super) async fn dead_origin() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a port is free to bind");
-    let base = format!("http://{}", listener.local_addr().expect("a bound address"));
-    drop(listener);
-    base
-}
-
 /// The stored mirror id of the mock peer's `zoe`.
 pub(super) async fn zoe_id(pool: &PgPool, ap_id: &str) -> String {
     user::get_by_ap_id(pool, ap_id)

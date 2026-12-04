@@ -171,18 +171,6 @@ async fn mock_actor(State(mock): State<Mock>, Path(nick): Path<String>) -> Respo
         .into_response()
 }
 
-/// The origin of a port nothing listens on any more: every request to it
-/// fails to connect, which is how an unreachable peer reads here without
-/// waiting on any network or timer.
-pub(super) async fn dead_base() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a port is free to bind");
-    let base = format!("http://{}", listener.local_addr().expect("a bound address"));
-    drop(listener);
-    base
-}
-
 /// The hits one mock counter has recorded.
 pub(super) fn hits(counter: &AtomicUsize) -> usize {
     counter.load(Ordering::SeqCst)

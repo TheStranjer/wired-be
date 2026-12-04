@@ -30,7 +30,7 @@ use crate::{
         user::{Flag, NewUser, get_by_id, insert, set_activation, set_remote_counts},
     },
     test_fixtures::write_actor,
-    test_server::{bind, origin, spawn},
+    test_server::{Refused, bind, origin, refused, spawn},
 };
 
 /// What a mock collection answers: its status and its JSON body.
@@ -164,6 +164,9 @@ struct Fixture {
     peer: Peer,
     /// The task serving the mock.
     server: JoinHandle<()>,
+    /// The port an unreachable `bob` lives on, held so no other test's mock
+    /// can answer there.
+    _refused: Option<Refused>,
 }
 
 impl Fixture {
@@ -184,21 +187,21 @@ impl Fixture {
             user,
             peer,
             server,
+            _refused: None,
         }
     }
 
-    /// A mirror of `bob` whose host refuses connections: the mock is bound
-    /// and gone before the account is stored.
+    /// A mirror of `bob` whose host refuses connections: its port is held
+    /// bound with nothing listening for as long as the fixture lives.
     async fn unreachable(pool: &PgPool) -> Self {
-        let listener = bind().await;
-        let base = origin(&listener);
-        drop(listener);
-        let user = remote_bob(pool, &base).await;
+        let dead = refused();
+        let user = remote_bob(pool, &dead.origin()).await;
         Self {
             state: state(pool.clone()),
             user,
             peer: Peer::new(Vec::new()),
             server: tokio::spawn(async {}),
+            _refused: Some(dead),
         }
     }
 

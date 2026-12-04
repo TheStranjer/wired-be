@@ -206,12 +206,9 @@ async fn probe_host(
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        net::SocketAddr,
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
     };
 
     use axum::{
@@ -233,6 +230,7 @@ mod tests {
         http_client::HttpClient,
         jobs::{QUEUE_BACKGROUND, scheduler::periodic_jobs},
         test_fixtures::local_user,
+        test_server::refused,
         test_support::broken_state,
     };
 
@@ -432,17 +430,6 @@ mod tests {
         spawn_mock(Mock::stalling()).await
     }
 
-    /// An origin no server listens on: requests to it are refused, the
-    /// gone-host shape.
-    async fn dead_origin() -> String {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a loopback port to measure");
-        let addr: SocketAddr = listener.local_addr().expect("the bound address");
-        drop(listener);
-        format!("http://{addr}")
-    }
-
     /// How many `users` rows exist.
     async fn user_count(pool: &PgPool) -> i64 {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM users")
@@ -576,7 +563,8 @@ mod tests {
     async fn a_gone_host_keeps_its_mark() {
         let db = crate::test_db::test_db().await.expect("test database slot");
         let pool = db.pool().clone();
-        let origin = dead_origin().await;
+        let dead = refused();
+        let origin = dead.origin();
         marked_ago(&pool, "gone.example", 2 * DAY).await;
         let before = mark_of(&pool, "gone.example").await;
 

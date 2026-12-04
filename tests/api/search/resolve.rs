@@ -10,7 +10,7 @@
 use axum::http::StatusCode;
 use wired_be::models::{status::Visibility, user};
 
-use super::resolve_mock::{MockPeer, dead_origin, status_rows_by_uri, stored_notes, zoe_id};
+use super::resolve_mock::{MockPeer, status_rows_by_uri, stored_notes, zoe_id};
 use super::support::{
     ACCOUNTS_SEARCH, BASE, THROTTLED, V1_SEARCH, V2_SEARCH, accounts_of, assert_all_lists_empty,
     assert_document, assert_list_empty, fixture, get, statuses_of,
@@ -220,7 +220,8 @@ async fn resolve_is_silent_for_an_unreachable_host() {
     let pool = db.pool().clone();
     let (_viewer, token) = fixture(&pool, "resolver", "read").await;
     let known = common::create_local_user(&pool, "resolvable").await;
-    let dead = dead_origin().await;
+    let held = common::refused();
+    let dead = held.origin();
     let app = common::test_app(pool.clone());
 
     for path in ["/users/ghost", "/objects/ghost"] {
@@ -383,7 +384,8 @@ async fn a_resolving_request_spends_the_search_bucket() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let (_viewer, token) = fixture(&pool, "resolver", "read").await;
-    let dead = dead_origin().await;
+    let held = common::refused();
+    let dead = held.origin();
     let config = common::test_config_with_rate_limits("search=2:600");
     let app = common::test_app_with_config(pool, config);
 

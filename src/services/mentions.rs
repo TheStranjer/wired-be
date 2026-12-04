@@ -264,6 +264,7 @@ mod tests {
         http_client::HttpClient,
         models::user::{NewUser, get_by_id, insert},
         test_fixtures::remote_user,
+        test_server::refused,
     };
 
     /// The instance the fixtures resolve against.
@@ -350,16 +351,6 @@ mod tests {
         /// When set, an actor answer waits for one permit from it: the test
         /// releases the actor by adding a permit, never by sleeping.
         actor_gate: Option<Arc<Semaphore>>,
-    }
-
-    /// The origin of a port nothing listens on any more: every request to
-    /// it fails to connect, which is how a dead remote domain reads here
-    /// without waiting on any network or timer.
-    async fn dead_base() -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
-        base
     }
 
     /// Serves the mock peer on a loopback port; the returned task is
@@ -594,7 +585,8 @@ mod tests {
     async fn unknown_mentions_are_skipped() {
         let db = crate::test_db::test_db().await.expect("test database slot");
         let pool = db.pool().clone();
-        let dead = dead_base().await;
+        let held = refused();
+        let dead = held.origin();
         let state = test_state(&pool);
         let alice = local_user(&pool, "alice").await;
         assert!(
@@ -789,7 +781,8 @@ mod tests {
         let db = crate::test_db::test_db().await.expect("test database slot");
         let pool = db.pool().clone();
         let state = test_state(&pool);
-        let dead = dead_base().await;
+        let held = refused();
+        let dead = held.origin();
 
         assert!(
             resolved_against(&state, "@carol@mock.example", Some(&dead))

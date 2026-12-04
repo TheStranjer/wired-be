@@ -132,6 +132,7 @@ mod tests {
             remote_actor::{parse_actor, upsert_remote_user},
         },
         models::user::{NewUser, insert, local_ap_id},
+        test_server::refused,
     };
     #[tokio::test]
     async fn get_or_fetch_by_ap_id_inserts_then_serves_from_the_database() {
@@ -268,9 +269,8 @@ mod tests {
     async fn a_dead_peer_falls_back_to_the_stale_mirror() {
         let db = crate::test_db::test_db().await.expect("test database slot");
         let pool = db.pool().clone();
-        let listener = bind().await;
-        let dead = format!("http://{}/users/alice", listener.local_addr().unwrap());
-        drop(listener);
+        let held = refused();
+        let dead = format!("{}/users/alice", held.origin());
         let stored = upsert_remote_user(&pool, parse_actor(&actor_document(&dead)).unwrap())
             .await
             .unwrap();

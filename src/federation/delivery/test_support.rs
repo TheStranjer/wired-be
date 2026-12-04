@@ -25,7 +25,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::{FIRST_ATTEMPT, MAX_ATTEMPTS, handle};
-pub(super) use crate::test_server::{bind, origin, spawn};
+pub(super) use crate::test_server::{bind, origin, refused, spawn};
 use crate::{
     config::{Config, TEST_BASE_URL},
     federation::signature::verify::{

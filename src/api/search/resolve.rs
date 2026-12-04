@@ -219,11 +219,11 @@ mod tests {
         api::search::{
             find::account_entities,
             test_support::{
-                dead_base, hits, local_user, mirror_user, mock_peer, parse, slow_mock_peer,
-                test_state,
+                hits, local_user, mirror_user, mock_peer, parse, slow_mock_peer, test_state,
             },
         },
         models::user::get_by_ap_id,
+        test_server::refused,
     };
 
     /// The one lookup a resolving combined search runs for `query`: `viewer`
@@ -421,7 +421,8 @@ mod tests {
         let pool = db.pool().clone();
         let state = test_state(&pool);
         let viewer = local_user(&pool, "viewer").await;
-        let base = dead_base().await;
+        let dead = refused();
+        let base = dead.origin();
 
         let found = resolution(
             &state,

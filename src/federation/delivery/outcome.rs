@@ -155,9 +155,9 @@ mod tests {
 
     use super::*;
     use crate::federation::delivery::test_support::{
-        INBOX_PATH, LOOPBACK_HOST, actor, answering_inbox, attempt_to, bind, first_attempt,
-        has_row, last_attempt, mark_of, origin, outcome_text, retry_after_headers, second_attempt,
-        stamp, test_state,
+        INBOX_PATH, LOOPBACK_HOST, actor, answering_inbox, attempt_to, first_attempt, has_row,
+        last_attempt, mark_of, outcome_text, refused, retry_after_headers, second_attempt, stamp,
+        test_state,
     };
 
     #[test]
@@ -317,9 +317,8 @@ mod tests {
         let pool = db.pool().clone();
         let alice = actor(&pool).await;
         let state = test_state(&pool);
-        let listener = bind().await;
-        let inbox = format!("{}{INBOX_PATH}", origin(&listener));
-        drop(listener);
+        let dead = refused();
+        let inbox = format!("{}{INBOX_PATH}", dead.origin());
 
         let outcome = attempt_to(&state, &inbox, alice.id, first_attempt()).await;
 
@@ -411,9 +410,8 @@ mod tests {
         instance::set_unreachable(&pool, LOOPBACK_HOST, went_quiet)
             .await
             .unwrap();
-        let listener = bind().await;
-        let inbox = format!("{}{INBOX_PATH}", origin(&listener));
-        drop(listener);
+        let dead = refused();
+        let inbox = format!("{}{INBOX_PATH}", dead.origin());
 
         let outcome = attempt_to(&state, &inbox, alice.id, first_attempt()).await;
 

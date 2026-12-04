@@ -30,6 +30,7 @@ mod fixtures;
 pub mod images;
 mod jobs;
 mod json;
+mod network;
 mod request;
 mod response;
 
@@ -63,6 +64,7 @@ pub use self::{
     },
     jobs::run_all_jobs,
     json::{id_of, ids_of, sorted_keys},
+    network::refused,
     request::{MultipartPart, TestRequest},
     response::{
         TestResponse, activity_json, assert_all_answered, assert_all_errors, assert_all_refused,
