@@ -131,7 +131,7 @@ async fn left_room(
     let timeline = gather(ctx, &range).await?;
     let state = left_state(ctx, &leave, after, &timeline).await?;
     let events = finish(ctx, render(ctx, &timeline.events).await?, |_event| true);
-    let timeline_section = timeline_json(ctx, &timeline, events).await?;
+    let timeline_section = timeline_json(ctx, &timeline, events);
     Ok(Some(json!({
         "timeline": timeline_section,
         "state": {"events": state},

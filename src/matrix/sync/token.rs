@@ -10,16 +10,20 @@
 //! missing trailing ones as 0. A [`TopologicalToken`] is the `/messages`
 //! position `t<topological_ordering>-<stream_ordering>`. [`StreamPositions`]
 //! reads the current maximum of every stream from the database.
+//!
+//! As in Synapse, both name a place *between* events. A topological token sits
+//! just after the event at its `(topological, stream)` position; a stream
+//! token passed to `/messages` bounds `stream_ordering` alone. A `/sync`
+//! timeline's `prev_batch` is the stream token just before its first event.
 
 use std::{fmt, str::FromStr};
 
-use sqlx::{PgConnection, PgExecutor, PgPool};
+use sqlx::{PgConnection, PgPool};
 
 use crate::{
-    error::AppResult,
     matrix::error::MatrixError,
     models::{
-        matrix_event::{self, MatrixEvent, TimelinePosition},
+        matrix_event::{MatrixEvent, TimelinePosition},
         matrix_typing,
     },
 };
@@ -101,6 +105,32 @@ impl StreamToken {
         }
         Self::from_positions(merged)
     }
+
+    /// The `prev_batch` of a `/sync` timeline that begins with `first`.
+    ///
+    /// As Synapse, it is this token (the response's `next_batch`) with the
+    /// rooms position just before `first`, so `/messages` paging back from it
+    /// gets the events persisted before `first`, in topological order. A
+    /// backfilled `first` (a stream ordering of 0 or below, which a stream
+    /// token cannot hold) gets the topological token just below it instead,
+    /// `(topological, stream - 1)`.
+    #[must_use]
+    pub fn prev_batch(self, first: &MatrixEvent) -> String {
+        let before = first.stream_ordering.saturating_sub(1);
+        if first.stream_ordering > 0 {
+            Self {
+                rooms: u64::try_from(before).unwrap_or(0),
+                ..self
+            }
+            .to_string()
+        } else {
+            TopologicalToken::from(TimelinePosition {
+                topological_ordering: first.topological_ordering,
+                stream_ordering: before,
+            })
+            .to_string()
+        }
+    }
 }
 
 impl fmt::Display for StreamToken {
@@ -161,37 +191,6 @@ impl From<TopologicalToken> for TimelinePosition {
             topological_ordering: i64::try_from(token.topological).unwrap_or(i64::MAX),
             stream_ordering: i64::from_ne_bytes(token.stream.to_ne_bytes()),
         }
-    }
-}
-
-impl TopologicalToken {
-    /// The `prev_batch` of a `/sync` timeline whose first event is `first`.
-    ///
-    /// It is the position of `first`, unless the event persisted just before it
-    /// sorts after it (the deeper branch of a forked DAG): then it is the
-    /// position just after that event, as Synapse starts from the topological
-    /// position of the newest event at or before the stream position. Paging
-    /// back from there reaches both branches, and may give again events of the
-    /// timeline that sort below that event.
-    ///
-    /// # Errors
-    ///
-    /// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
-    pub async fn before_timeline<'e, E: PgExecutor<'e>>(
-        executor: E,
-        first: &MatrixEvent,
-    ) -> AppResult<Self> {
-        let at = first.stream_ordering.saturating_sub(1);
-        let earlier = matrix_event::last_at_or_before(executor, &first.room_id, at).await?;
-        let own = (first.topological_ordering, first.stream_ordering);
-        let (topological_ordering, stream_ordering) = earlier
-            .map(|event| (event.topological_ordering, event.stream_ordering))
-            .filter(|found| *found > own)
-            .map_or(own, |(depth, stream)| (depth, stream.saturating_add(1)));
-        Ok(Self::from(TimelinePosition {
-            topological_ordering,
-            stream_ordering,
-        }))
     }
 }
 
@@ -585,6 +584,65 @@ mod tests {
         assert_eq!(token.stream, u64::MAX - 38, "two's complement");
         let parsed = token.to_string().parse::<TopologicalToken>().unwrap();
         assert_eq!(TimelinePosition::from(parsed), position, "and back");
+    }
+
+    /// A stored event at `(topological, stream)`, for [`StreamToken::prev_batch`].
+    fn event_at(topological: i64, stream: i64) -> MatrixEvent {
+        MatrixEvent {
+            event_id: "$first".to_owned(),
+            room_id: "!room:example.test".to_owned(),
+            kind: "m.room.message".to_owned(),
+            state_key: None,
+            sender: "@alice:example.test".to_owned(),
+            origin_server_ts: 0,
+            depth: topological,
+            stream_ordering: stream,
+            topological_ordering: topological,
+            json: serde_json::Value::Null,
+            outlier: false,
+            rejected_reason: None,
+            soft_failed: false,
+            redacted_by: None,
+            inserted_at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn prev_batch_is_next_batch_just_before_the_first_event() {
+        let prev = sample().prev_batch(&event_at(2000, 12));
+        let parsed = prev.parse::<StreamToken>().unwrap();
+
+        assert_eq!(
+            parsed,
+            StreamToken {
+                rooms: 11,
+                ..sample()
+            },
+            "the rooms position is one below the event's, the rest is next_batch"
+        );
+        let at_one = sample().prev_batch(&event_at(3, 1));
+        assert_eq!(
+            at_one.parse::<StreamToken>().unwrap().rooms,
+            0,
+            "the first stream position gives 0"
+        );
+    }
+
+    #[test]
+    fn prev_batch_of_a_backfilled_event_is_topological() {
+        let backfilled = sample().prev_batch(&event_at(7, -2));
+        let at_zero = sample().prev_batch(&event_at(7, 0));
+
+        assert_eq!(
+            backfilled,
+            TopologicalToken::from(TimelinePosition {
+                topological_ordering: 7,
+                stream_ordering: -3,
+            })
+            .to_string(),
+            "just below the event, two's complement"
+        );
+        assert_eq!(at_zero, "t7-18446744073709551615", "0 - 1 is -1");
     }
 
     #[test]

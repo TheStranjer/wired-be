@@ -31,11 +31,20 @@ fn sync_token(event: &MatrixEvent) -> String {
     .to_string()
 }
 
-/// The `/messages` token at `event`.
+/// The `/messages` token at `event`: just after it.
 fn topological_token(event: &MatrixEvent) -> String {
     TopologicalToken {
         topological: u64::try_from(event.topological_ordering).expect("a position"),
         stream: u64::try_from(event.stream_ordering).expect("a position"),
+    }
+    .to_string()
+}
+
+/// The `/messages` token just below `event`, which a backwards page ending on it hands out.
+fn token_below(event: &MatrixEvent) -> String {
+    TopologicalToken {
+        topological: u64::try_from(event.topological_ordering).expect("a position"),
+        stream: u64::try_from(event.stream_ordering - 1).expect("a position"),
     }
     .to_string()
 }
@@ -82,8 +91,8 @@ async fn backward_paging_walks_to_the_start_of_history() {
     );
     assert_eq!(
         first["end"],
-        topological_token(&messages[2]),
-        "the end is the token of the last event returned"
+        token_below(&messages[2]),
+        "the end is just below the last event returned"
     );
     assert!(first.get("state").is_none(), "no lazy members unasked");
 
@@ -122,7 +131,7 @@ async fn forward_paging_walks_to_the_newest_event() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let world = World::new(db.pool()).await;
     let mut room = world.room(db.pool(), None).await;
-    let _messages = alice_says(&world, &mut room, &["m1", "m2", "m3", "m4", "m5"]).await;
+    let messages = alice_says(&world, &mut room, &["m1", "m2", "m3", "m4", "m5"]).await;
     let token = &world.alice.token;
 
     let first = world.ok(token, "dir=f&limit=3").await;
@@ -135,6 +144,11 @@ async fn forward_paging_walks_to_the_newest_event() {
         .ok(token, &format!("dir=f&limit=3&from={}", end_of(&first)))
         .await;
     assert_eq!(chunk_ids(&second), ids(&["m2", "m3", "m4"]), "continues");
+    assert_eq!(
+        second["end"],
+        topological_token(&messages[3]),
+        "the end of a forwards page is at its last event"
+    );
     let third = world
         .ok(token, &format!("dir=f&limit=3&from={}", end_of(&second)))
         .await;
@@ -183,7 +197,7 @@ async fn a_page_that_ends_exactly_at_history_has_an_end() {
     assert!(after.get("end").is_none(), "no end after everything");
 }
 
-/// A sync token pages from the last event at or before it, in both directions.
+/// A sync token bounds the stream ordering: backwards it includes the event at it, forwards it does not.
 #[tokio::test]
 async fn sync_tokens_page_in_both_directions() {
     let db = crate::test_db::test_db().await.expect("test database slot");
@@ -214,23 +228,43 @@ async fn sync_tokens_page_in_both_directions() {
     assert!(forward.get("end").is_some(), "events came, so an end");
 }
 
-/// A `/messages` token never includes the event it was made from.
+/// A `/messages` token sits just after the event it names, as in Synapse.
+///
+/// Backwards from it includes the event, forwards from it does not. Before
+/// WBE-1144 the token left the event out both ways.
 #[tokio::test]
-async fn topological_tokens_exclude_their_event() {
+async fn a_topological_token_sits_just_after_its_event() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let world = World::new(db.pool()).await;
     let mut room = world.room(db.pool(), None).await;
     let messages = alice_says(&world, &mut room, &["m1", "m2", "m3", "m4", "m5"]).await;
     let token = &world.alice.token;
     let from = encode(&topological_token(&messages[2]));
+    let below = encode(&token_below(&messages[2]));
 
     let back = world.ok(token, &format!("dir=b&limit=2&from={from}")).await;
-    assert_eq!(chunk_ids(&back), ids(&["m2", "m1"]), "back, without m3");
+    assert_eq!(chunk_ids(&back), ids(&["m3", "m2"]), "back, with m3");
     let forward = world.ok(token, &format!("dir=f&limit=2&from={from}")).await;
     assert_eq!(
         chunk_ids(&forward),
         ids(&["m4", "m5"]),
         "forward, without m3"
+    );
+    let back_below = world
+        .ok(token, &format!("dir=b&limit=2&from={below}"))
+        .await;
+    assert_eq!(
+        chunk_ids(&back_below),
+        ids(&["m2", "m1"]),
+        "back from just below m3"
+    );
+    let forward_below = world
+        .ok(token, &format!("dir=f&limit=2&from={below}"))
+        .await;
+    assert_eq!(
+        chunk_ids(&forward_below),
+        ids(&["m3", "m4"]),
+        "forward from just below m3"
     );
 }
 

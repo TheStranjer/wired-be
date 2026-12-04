@@ -5,8 +5,12 @@
 //! first) are the events around it that the caller may see and the filter
 //! keeps; the `limit` is split between them, the smaller half going before.
 //! `start` and `end` are [`TopologicalToken`]s at the far end of each side,
-//! looked at rather than returned, so `/messages` read strictly beyond them
-//! continues where this left off.
+//! as Synapse makes them: positions between events, `start` just below the
+//! last event looked at before the event (or, with none, `(depth - 1,
+//! stream)` of the event) and `end` at the last event looked at after it (or
+//! the event itself). `/messages` going backwards from `start` or forwards
+//! from `end` continues where this left off; backwards from `end` or forwards
+//! from `start` it includes the event.
 //!
 //! `state` is the room's state after the last event returned. It is the state
 //! the caller needs to display those events, so it is not cut down by history
@@ -117,13 +121,32 @@ fn token_at(position: Position) -> String {
     .to_string()
 }
 
-/// The token for the far end of one side: where the walk stopped, else the event itself.
+/// The token for the far end of one side, as Synapse's `_get_events_around_txn` builds it.
+///
+/// The side before the event starts from `(depth - 1, stream)` of the event
+/// and ends just below the last event it looked at, `(depth, stream - 1)`;
+/// the side after starts from the event's own position and ends at the last
+/// event it looked at. A side that looked at nothing gives its start.
 pub(in crate::matrix::client) fn side_token(
     side: &Found,
     order: Order,
     main: &MatrixEvent,
 ) -> String {
-    token_at(side.edge.unwrap_or_else(|| order.position_of(main)))
+    let at = order.position_of(main);
+    let backwards = matches!(order, Order::TopologicalBefore | Order::TimestampBefore);
+    let position = match (side.edge, backwards) {
+        (Some(edge), true) => Position {
+            stream: edge.stream.saturating_sub(1),
+            ..edge
+        },
+        (None, true) => Position {
+            key: at.key.saturating_sub(1),
+            ..at
+        },
+        (Some(edge), false) => edge,
+        (None, false) => at,
+    };
+    token_at(position)
 }
 
 /// What a context request asks for.

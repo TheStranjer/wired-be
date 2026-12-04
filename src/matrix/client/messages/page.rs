@@ -6,11 +6,16 @@
 //! the walk goes on until `limit` events are left or history runs out, for at
 //! most [`MAX_BATCHES`] batches.
 //!
-//! A position is always *between* events: a token never includes the event it
-//! was made from, so the `end` of one page is the `start` of the next. A sync
-//! token (a stream position) is first turned into the position of the last
-//! event at or before it. Every event of a page lies strictly beyond the
-//! position it started from, so no page repeats an earlier one.
+//! Tokens follow Synapse's (`storage/databases/main/stream.py`). A token is a
+//! position *between* events: `t<T>-<S>` sits just after the event at
+//! `(T, S)`, so a backwards page takes the events at or before it and a
+//! forwards page those after it. The token after a backwards page is just
+//! below its last event, `(T, S - 1)`; after a forwards page it is the last
+//! event's own `(T, S)`. Either way the `end` of one page is the `start` of
+//! the next, no page repeats an earlier one, and every walk ends. A sync token
+//! (a stream position `N`) bounds `stream_ordering` alone: going backwards the
+//! events with `stream_ordering <= N`, going forwards those above it, still in
+//! topological order.
 
 use std::collections::{HashMap, HashSet};
 
@@ -34,7 +39,9 @@ use crate::{
         room_version::SupportedRoomVersion,
         sync::token::{StreamToken, TopologicalToken},
     },
-    models::matrix_event::{self, Direction, MatrixEvent, TimelinePosition, TimelineQuery},
+    models::matrix_event::{
+        self, Direction, MatrixEvent, TimelineBound, TimelinePosition, TimelineQuery,
+    },
     state::AppState,
 };
 
@@ -42,16 +49,16 @@ use crate::{
 const MAX_BATCHES: usize = 5;
 
 /// Before every event: where a forward walk from the start of the room begins.
-const BEGINNING: TimelinePosition = TimelinePosition {
+const BEGINNING: TimelineBound = TimelineBound::Position(TimelinePosition {
     topological_ordering: i64::MIN,
     stream_ordering: i64::MIN,
-};
+});
 
 /// After every event: where a backward walk from the end of the room begins.
-const END: TimelinePosition = TimelinePosition {
+const END: TimelineBound = TimelineBound::Position(TimelinePosition {
     topological_ordering: i64::MAX,
     stream_ordering: i64::MAX,
-};
+});
 
 /// What one `/messages` request asks for, after its parameters were read.
 pub(super) struct Request<'a> {
@@ -84,32 +91,58 @@ pub(super) struct Page {
     pub(super) end: Option<String>,
 }
 
-/// A `from` or `to` token of either kind.
-enum Token {
-    /// A `/messages` token, `t<topological>-<stream>`.
-    Topological(TopologicalToken),
-    /// A sync token, `s<rooms>_...`.
-    Stream(Box<StreamToken>),
+/// The bound a `from` or `to` token names; `M_INVALID_PARAM` when it spells none.
+///
+/// A `/messages` token `t<topological>-<stream>` is a position; a sync token
+/// `s<rooms>_...` is a stream position that bounds `stream_ordering` alone.
+fn parse_bound(text: &str) -> Result<TimelineBound, MatrixError> {
+    if text.starts_with('t') {
+        let token = text.parse::<TopologicalToken>()?;
+        Ok(TimelineBound::Position(TimelinePosition::from(token)))
+    } else {
+        let token = text.parse::<StreamToken>()?;
+        Ok(TimelineBound::Stream(
+            i64::try_from(token.rooms).unwrap_or(i64::MAX),
+        ))
+    }
 }
 
-impl Token {
-    /// The token `text` spells; `M_INVALID_PARAM` when it spells none.
-    fn parse(text: &str) -> Result<Self, MatrixError> {
-        if text.starts_with('t') {
-            text.parse::<TopologicalToken>().map(Self::Topological)
-        } else {
-            text.parse::<StreamToken>()
-                .map(|token| Self::Stream(Box::new(token)))
+/// The token text of `bound`.
+fn token_of(bound: TimelineBound) -> String {
+    match bound {
+        TimelineBound::Position(position) => TopologicalToken::from(position).to_string(),
+        TimelineBound::Stream(rooms) => StreamToken {
+            rooms: u64::try_from(rooms).unwrap_or(0),
+            ..StreamToken::default()
         }
+        .to_string(),
     }
+}
+
+/// The position a walk going `direction` is at once it went over `event`.
+///
+/// As Synapse's `generate_next_token`: going backwards it is just below the
+/// event (its stream ordering less one), so the next page starts with the
+/// event before it; going forwards it is the event's own position.
+const fn past(event: &MatrixEvent, direction: Direction) -> TimelineBound {
+    let stream_ordering = match direction {
+        Direction::Backwards => event.stream_ordering.saturating_sub(1),
+        Direction::Forwards => event.stream_ordering,
+    };
+    TimelineBound::Position(TimelinePosition {
+        topological_ordering: event.topological_ordering,
+        stream_ordering,
+    })
 }
 
 /// What the walk has gathered so far.
 struct Collected {
+    /// The way the walk goes.
+    direction: Direction,
     /// The events kept, in the order of the walk.
     chunk: Vec<Value>,
-    /// The position after the last event the walk went over.
-    next: TimelinePosition,
+    /// The position past the last event the walk went over; its start before any.
+    next: TimelineBound,
     /// Whether the walk stopped before the end of history.
     more: bool,
 }
@@ -127,7 +160,7 @@ impl Collected {
         limit: usize,
     ) -> bool {
         for (index, (row, event)) in rows.iter().zip(shown).enumerate() {
-            self.next = position_of_event(row);
+            self.next = past(row, self.direction);
             self.chunk.extend(event);
             if self.chunk.len() >= limit {
                 self.more = has_more || index + 1 < rows.len();
@@ -150,7 +183,7 @@ struct Scan<'a> {
     /// The version of the room.
     version: SupportedRoomVersion,
     /// Where the walk stops, if the client said.
-    to: Option<TimelinePosition>,
+    to: Option<TimelineBound>,
     /// The time the request was received, in milliseconds since the epoch.
     now_ms: i64,
     /// The users the caller ignores; their events are left out.
@@ -161,7 +194,7 @@ impl Scan<'_> {
     /// Up to `count` stored events from `from`, in the order of the walk.
     async fn fetch(
         &self,
-        from: TimelinePosition,
+        from: TimelineBound,
         count: usize,
     ) -> Result<Vec<MatrixEvent>, MatrixError> {
         let query = TimelineQuery {
@@ -222,59 +255,14 @@ impl Scan<'_> {
     }
 }
 
-/// The position of a stored event.
-const fn position_of_event(event: &MatrixEvent) -> TimelinePosition {
-    TimelinePosition {
-        topological_ordering: event.topological_ordering,
-        stream_ordering: event.stream_ordering,
-    }
-}
-
-/// The position `token` names in the room.
-///
-/// A sync token names the last event at or before its rooms position: with
-/// `include_last` the position just after that event, otherwise its own.
-async fn resolve(
-    state: &AppState,
-    room_id: &str,
-    token: &Token,
-    include_last: bool,
-) -> Result<TimelinePosition, MatrixError> {
-    let stream = match token {
-        Token::Topological(topological) => return Ok(TimelinePosition::from(*topological)),
-        Token::Stream(stream) => stream,
-    };
-    let at = i64::try_from(stream.rooms).unwrap_or(i64::MAX);
-    let last = matrix_event::last_at_or_before(&state.db, room_id, at).await?;
-    Ok(last.as_ref().map_or(BEGINNING, |event| {
-        let position = position_of_event(event);
-        if include_last {
-            TimelinePosition {
-                stream_ordering: position.stream_ordering.saturating_add(1),
-                ..position
-            }
-        } else {
-            position
-        }
-    }))
-}
-
 /// Where the walk of `request` starts and where it ends, if it has an end.
-async fn bounds(
-    state: &AppState,
-    request: &Request<'_>,
-) -> Result<(TimelinePosition, Option<TimelinePosition>), MatrixError> {
-    let backwards = request.direction == Direction::Backwards;
+fn bounds(request: &Request<'_>) -> Result<(TimelineBound, Option<TimelineBound>), MatrixError> {
     let from = match request.from {
-        Some(text) => resolve(state, request.room_id, &Token::parse(text)?, backwards).await?,
-        None if backwards => END,
+        Some(text) => parse_bound(text)?,
+        None if request.direction == Direction::Backwards => END,
         None => BEGINNING,
     };
-    let to = if let Some(text) = request.to {
-        Some(resolve(state, request.room_id, &Token::parse(text)?, false).await?)
-    } else {
-        None
-    };
+    let to = request.to.map(parse_bound).transpose()?;
     Ok((from, to))
 }
 
@@ -298,12 +286,17 @@ async fn default_start(
 }
 
 /// Walks the room from `from` until `limit` events are kept or history runs out.
+///
+/// Each batch goes on from the position past the last event of the one
+/// before, so a walk that started from a sync token reads on in topological
+/// order, as the next request would.
 async fn collect(
     scan: &Scan<'_>,
-    from: TimelinePosition,
+    from: TimelineBound,
     limit: usize,
 ) -> Result<Collected, MatrixError> {
     let mut found = Collected {
+        direction: scan.request.direction,
         chunk: Vec::new(),
         next: from,
         more: false,
@@ -328,7 +321,7 @@ async fn extend_with_backfill(
     scan: &Scan<'_>,
     mut found: Collected,
 ) -> Result<Collected, MatrixError> {
-    let end = TopologicalToken::from(found.next);
+    let end = token_of(found.next);
     if !maybe_backfill(scan.state, scan.request.room_id, &end).await {
         return Ok(found);
     }
@@ -351,7 +344,7 @@ pub(super) async fn run(
     request: &Request<'_>,
 ) -> Result<Page, MatrixError> {
     let version = room_version_of(state, request.room_id).await?;
-    let (from, to) = bounds(state, request).await?;
+    let (from, to) = bounds(request)?;
     let start = match request.from {
         Some(text) => text.to_owned(),
         None => default_start(state, request.room_id, request.direction).await?,
@@ -378,7 +371,7 @@ pub(super) async fn run(
     if request.direction == Direction::Backwards && !found.more && request.to.is_none() {
         found = extend_with_backfill(&scan, found).await?;
     }
-    let end = TopologicalToken::from(found.next);
+    let end = token_of(found.next);
     let loader = lazy::Lazy {
         state,
         caller,
@@ -388,7 +381,7 @@ pub(super) async fn run(
     let lazy_members = loader.members_for(&found.chunk).await?;
     let has_end = found.more || !found.chunk.is_empty();
     Ok(Page {
-        end: has_end.then(|| end.to_string()),
+        end: has_end.then_some(end),
         chunk: found.chunk,
         state: lazy_members,
         start,

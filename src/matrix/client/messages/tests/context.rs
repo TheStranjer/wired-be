@@ -3,7 +3,9 @@
 use axum::http::StatusCode;
 use serde_json::json;
 
-use super::support::{ROOM, Scene, assert_error, encoded, get, ids, scene, token_of};
+use super::support::{
+    ROOM, Scene, assert_error, encoded, get, ids, scene, token_below, token_of, token_offset,
+};
 use crate::{matrix::sync::token::TopologicalToken, models::matrix_event::MatrixEvent};
 
 /// The path of the context of event `$name` of `room`, with `query`.
@@ -53,8 +55,8 @@ async fn the_default_limit_is_split_around_the_event() {
     );
     assert_eq!(
         answer.1["start"],
-        token_of(&sent[0]),
-        "start is the oldest event before"
+        token_below(&sent[0]),
+        "start is just below the oldest event before"
     );
     assert_eq!(
         answer.1["end"],
@@ -84,7 +86,7 @@ async fn the_tokens_parse_as_topological_tokens() {
         "depth of $m5 (two state events precede $m1)"
     );
     assert_eq!(last.topological, 9, "depth of $m7");
-    assert_eq!(start, token_of(&sent[4]), "start is at $m5");
+    assert_eq!(start, token_below(&sent[4]), "start is just below $m5");
     assert_eq!(end, token_of(&sent[6]), "end is at $m7");
 }
 
@@ -111,6 +113,7 @@ async fn the_limit_is_split_with_the_odd_event_after() {
     assert_eq!(ids(&one.1["events_after"]), dollars(&["m7"]), "one after");
 }
 
+/// With no neighbours, `start` is Synapse's `before_token`, one depth below the event, and `end` is at the event.
 #[tokio::test]
 async fn a_zero_limit_returns_the_event_alone_with_tokens_at_it() {
     let db = crate::test_db::test_db().await.expect("test database slot");
@@ -128,8 +131,8 @@ async fn a_zero_limit_returns_the_event_alone_with_tokens_at_it() {
     assert!(ids(&answer.1["events_after"]).is_empty(), "none after");
     assert_eq!(
         answer.1["start"],
-        token_of(&sent[5]),
-        "start is at the event"
+        token_offset(&sent[5], 1, 0),
+        "start is one depth below the event"
     );
     assert_eq!(answer.1["end"], token_of(&sent[5]), "end is at the event");
 }
@@ -237,7 +240,11 @@ async fn a_filter_picks_the_events_around_the_event_and_skips_the_rest() {
         dollars(&["m6", "m8"]),
         "bob's, oldest first"
     );
-    assert_eq!(answer.1["start"], token_of(&sent[1]), "start is at $m2");
+    assert_eq!(
+        answer.1["start"],
+        token_below(&sent[1]),
+        "start is just below $m2"
+    );
     assert_eq!(answer.1["end"], token_of(&sent[7]), "end is at $m8");
 }
 

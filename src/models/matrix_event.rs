@@ -107,29 +107,54 @@ const FIRST_OF_KIND_SQL: &str = "SELECT * FROM matrix_events
   ORDER BY topological_ordering, stream_ordering
      LIMIT 1";
 
-/// [`timeline_page`]: events before `($2, $3)`, newest first.
+/// [`timeline_page`] backwards from the position `($2, $3)`: the events at or before it, newest first.
 ///
-/// An event is before the position only when it sorts before it by
-/// `(topological, stream)`. A page that goes on from the last event of the one
-/// before therefore never repeats an event, and the walk always ends. Nothing
-/// may widen this bound: backfilled events get lower stream orderings the
-/// deeper they are, so a looser one pages in circles.
-///
-/// `$4`/`$5` (both NULL for none) bound the page below, exclusively.
+/// As Synapse's `generate_pagination_where_clause`, a position sits just after
+/// the event at `($2, $3)`, so that event is included. The `to` bound
+/// `($4, $5)` (`$5` NULL for none, `$4` NULL for a stream position, which
+/// compares `stream_ordering` alone) keeps the events strictly after it.
 const TIMELINE_BACKWARDS_SQL: &str = "SELECT * FROM matrix_events
      WHERE room_id = $1 AND NOT outlier AND rejected_reason IS NULL AND NOT soft_failed
-       AND (topological_ordering, stream_ordering) < ($2, $3)
-       AND ($4::bigint IS NULL OR (topological_ordering, stream_ordering) > ($4, $5))
+       AND (topological_ordering, stream_ordering) <= ($2, $3)
+       AND ($5::bigint IS NULL OR CASE WHEN $4::bigint IS NULL THEN stream_ordering > $5
+                ELSE (topological_ordering, stream_ordering) > ($4, $5) END)
   ORDER BY topological_ordering DESC, stream_ordering DESC
      LIMIT $6";
 
-/// [`timeline_page`]: events strictly after `($2, $3)`, oldest first.
+/// [`timeline_page`] backwards from the stream position `$3` (`$2` is NULL), newest first.
 ///
-/// `$4`/`$5` (both NULL for none) bound the page above, inclusively.
+/// A stream position bounds `stream_ordering` alone, as in Synapse; the rows
+/// are still in topological order, and the `to` bound reads as in
+/// [`TIMELINE_BACKWARDS_SQL`].
+const TIMELINE_BACKWARDS_STREAM_SQL: &str = "SELECT * FROM matrix_events
+     WHERE room_id = $1 AND NOT outlier AND rejected_reason IS NULL AND NOT soft_failed
+       AND $2::bigint IS NULL AND stream_ordering <= $3
+       AND ($5::bigint IS NULL OR CASE WHEN $4::bigint IS NULL THEN stream_ordering > $5
+                ELSE (topological_ordering, stream_ordering) > ($4, $5) END)
+  ORDER BY topological_ordering DESC, stream_ordering DESC
+     LIMIT $6";
+
+/// [`timeline_page`] forwards from the position `($2, $3)`: the events after it, oldest first.
+///
+/// The `to` bound, read as in [`TIMELINE_BACKWARDS_SQL`], keeps the events at
+/// or before it.
 const TIMELINE_FORWARDS_SQL: &str = "SELECT * FROM matrix_events
      WHERE room_id = $1 AND NOT outlier AND rejected_reason IS NULL AND NOT soft_failed
        AND (topological_ordering, stream_ordering) > ($2, $3)
-       AND ($4::bigint IS NULL OR (topological_ordering, stream_ordering) <= ($4, $5))
+       AND ($5::bigint IS NULL OR CASE WHEN $4::bigint IS NULL THEN stream_ordering <= $5
+                ELSE (topological_ordering, stream_ordering) <= ($4, $5) END)
+  ORDER BY topological_ordering, stream_ordering
+     LIMIT $6";
+
+/// [`timeline_page`] forwards from the stream position `$3` (`$2` is NULL), oldest first.
+///
+/// The bounds read as in [`TIMELINE_BACKWARDS_STREAM_SQL`] and
+/// [`TIMELINE_FORWARDS_SQL`].
+const TIMELINE_FORWARDS_STREAM_SQL: &str = "SELECT * FROM matrix_events
+     WHERE room_id = $1 AND NOT outlier AND rejected_reason IS NULL AND NOT soft_failed
+       AND $2::bigint IS NULL AND stream_ordering > $3
+       AND ($5::bigint IS NULL OR CASE WHEN $4::bigint IS NULL THEN stream_ordering <= $5
+                ELSE (topological_ordering, stream_ordering) <= ($4, $5) END)
   ORDER BY topological_ordering, stream_ordering
      LIMIT $6";
 
@@ -468,6 +493,30 @@ pub enum Direction {
     Forwards,
 }
 
+/// A bound of [`timeline_page`]: a place between events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimelineBound {
+    /// Just after the event at this `(topological, stream)` position.
+    Position(TimelinePosition),
+    /// A stream position (a `/sync` token): it bounds `stream_ordering` alone.
+    Stream(i64),
+}
+
+impl TimelineBound {
+    /// The bound as `(topological, stream)` query parameters.
+    ///
+    /// The topological part is `None` for a stream bound.
+    const fn parameters(self) -> (Option<i64>, i64) {
+        match self {
+            Self::Position(position) => (
+                Some(position.topological_ordering),
+                position.stream_ordering,
+            ),
+            Self::Stream(stream) => (None, stream),
+        }
+    }
+}
+
 /// What [`timeline_page`] asks for.
 #[derive(Clone, Copy, Debug)]
 pub struct TimelineQuery<'a> {
@@ -475,10 +524,10 @@ pub struct TimelineQuery<'a> {
     pub room_id: &'a str,
     /// The way to walk.
     pub direction: Direction,
-    /// Where to start; the event at this point is not returned.
-    pub from: TimelinePosition,
-    /// Where to stop: excluded going backwards, included going forwards.
-    pub to: Option<TimelinePosition>,
+    /// Where to start: the events at or before it going backwards, after it going forwards.
+    pub from: TimelineBound,
+    /// Where to stop: the events after it going backwards, at or before it going forwards.
+    pub to: Option<TimelineBound>,
     /// The most events to return.
     pub limit: i64,
 }
@@ -495,16 +544,20 @@ pub async fn timeline_page<'e, E: PgExecutor<'e>>(
     executor: E,
     query: &TimelineQuery<'_>,
 ) -> AppResult<Vec<MatrixEvent>> {
-    let sql = match query.direction {
-        Direction::Backwards => TIMELINE_BACKWARDS_SQL,
-        Direction::Forwards => TIMELINE_FORWARDS_SQL,
+    let sql = match (query.direction, query.from) {
+        (Direction::Backwards, TimelineBound::Position(_)) => TIMELINE_BACKWARDS_SQL,
+        (Direction::Backwards, TimelineBound::Stream(_)) => TIMELINE_BACKWARDS_STREAM_SQL,
+        (Direction::Forwards, TimelineBound::Position(_)) => TIMELINE_FORWARDS_SQL,
+        (Direction::Forwards, TimelineBound::Stream(_)) => TIMELINE_FORWARDS_STREAM_SQL,
     };
+    let (from_topological, from_stream) = query.from.parameters();
+    let (to_topological, to_stream) = query.to.map(TimelineBound::parameters).unzip();
     let rows = sqlx::query_as::<_, MatrixEvent>(sql)
         .bind(query.room_id)
-        .bind(query.from.topological_ordering)
-        .bind(query.from.stream_ordering)
-        .bind(query.to.map(|to| to.topological_ordering))
-        .bind(query.to.map(|to| to.stream_ordering))
+        .bind(from_topological)
+        .bind(from_stream)
+        .bind(to_topological.flatten())
+        .bind(to_stream)
         .bind(query.limit)
         .fetch_all(executor)
         .await?;
