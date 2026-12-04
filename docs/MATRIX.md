@@ -523,6 +523,7 @@ src/
     json.rs               # MatrixJson, the request-body extractor
     auth.rs               # MatrixUser / MaybeMatrixUser, the access-token extractors
     cors.rs               # the spec's CORS layer and 204 preflight
+    detach.rs             # state-changing requests run to completion after a disconnect or timeout
     account_events.rs     # reacting to WiredBE account events: profile fan-out, suspension flag, departure (deactivate / delete)
     cross_signing_reset.rs # POST /api/v1/wired/matrix/cross_signing_reset: WiredFE approves a key reset (matrix_cross_signing_reset_approvals)
     uia.rs                # user-interactive auth sessions (matrix_uia_sessions) and stages
@@ -883,6 +884,12 @@ Every `/_matrix` route carries the spec's CORS headers
 success and on error alike. The layer is applied once to the whole `/_matrix`
 tree, so a new route cannot miss it. The application-wide CORS policy skips
 `/_matrix` paths, so it never answers a Matrix preflight.
+
+### Disconnects and timeouts
+
+A `/_matrix` or `/_synapse` request other than `GET`, `HEAD` or `OPTIONS` runs
+in its own task (`src/matrix/detach.rs`), so it completes, as in Synapse, when
+the client disconnects or the request times out with 408. `GET`s are cancelled.
 
 ### Request bodies
 
