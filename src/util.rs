@@ -17,7 +17,8 @@
 //! checks every origin, signing and delivery guard shares live in [`mod@url`],
 //! the one `Content-Type` media-type parser in [`media_type`], and the
 //! U+0000 strippers (the database cannot store NUL) in [`nul`], and the
-//! saturating narrowing of counts to `i32` in [`numbers`].
+//! saturating narrowing of counts to `i32` in [`numbers`]. The process-wide
+//! signal that shutdown has begun is [`shutdown`].
 
 pub mod budget;
 pub mod cache;
@@ -36,6 +37,7 @@ pub mod numbers;
 pub mod params;
 pub mod password;
 pub mod sanitize;
+pub mod shutdown;
 pub mod time;
 pub mod token;
 pub mod totp;

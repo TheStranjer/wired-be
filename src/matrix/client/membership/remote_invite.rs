@@ -102,7 +102,8 @@ fn failure(destination: &str, error: &FederationError) -> MatrixError {
         | FederationError::Tls(_)
         | FederationError::Network(_)
         | FederationError::TooLarge
-        | FederationError::Signing(_) => {
+        | FederationError::Signing(_)
+        | FederationError::Interrupted => {
             MatrixError::unknown(&format!("could not reach {destination}"))
         }
     }

@@ -37,7 +37,10 @@
 //! [`put_json_retrying`](FederationClient::put_json_retrying), which sends
 //! transactions, first tries again within the call, pausing
 //! [`SEND_RETRY_DELAYS`] between attempts, so a destination that is down for
-//! seconds never goes into back-off. Only the final failure counts.
+//! seconds never goes into back-off. Only the final failure counts. When the
+//! process starts shutting down (the client's [`Shutdown`] fires) the pauses
+//! end at once and the call returns [`FederationError::Interrupted`], which
+//! does not count against the destination.
 //!
 //! Reference: Synapse `synapse/http/matrixfederationclient.py`.
 
@@ -76,6 +79,7 @@ use crate::{
     matrix::{error::MatrixError, media::remote::FetchOutcome, signing_key::ServerSigningKey},
     models::matrix_destination::{self, Failure},
     rate_limit::{Clock, SystemClock},
+    util::shutdown::Shutdown,
 };
 
 pub use self::error::FederationError;
@@ -178,6 +182,8 @@ pub struct FederationClient {
     scheme: &'static str,
     /// The pauses between the attempts of a retrying `PUT`.
     send_retry_delays: Vec<Duration>,
+    /// Fires when the process starts shutting down, cutting those pauses short.
+    shutdown: Shutdown,
     /// Ages the back-off.
     clock: Arc<dyn Clock>,
     /// Turns the clock into Unix time.
@@ -220,6 +226,7 @@ impl FederationClient {
             enabled: config.federation.get(),
             scheme: "https",
             send_retry_delays: SEND_RETRY_DELAYS.to_vec(),
+            shutdown: Shutdown::default(),
             epoch: Epoch::at(clock.as_ref()),
             clock,
             media_flights: Flights::default(),
@@ -324,6 +331,22 @@ impl FederationClient {
         self
     }
 
+    /// This client stopping the retries of a retrying `PUT` when `shutdown` fires.
+    ///
+    /// A client made by [`new`](Self::new) has a signal of its own, which
+    /// fires only through [`shutdown`](Self::shutdown).
+    #[must_use]
+    pub fn with_shutdown(mut self, shutdown: Shutdown) -> Self {
+        self.shutdown = shutdown;
+        self
+    }
+
+    /// The signal that cuts the retries of [`put_json_retrying`](Self::put_json_retrying) short.
+    #[must_use]
+    pub const fn shutdown(&self) -> &Shutdown {
+        &self.shutdown
+    }
+
     /// `GET`s `path_and_query` from `destination`, with the default limits.
     ///
     /// # Errors
@@ -418,9 +441,16 @@ impl FederationClient {
     /// the final outcome, so a destination that comes back within the delays is
     /// never put into back-off.
     ///
+    /// When the client's [`shutdown`](Self::shutdown) signal fires during a
+    /// delay (or has fired before one), the call stops there and returns
+    /// [`FederationError::Interrupted`] without touching the destination's
+    /// health, so the next process sends to it at once. An attempt already
+    /// under way is let finish; only the waits between attempts are cut short.
+    ///
     /// # Errors
     ///
-    /// As [`get_json`](Self::get_json), the last attempt's.
+    /// As [`get_json`](Self::get_json), the last attempt's;
+    /// [`FederationError::Interrupted`] when shutdown cut the retries short.
     pub async fn put_json_retrying(
         &self,
         destination: &str,
@@ -450,7 +480,19 @@ impl FederationClient {
                 retry_in_secs = delay.as_secs(),
                 "federation request failed; trying again"
             );
-            tokio::time::sleep(*delay).await;
+            let interrupted = tokio::select! {
+                biased;
+                () = self.shutdown.wait() => true,
+                () = tokio::time::sleep(*delay) => false,
+            };
+            if interrupted {
+                warn!(
+                    destination,
+                    path,
+                    "shutting down; federation retries stopped, the destination is not backed off"
+                );
+                return Err(FederationError::Interrupted);
+            }
             outcome = self.attempt(&call, read_json).await;
         }
         self.settle(&call, outcome.as_ref().err()).await;

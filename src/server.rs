@@ -24,6 +24,7 @@ use crate::{
     services::{emoji_packs, instance_actor, runtime_config, vapid},
     state::AppState,
     streaming,
+    util::shutdown::Shutdown,
 };
 
 pub use self::jobs::job_registry;
@@ -121,8 +122,9 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
         favicon: Arc::new(favicon),
         ..AppState::new(db, Arc::clone(&config))
     };
+    let shutdown = Shutdown::default();
     #[cfg(feature = "matrix")]
-    let state = with_matrix(state).await?;
+    let state = with_matrix(state, &shutdown).await?;
     #[cfg(feature = "matrix")]
     crate::matrix::federation::sender::resume_pending(&state).await;
     #[cfg(feature = "matrix")]
@@ -168,7 +170,7 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
     .with_graceful_shutdown(wait_for_shutdown());
     let outcome = tokio::join!(
         server,
-        worker.run(wait_for_shutdown()),
+        worker.run(begin_shutdown(&shutdown)),
         scheduler_task,
         listener_task,
         matrix_listener_task
@@ -181,18 +183,26 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
 /// which loads or creates the server signing key; otherwise returns `state`
 /// as it is.
 ///
+/// The federation client stops the retries of its sends when `shutdown`
+/// fires (see
+/// [`FederationClient::put_json_retrying`](crate::matrix::federation::client::FederationClient::put_json_retrying)).
+///
 /// # Errors
 ///
 /// The Matrix state's failure, see
 /// [`MatrixState::load`](crate::matrix::state_handle::MatrixState::load).
 #[cfg(feature = "matrix")]
-async fn with_matrix(state: AppState) -> Result<AppState, Box<dyn Error + Send + Sync>> {
+async fn with_matrix(
+    state: AppState,
+    shutdown: &Shutdown,
+) -> Result<AppState, Box<dyn Error + Send + Sync>> {
     use crate::{matrix::state_handle::MatrixState, protocols::ProtocolId};
 
     if !state.config.protocols.contains(ProtocolId::Matrix) {
         return Ok(state);
     }
-    let matrix = MatrixState::load(&state.db, &state.config.matrix, &state.http_client).await?;
+    let mut matrix = MatrixState::load(&state.db, &state.config.matrix, &state.http_client).await?;
+    matrix.federation = matrix.federation.with_shutdown(shutdown.clone());
     info!(
         key_id = %matrix.signing_key.key_id,
         server_name = %matrix.signing_key.server_name,
@@ -227,6 +237,17 @@ async fn run_matrix_wakeup_listener(state: AppState) {
 fn run_matrix_wakeup_listener(state: AppState) -> std::future::Ready<()> {
     drop(state);
     std::future::ready(())
+}
+
+/// Resolves on [`wait_for_shutdown`], triggering `shutdown` as it does.
+///
+/// The job worker waits on this, so the moment it stops claiming is the
+/// moment the work that waits on a timer (the retries of a Matrix federation
+/// send) is told to stop waiting, and the worker's wait for the jobs in
+/// flight is short.
+async fn begin_shutdown(shutdown: &Shutdown) {
+    wait_for_shutdown().await;
+    shutdown.trigger();
 }
 
 /// Resolves on the process-wide shutdown signal: the user pressing
