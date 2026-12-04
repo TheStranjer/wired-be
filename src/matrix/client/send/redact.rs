@@ -9,7 +9,8 @@
 //! redaction.
 //!
 //! A retry with the same transaction ID, by the same device, answers with the
-//! first request's event and sends nothing.
+//! first request's event and sends nothing; a concurrent one waits for it. The
+//! transaction is recorded before the redaction can be seen, as for `/send`.
 //!
 //! Refused before anything is built, as Synapse does: a caller not in the room
 //! (403), a target in another room (400), the create event (403), and, for a
@@ -25,11 +26,11 @@ use axum::{
     extract::{Path, State},
     routing::put,
 };
-use chrono::Utc;
 use ruma::OwnedEventId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::idempotent::persist_recorded;
 use crate::{
     matrix::{
         auth::{MatrixUser, deny_if_suspended},
@@ -38,14 +39,14 @@ use crate::{
             builder::{BuildRequest, build_event},
             check::Verdict,
             clock::SystemEventClock,
-            persist::{PersistOptions, PersistOutcome, persist_event},
+            persist::PersistOutcome,
             redaction::{self as rules, REDACTION},
         },
         rate_limit::{MATRIX_MESSAGE, matrix_rate_limit},
     },
     models::{
         matrix_event,
-        matrix_event_txn::{self, NewTxn, redact_scope},
+        matrix_event_txn::{self, TxnKey, redact_scope},
         matrix_room_state,
     },
     state::AppState,
@@ -140,10 +141,28 @@ async fn check_suspended(
     deny_if_suspended(caller)
 }
 
-/// Builds and persists the redaction of `target_id`; returns its event ID.
+/// The event ID of a redaction's outcome, or why it was refused; `event_id` is the built one.
+fn redaction_id(outcome: PersistOutcome, event_id: &str) -> Result<String, MatrixError> {
+    match outcome {
+        PersistOutcome::Persisted {
+            event_id: stored,
+            verdict: Verdict::Accepted,
+            ..
+        } => Ok(stored),
+        PersistOutcome::Persisted {
+            verdict: Verdict::Rejected { reason } | Verdict::SoftFailed { reason },
+            ..
+        } => Err(MatrixError::forbidden(&format!(
+            "You don't have permission to redact events: {reason}"
+        ))),
+        PersistOutcome::AlreadyKnown => Ok(event_id.to_owned()),
+    }
+}
+
+/// Builds and persists the redaction of `target_id` by the sender of `txn`; returns its event ID.
 async fn send_redaction(
     state: &AppState,
-    caller: &MatrixUser,
+    txn: &TxnKey<'_>,
     room_id: &str,
     target_id: &str,
     body: &RedactBody,
@@ -157,7 +176,7 @@ async fn send_redaction(
         &SystemEventClock,
         &BuildRequest {
             room_id,
-            sender: caller.user_id.as_str(),
+            sender: txn.user_id,
             event_type: REDACTION,
             state_key: None,
             content: &content,
@@ -165,21 +184,10 @@ async fn send_redaction(
         },
     )
     .await?;
-    let outcome = persist_event(state, pdu.version, &pdu, PersistOptions::default()).await?;
-    match outcome {
-        PersistOutcome::Persisted {
-            event_id,
-            verdict: Verdict::Accepted,
-            ..
-        } => Ok(event_id),
-        PersistOutcome::Persisted {
-            verdict: Verdict::Rejected { reason } | Verdict::SoftFailed { reason },
-            ..
-        } => Err(MatrixError::forbidden(&format!(
-            "You don't have permission to redact events: {reason}"
-        ))),
-        PersistOutcome::AlreadyKnown => Ok(pdu.event_id),
-    }
+    persist_recorded(state, Some(txn), &pdu, |outcome| {
+        redaction_id(outcome, &pdu.event_id)
+    })
+    .await
 }
 
 /// `PUT /v3/rooms/{roomId}/redact/{eventId}/{txnId}`.
@@ -193,7 +201,15 @@ async fn redact(
     let user = caller.user_id.as_str();
     let device = caller.device_key();
     let scope = redact_scope(&room_id, &target_id);
-    if let Some(first) = matrix_event_txn::get(&state.db, user, device, &scope, &txn_id).await? {
+    let key = TxnKey {
+        user_id: user,
+        device_id: device,
+        scope: &scope,
+        txn_id: &txn_id,
+    };
+    // Held until the request ends: a retry waits here and then finds the event.
+    let _lock = matrix_event_txn::lock_txn(&state.matrix_txn_locks, &key).await?;
+    if let Some(first) = matrix_event_txn::find_sent(&state.db, &key).await? {
         return Ok(answer(&first));
     }
     if OwnedEventId::try_from(target_id.as_str()).is_err() {
@@ -203,20 +219,8 @@ async fn redact(
     }
     check_suspended(&state, &caller, &target_id).await?;
     check_allowed(&state, &room_id, user, &target_id).await?;
-    let sent = send_redaction(&state, &caller, &room_id, &target_id, &body).await?;
-    let txn = NewTxn {
-        user_id: user,
-        device_id: device,
-        txn_id: &txn_id,
-        event_id: &sent,
-        inserted_at: Utc::now(),
-        scope: &scope,
-    };
-    if matrix_event_txn::insert(&state.db, &txn).await? {
-        return Ok(answer(&sent));
-    }
-    let first = matrix_event_txn::get(&state.db, user, device, &scope, &txn_id).await?;
-    Ok(answer(first.as_deref().unwrap_or(&sent)))
+    let sent = send_redaction(&state, &key, &room_id, &target_id, &body).await?;
+    Ok(answer(&sent))
 }
 
 #[cfg(test)]

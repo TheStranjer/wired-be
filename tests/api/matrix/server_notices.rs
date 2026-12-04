@@ -237,6 +237,35 @@ async fn a_repeated_transaction_returns_the_same_event() {
     );
 }
 
+/// Concurrent retries of one `PUT` send one notice and all answer with it.
+#[tokio::test]
+async fn concurrent_retries_of_a_transaction_send_one_notice() {
+    let world = world(true).await;
+    let _sent = send_ok(&world, "first").await;
+    let path = format!("{SEND}/txn-1");
+    let body = notice("once");
+    let request = || admin_call(&world, &world.admin, ("PUT", &path), &body);
+
+    let all = async { tokio::join!(request(), request(), request(), request()) };
+    let (a, b, c, d) = tokio::time::timeout(std::time::Duration::from_secs(60), all)
+        .await
+        .expect("the retries finish");
+
+    assert_eq!(a.0, StatusCode::OK, "{}", a.1);
+    assert!(a == b && a == c && a == d, "the same answer: {a:?} {b:?}");
+    let room = synced_rooms(&world, "invite").await.remove(0);
+    let joined = world
+        .alice
+        .post(&format!("/v3/rooms/{room}/join"), &json!({}))
+        .await;
+    assert_eq!(joined.0, StatusCode::OK, "{}", joined.1);
+    assert_eq!(
+        bodies(&world, &room).await,
+        ["once", "first"],
+        "one notice for the four requests"
+    );
+}
+
 /// A non-admin cannot send a notice with a transaction ID either.
 #[tokio::test]
 async fn a_non_admin_cannot_put_a_notice() {

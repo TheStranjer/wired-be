@@ -12,8 +12,9 @@
 //!
 //! [`send_notice`] is what `/_synapse/admin/v1/send_server_notice` calls. With
 //! a [`NoticeTxn`] it is idempotent: a repeated transaction answers with the
-//! first send's event ID and sends nothing, the transaction recorded in
-//! `matrix_event_txns` under the notices account.
+//! first send's event ID and sends nothing (a concurrent one waits for it), the
+//! transaction recorded in `matrix_event_txns` under the notices account before
+//! the notice is stored.
 //!
 //! Reference: Synapse's `ServerNoticesManager`
 //! (`synapse/server_notices/server_notices_manager.py`).
@@ -21,7 +22,6 @@
 pub mod account;
 
 use axum::http::StatusCode;
-use chrono::Utc;
 use serde_json::{Value, json};
 
 pub use self::account::ensure_server_notices_account;
@@ -37,7 +37,7 @@ use crate::{
     },
     models::{
         matrix_account,
-        matrix_event_txn::{self, NewTxn},
+        matrix_event_txn::{self, TxnKey},
         matrix_room_state, matrix_server_notice_room,
         user::{self, User},
     },
@@ -217,21 +217,24 @@ pub async fn send_notice(
 ) -> Result<String, MatrixError> {
     let system = system_user_id(state).await?;
     let target = target_of(state, notice.user_id).await?;
-    if let Some(recorded) = txn {
-        let seen = matrix_event_txn::get(
-            &state.db,
-            &system,
-            recorded.sender,
-            NOTICE_SCOPE,
-            recorded.id,
-        )
-        .await?;
-        if let Some(event_id) = seen {
+    let key = txn.map(|recorded| TxnKey {
+        user_id: &system,
+        device_id: recorded.sender,
+        scope: NOTICE_SCOPE,
+        txn_id: recorded.id,
+    });
+    // Held until the notice is sent: a retry waits here and then finds it.
+    let _lock = if let Some(held) = &key {
+        let lock = matrix_event_txn::lock_txn(&state.matrix_txn_locks, held).await?;
+        if let Some(event_id) = matrix_event_txn::find_sent(&state.db, held).await? {
             return Ok(event_id);
         }
-    }
+        Some(lock)
+    } else {
+        None
+    };
     let room_id = room_for(state, &system, &target).await?;
-    let sent = build_and_persist(
+    build_and_persist(
         state,
         &SystemEventClock,
         &BuildRequest {
@@ -242,33 +245,7 @@ pub async fn send_notice(
             content: notice.content,
             redacts: None,
         },
+        key.as_ref(),
     )
-    .await?;
-    let Some(recorded) = txn else {
-        return Ok(sent);
-    };
-    let written = matrix_event_txn::insert(
-        &state.db,
-        &NewTxn {
-            user_id: &system,
-            device_id: recorded.sender,
-            txn_id: recorded.id,
-            event_id: &sent,
-            inserted_at: Utc::now(),
-            scope: NOTICE_SCOPE,
-        },
-    )
-    .await?;
-    if written {
-        return Ok(sent);
-    }
-    matrix_event_txn::get(
-        &state.db,
-        &system,
-        recorded.sender,
-        NOTICE_SCOPE,
-        recorded.id,
-    )
-    .await?
-    .ok_or_else(|| AppError::Internal("a recorded transaction vanished".to_owned()).into())
+    .await
 }

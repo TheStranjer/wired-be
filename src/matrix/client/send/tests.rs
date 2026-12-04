@@ -41,17 +41,17 @@ use crate::{
 };
 
 /// A Matrix account's device with an access token.
-struct Signed {
+pub(super) struct Signed {
     /// The Matrix user ID of the account.
-    user_id: String,
+    pub(super) user_id: String,
     /// The device the token is bound to.
-    device_id: String,
+    pub(super) device_id: String,
     /// The `Authorization` header value of its token.
-    bearer: String,
+    pub(super) bearer: String,
 }
 
 /// Test state with Matrix on and the rate limiter off.
-fn quiet_state(pool: &PgPool) -> AppState {
+pub(super) fn quiet_state(pool: &PgPool) -> AppState {
     with_matrix(
         app_state_with(pool, |config: &mut Config| {
             config.rate_limit.enabled = Toggle::new(false);
@@ -81,7 +81,7 @@ fn limited_state(pool: &PgPool) -> AppState {
 }
 
 /// A local user named `nickname` with a Matrix identity.
-async fn account(pool: &PgPool, nickname: &str) -> User {
+pub(super) async fn account(pool: &PgPool, nickname: &str) -> User {
     let user = local_user(pool, nickname).await;
     let wrote = matrix_account::insert_new(pool, user.id, nickname)
         .await
@@ -91,7 +91,7 @@ async fn account(pool: &PgPool, nickname: &str) -> User {
 }
 
 /// A token of `user` bound to a new device `device`.
-async fn signed(
+pub(super) async fn signed(
     pool: &PgPool,
     state: &AppState,
     user: &User,
@@ -136,7 +136,7 @@ async fn signed(
 }
 
 /// A user named `nickname` with one device, `DEVICE1`.
-async fn user(pool: &PgPool, state: &AppState, nickname: &str) -> Signed {
+pub(super) async fn user(pool: &PgPool, state: &AppState, nickname: &str) -> Signed {
     let account = account(pool, nickname).await;
     signed(pool, state, &account, nickname, "DEVICE1").await
 }
@@ -151,7 +151,7 @@ fn app(state: &AppState) -> Router {
 }
 
 /// Sends a request as `bearer`, reporting status and JSON body.
-async fn call(
+pub(super) async fn call(
     state: &AppState,
     method: &str,
     path: &str,
@@ -184,7 +184,7 @@ async fn call(
 }
 
 /// A new private room made by `who`; returns its ID.
-async fn make_room(state: &AppState, who: &Signed) -> String {
+pub(super) async fn make_room(state: &AppState, who: &Signed) -> String {
     let (status, answer) = call(state, "POST", "/v3/createRoom", &who.bearer, &json!({})).await;
     assert_eq!(status, StatusCode::OK, "createRoom answers: {answer}");
     answer["room_id"].as_str().expect("a room_id").to_owned()
@@ -202,7 +202,7 @@ async fn send_kind(
 }
 
 /// Sends the message `content` as `who` in `room_id` with the transaction `txn`.
-async fn send(
+pub(super) async fn send(
     state: &AppState,
     who: &Signed,
     room_id: &str,
@@ -213,12 +213,12 @@ async fn send(
 }
 
 /// A plain text message.
-fn text(body: &str) -> Value {
+pub(super) fn text(body: &str) -> Value {
     json!({"msgtype": "m.text", "body": body})
 }
 
 /// How many accepted `m.room.message` events the room has.
-async fn message_count(state: &AppState, room_id: &str) -> i64 {
+pub(super) async fn message_count(state: &AppState, room_id: &str) -> i64 {
     sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM matrix_events
           WHERE room_id = $1 AND \"type\" = 'm.room.message' AND rejected_reason IS NULL",
@@ -230,7 +230,7 @@ async fn message_count(state: &AppState, room_id: &str) -> i64 {
 }
 
 /// How many transactions are recorded.
-async fn txn_count(state: &AppState) -> i64 {
+pub(super) async fn txn_count(state: &AppState) -> i64 {
     sqlx::query_scalar::<_, i64>("SELECT count(*) FROM matrix_event_txns")
         .fetch_one(&state.db)
         .await
