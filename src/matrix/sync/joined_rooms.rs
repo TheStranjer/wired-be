@@ -72,7 +72,7 @@ use self::{
     summary::{SummaryRequest, build as build_summary},
     timeline::{Timeline, gather, left_out},
 };
-use super::{context::SyncContext, token::TopologicalToken};
+use super::context::SyncContext;
 use crate::{
     error::AppError,
     matrix::{
@@ -247,19 +247,23 @@ pub(super) async fn render(
 }
 
 /// The `timeline` object of a room.
-pub(super) async fn timeline_json(
+///
+/// Its `prev_batch` is the stream position just before the first event
+/// ([`StreamToken::prev_batch`](super::token::StreamToken::prev_batch)).
+pub(super) fn timeline_json(
     ctx: &SyncContext<'_>,
     timeline: &Timeline,
     events: Vec<Value>,
-) -> Result<Value, MatrixError> {
+) -> Value {
     let mut object = Map::new();
     drop(object.insert("events".to_owned(), Value::Array(events)));
     drop(object.insert("limited".to_owned(), json!(timeline.limited)));
     if let Some(first) = timeline.events.first() {
-        let before_first = TopologicalToken::before_timeline(&ctx.state.db, first).await?;
-        drop(object.insert("prev_batch".to_owned(), json!(before_first.to_string())));
+        let next_batch = ctx.since.map_or(ctx.now, |since| since.max(ctx.now));
+        let prev_batch = next_batch.prev_batch(first);
+        drop(object.insert("prev_batch".to_owned(), json!(prev_batch)));
     }
-    Ok(Value::Object(object))
+    Value::Object(object)
 }
 
 /// The plan for the room, sent whole when the user was not in it at `since`.
@@ -387,7 +391,7 @@ async fn build_room(
     let mut entry =
         counts.entry_fields(ctx.filter.room.timeline.unread_thread_notifications.is_on());
     for (key, section) in [
-        ("timeline", timeline_json(ctx, &timeline, events).await?),
+        ("timeline", timeline_json(ctx, &timeline, events)),
         ("state", json!({"events": state})),
         ("ephemeral", json!({"events": extra.ephemeral})),
         ("account_data", json!({"events": extra.account_data})),

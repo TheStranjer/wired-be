@@ -392,7 +392,42 @@ impl World {
 
     /// `GET`s the messages of the test room with `token` and `query`; an empty token sends none.
     pub(super) async fn get(&self, token: &str, query: &str) -> (StatusCode, Value) {
-        let mut builder = Request::get(format!("/v3/rooms/{ROOM_PATH}/messages?{query}"));
+        self.fetch(token, &format!("/v3/rooms/{ROOM_PATH}/messages?{query}"))
+            .await
+    }
+
+    /// The body of a 200 answer to the `/context` of event `$name` with `query`.
+    pub(super) async fn context(&self, token: &str, name: &str, query: &str) -> Value {
+        let uri = format!("/v3/rooms/{ROOM_PATH}/context/%24{name}?{query}");
+        let (status, body) = self.fetch(token, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    /// Every page of a backwards walk from `from`, `limit` events at a time.
+    ///
+    /// It stops at the page without an `end`, and fails if none comes.
+    pub(super) async fn walk_back(&self, from: Option<&str>, limit: usize) -> Vec<Value> {
+        let mut query = format!("dir=b&limit={limit}");
+        if let Some(token) = from {
+            query = format!("{query}&from={}", encode(token));
+        }
+        let mut pages = Vec::new();
+        for _ in 0..40 {
+            let body = self.ok(&self.alice.token, &query).await;
+            let end = body["end"].as_str().map(encode);
+            pages.push(body);
+            let Some(next) = end else {
+                return pages;
+            };
+            query = format!("dir=b&limit={limit}&from={next}");
+        }
+        panic!("the walk never ended: {pages:?}");
+    }
+
+    /// `GET`s `uri` with `token`; an empty token sends none.
+    async fn fetch(&self, token: &str, uri: &str) -> (StatusCode, Value) {
+        let mut builder = Request::get(uri);
         if !token.is_empty() {
             builder = builder.header(AUTHORIZATION, format!("Bearer {token}"));
         }
@@ -425,6 +460,11 @@ impl World {
 /// The event IDs of a response's `chunk`, without their `$`.
 pub(super) fn chunk_ids(body: &Value) -> Vec<String> {
     event_ids(&body["chunk"])
+}
+
+/// The events of all of `pages`, in order, without their `$`.
+pub(super) fn walked(pages: &[Value]) -> Vec<String> {
+    pages.iter().flat_map(chunk_ids).collect()
 }
 
 /// The event IDs of a response's `state`, without their `$`.

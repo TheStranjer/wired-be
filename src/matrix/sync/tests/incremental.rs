@@ -7,7 +7,7 @@ use super::support::{
     state_ids, timeline_ids, world,
 };
 use crate::{
-    matrix::sync::token::TopologicalToken,
+    matrix::sync::token::StreamToken,
     models::{
         matrix_event,
         matrix_event_txn::{self, EventTxn},
@@ -80,15 +80,15 @@ async fn a_limited_incremental_timeline_has_a_prev_batch() {
         .await
         .expect("the event reads")
         .expect("the event is stored");
-    let prev: TopologicalToken = entry["timeline"]["prev_batch"]
+    let prev: StreamToken = entry["timeline"]["prev_batch"]
         .as_str()
         .expect("a prev_batch")
         .parse()
-        .expect("a topological token");
+        .expect("a stream token");
     assert_eq!(
-        (i64::try_from(prev.topological), i64::try_from(prev.stream)),
-        (Ok(first.topological_ordering), Ok(first.stream_ordering)),
-        "prev_batch precedes the first event of the timeline"
+        i64::try_from(prev.rooms),
+        Ok(first.stream_ordering - 1),
+        "prev_batch is the stream position just before the first event of the timeline"
     );
     assert_eq!(
         entry["state"],
@@ -322,15 +322,15 @@ async fn a_gap_in_the_range_limits_the_timeline_to_what_follows_it() {
         .await
         .expect("the event reads")
         .expect("the event is stored");
-    let prev: TopologicalToken = entry["timeline"]["prev_batch"]
+    let prev: StreamToken = entry["timeline"]["prev_batch"]
         .as_str()
         .expect("a prev_batch")
         .parse()
-        .expect("a topological token");
+        .expect("a stream token");
     assert_eq!(
-        (i64::try_from(prev.topological), i64::try_from(prev.stream)),
-        (Ok(first.topological_ordering), Ok(first.stream_ordering)),
-        "prev_batch precedes the first event after the gap"
+        i64::try_from(prev.rooms),
+        Ok(first.stream_ordering - 1),
+        "prev_batch is the stream position just before the first event after the gap"
     );
 }
 

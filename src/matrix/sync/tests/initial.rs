@@ -7,10 +7,7 @@ use super::support::{
     Slot, User, filter_query, joined, next_batch, ok_sync, sorted, state_ids, sync, timeline_ids,
     world,
 };
-use crate::{
-    matrix::sync::token::{StreamToken, TopologicalToken},
-    models::matrix_event,
-};
+use crate::{matrix::sync::token::StreamToken, models::matrix_event};
 
 #[tokio::test]
 async fn an_initial_sync_lists_every_joined_room() {
@@ -91,15 +88,25 @@ async fn a_limited_initial_timeline_has_a_prev_batch_and_the_state_before_it() {
         .await
         .expect("the event reads")
         .expect("the event is stored");
-    let prev: TopologicalToken = entry["timeline"]["prev_batch"]
+    let prev: StreamToken = entry["timeline"]["prev_batch"]
         .as_str()
         .expect("a prev_batch")
         .parse()
-        .expect("a topological token");
+        .expect("a stream token");
+    let next: StreamToken = next_batch(&body).parse().expect("next_batch is a token");
     assert_eq!(
-        (i64::try_from(prev.topological), i64::try_from(prev.stream)),
-        (Ok(first.topological_ordering), Ok(first.stream_ordering)),
-        "prev_batch is the position of the first event of the timeline"
+        i64::try_from(prev.rooms),
+        Ok(first.stream_ordering - 1),
+        "prev_batch is the stream position just before the first event of the timeline"
+    );
+    assert_eq!(
+        StreamToken { rooms: 0, ..prev },
+        StreamToken {
+            rooms: 0,
+            to_device: prev.to_device,
+            ..next
+        },
+        "its other positions are those of next_batch"
     );
     assert_eq!(
         state_ids(&body, &room),

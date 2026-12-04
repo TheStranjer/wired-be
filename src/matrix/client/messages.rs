@@ -66,7 +66,6 @@ use crate::{
         federation::backfill::backfill_room,
         filter::{EventFilter, Filter, MAX_LIMIT, RoomFilter},
         ignored_users::{hides_event, ignored_users},
-        sync::token::TopologicalToken,
     },
     models::{
         matrix_event::{self, Direction, MatrixEvent},
@@ -190,11 +189,7 @@ struct MessagesQuery {
 /// runs as its own task, so it goes on if the wait runs out: the request waits
 /// at most 10 seconds for it and then answers with what it has. A
 /// failed backfill is logged and counts as no news.
-pub async fn maybe_backfill(
-    state: &AppState,
-    room_id: &str,
-    from_token: &TopologicalToken,
-) -> bool {
+pub async fn maybe_backfill(state: &AppState, room_id: &str, from_token: &str) -> bool {
     if state.matrix.is_none() || !state.config.matrix.federation.get() {
         return false;
     }

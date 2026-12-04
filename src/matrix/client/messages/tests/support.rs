@@ -392,11 +392,25 @@ pub(in crate::matrix::client) async fn scene(pool: &PgPool) -> Scene {
     }
 }
 
-/// The `/messages` token of the position of `event`.
+/// The `/messages` token of the position of `event`: just after it.
 pub(in crate::matrix::client) fn token_of(event: &MatrixEvent) -> String {
+    token_offset(event, 0, 0)
+}
+
+/// The `/messages` token just below `event`, what a backwards page ending on it hands out.
+pub(in crate::matrix::client) fn token_below(event: &MatrixEvent) -> String {
+    token_offset(event, 0, 1)
+}
+
+/// The `/messages` token of `event`'s position less `depth` and `stream`.
+pub(in crate::matrix::client) fn token_offset(
+    event: &MatrixEvent,
+    depth: i64,
+    stream: i64,
+) -> String {
     TopologicalToken {
-        topological: u64::try_from(event.topological_ordering).expect("a positive depth"),
-        stream: u64::try_from(event.stream_ordering).expect("a positive stream ordering"),
+        topological: u64::try_from(event.topological_ordering - depth).expect("a positive depth"),
+        stream: u64::try_from(event.stream_ordering - stream).expect("a positive stream ordering"),
     }
     .to_string()
 }
