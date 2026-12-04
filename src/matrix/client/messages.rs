@@ -15,10 +15,10 @@
 //! filter loads members lazily, the member events of the chunk's senders as
 //! `state`. A caller who is not, and
 //! never was, joined gets 403 `M_FORBIDDEN`, as does one who left and then
-//! forgot the room. A backwards page that runs out of
-//! local history asks the room's other servers for older events
-//! ([`maybe_backfill`]), waiting at most 10 seconds, and goes on with what
-//! arrived.
+//! forgot the room. A backwards page without a `to` that is not full, or
+//! crosses a hole in the history held, asks the room's other servers for the
+//! missing events ([`maybe_backfill`]), waiting at most 10 seconds, and is
+//! read again if any arrived.
 //!
 //! Every event the other endpoints return passes the room's history
 //! visibility for the caller ([`filter_for_user`]). An event that is missing,
@@ -184,19 +184,19 @@ struct MessagesQuery {
 
 /// Fetches older events of `room_id` from other servers; true when the room's history may have grown.
 ///
-/// Called when a backwards page has gone through all the room history this
-/// server holds, with the token of the oldest position reached. The backfill
-/// runs as its own task, so it goes on if the wait runs out: the request waits
-/// at most 10 seconds for it and then answers with what it has. A
-/// failed backfill is logged and counts as no news.
-pub async fn maybe_backfill(state: &AppState, room_id: &str, from_token: &str) -> bool {
+/// Called when a backwards page crosses missing history or is not full, with
+/// the depth the page starts at; the holes nearest it are filled first. The
+/// backfill runs as its own task, so it goes on if the wait runs out: the
+/// request waits at most 10 seconds for it and then answers with what it has.
+/// A failed backfill is logged and counts as no news.
+pub async fn maybe_backfill(state: &AppState, room_id: &str, depth: i64) -> bool {
     if state.matrix.is_none() || !state.config.matrix.federation.get() {
         return false;
     }
-    debug!(room_id, %from_token, "local history ended; trying to backfill");
+    debug!(room_id, depth, "history is missing; trying to backfill");
     let task_state = state.clone();
     let task_room = room_id.to_owned();
-    let task = tokio::spawn(async move { backfill_room(&task_state, &task_room).await });
+    let task = tokio::spawn(async move { backfill_room(&task_state, &task_room, depth).await });
     match timeout(BACKFILL_WAIT, task).await {
         Ok(Ok(Ok(outcome))) => outcome.persisted > 0 || outcome.waited,
         Ok(Ok(Err(error))) => {

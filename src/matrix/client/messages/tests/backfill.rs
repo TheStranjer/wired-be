@@ -1,15 +1,18 @@
-//! `/messages` asks other servers for older events when local history runs out.
+//! `/messages` asks other servers for events missing from the local history.
 
 use axum::http::StatusCode;
 use serde_json::Value;
 
-use super::support::{caller, encoded, get};
+use super::support::{caller, encoded, get, ids};
 use crate::{
     matrix::federation::backfill::rig::{
         AFTER_JOIN, BEFORE_JOIN, LOCAL_NICKNAME, World, json_of, world,
     },
     models::matrix_event,
 };
+
+/// How many messages a [`holed`] room is missing.
+const HOLE: usize = 20;
 
 /// The number of the creator's newest message.
 const NEWEST: usize = BEFORE_JOIN + AFTER_JOIN - 1;
@@ -100,7 +103,7 @@ async fn the_next_page_continues_after_the_backfilled_events() {
     assert_eq!(world.mock_of(0).hits(), 1, "history was fetched only once");
 }
 
-/// A page that does not run out of local history does not ask anyone.
+/// A full page without a hole does not ask anyone.
 #[tokio::test]
 async fn a_page_within_the_local_history_does_not_backfill() {
     let (world, token) = forgotten(true).await;
@@ -148,15 +151,99 @@ async fn a_failed_backfill_still_answers_with_local_history() {
     assert_eq!(world.mock_of(0).hits(), 1, "the server was asked");
 }
 
-/// The page before the `end` of the page `body`.
-async fn page_after(world: &World, token: &str, body: &Value) -> Value {
+/// A room with a hole in the middle, its local member's token and every event ID, newest first.
+///
+/// This server holds depths 1 to 8, up to the local user's first join, and the
+/// user's second join at depth 29. The [`HOLE`] messages between them are the
+/// ones the room's server answers with when asked from that second join.
+async fn holed() -> (World, String, Vec<String>) {
+    let mut world = world(1).await;
+    let rejoin = world.grow(HOLE - AFTER_JOIN).await;
+    let missing = world.since_join().to_vec();
+    assert_eq!(missing.len(), HOLE, "the messages between the joins");
+    world.forget(&missing).await;
+    let served: Vec<Value> = missing.iter().rev().map(json_of).collect();
+    world.serve_backfill_from(0, &rejoin.event_id, &served);
+    let newest_first = std::iter::once(&rejoin)
+        .chain(missing.iter().rev())
+        .chain(std::iter::once(&world.local_join))
+        .chain(world.oldest().iter().rev())
+        .map(|pdu| pdu.event_id.clone())
+        .collect();
+    let member = caller(world.db.pool(), &world.local, LOCAL_NICKNAME).await;
+    (world, member.token, newest_first)
+}
+
+/// A page that crosses a hole is read again once the hole is filled, and so on to the end (Complement `TestMessagesOverFederation`).
+#[tokio::test]
+async fn a_hole_inside_the_history_is_filled_before_the_page_is_answered() {
+    let (world, token, expected) = holed().await;
+
+    let mut body = page(&world, &token, "dir=b&limit=10").await;
+    let mut seen = ids(&body["chunk"]);
+    assert_eq!(
+        Some(seen.as_slice()),
+        expected.get(..10),
+        "the join and the nine newest missing messages"
+    );
+    // The walk is 29 events long: four pages at most reach its end.
+    for _ in 0..expected.len() {
+        if body.get("end").is_none() {
+            break;
+        }
+        body = page_after_limit(&world, &token, &body, 10).await;
+        seen.extend(ids(&body["chunk"]));
+    }
+
+    assert!(body.get("end").is_none(), "the walk ends: {body}");
+    assert_eq!(seen, expected, "every event once, deepest first");
+    assert_eq!(world.mock_of(0).hits(), 1, "history was fetched only once");
+}
+
+/// A full page whose depths skip a hole is backfilled too.
+#[tokio::test]
+async fn a_full_page_across_a_hole_is_backfilled() {
+    let (world, token, expected) = holed().await;
+
+    let body = page(&world, &token, "dir=b&limit=2").await;
+
+    assert_eq!(
+        Some(ids(&body["chunk"]).as_slice()),
+        expected.get(..2),
+        "the join and the message just before it"
+    );
+    assert_eq!(world.mock_of(0).hits(), 1, "one backfill request");
+}
+
+/// A hole more than twice the limit below the page's start is left for later.
+#[tokio::test]
+async fn a_hole_far_below_the_page_is_not_backfilled_yet() {
+    let (world, token) = forgotten(true).await;
+    // Nothing passes the filter, so neither page is full. The pages start at
+    // depth 11 and the hole is at depth 8.
+    let filter = encoded(r#"{"types":["m.nothing"]}"#);
+
+    let _far = page(&world, &token, &format!("dir=b&limit=1&filter={filter}")).await;
+    assert_eq!(world.mock_of(0).hits(), 0, "3 below is more than 2 * 1");
+
+    let _near = page(&world, &token, &format!("dir=b&limit=2&filter={filter}")).await;
+    assert_eq!(world.mock_of(0).hits(), 1, "3 below is within 2 * 2");
+}
+
+/// The page of `limit` events before the `end` of the page `body`.
+async fn page_after_limit(world: &World, token: &str, body: &Value, limit: usize) -> Value {
     let end = body["end"].as_str().expect("the page has an end");
     page(
         world,
         token,
-        &format!("dir=b&limit=50&from={}", encoded(end)),
+        &format!("dir=b&limit={limit}&from={}", encoded(end)),
     )
     .await
+}
+
+/// The page before the `end` of the page `body`.
+async fn page_after(world: &World, token: &str, body: &Value) -> Value {
+    page_after_limit(world, token, body, 50).await
 }
 
 /// A room as a remote join leaves it, whose server tells the history in two parts.

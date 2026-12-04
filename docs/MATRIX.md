@@ -625,7 +625,9 @@ tests/api/
   from the room's other servers, persisted as backfilled) and
   `pull_event_for_timestamp` (the one event a server names for a timestamp).
   A prev stored only as an outlier counts as missing; an outlier that arrives
-  backfilled is promoted to a negative stream position.
+  backfilled is promoted to a negative stream position. A backwards `/messages`
+  page that is not full or skips depths backfills from the holes nearest its
+  start, then is read again, as Synapse does.
 - **`federation/hierarchy.rs`.** Space trees across servers. Inbound
   `GET /v1/hierarchy/{roomId}?suggested_only=` answers `{room, children,
   inaccessible_children}` for one room, with the summaries of the client

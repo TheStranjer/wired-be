@@ -32,7 +32,7 @@ use axum::{Router, routing::get};
 pub use self::{
     gate::{Backfills, Claim},
     lookup::pull_event_for_timestamp,
-    outbound::{Outcome, backfill_room},
+    outbound::{Outcome, backfill_room, depth_at_stream, hole_within_reach},
 };
 use crate::state::AppState;
 
