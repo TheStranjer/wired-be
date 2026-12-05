@@ -81,7 +81,9 @@ use crate::{
         status::NewStatus,
         user::User,
     },
-    services::create_status::{CreateStatusParams, Prepared, prepared_new_status},
+    services::create_status::{
+        CreateStatusParams, Prepared, checked_quote_id, prepared_new_status,
+    },
     state::AppState,
     util::time::parse_time,
 };
@@ -396,6 +398,10 @@ fn stored_params(
     };
     let _no_preview: Option<Value> = map.remove("preview");
     let _no_fire_moment: Option<Value> = map.remove("scheduled_at");
+    // The two quote spellings are parked as the one id they resolve to.
+    let _folded: Option<Value> = map.remove("quoted_status_id");
+    let quoted = checked_quote_id(params)?.map_or(Value::Null, |id| Value::String(id.to_owned()));
+    put(&mut map, "quote_id", quoted);
     write_resolved(&mut map, new);
     if let Some(key) = idempotency {
         put(&mut map, "idempotency", Value::String(key.to_owned()));
@@ -509,6 +515,39 @@ mod tests {
             scheduled_at: Utc::now() + ChronoDuration::hours(1),
             params: serde_json::json!({ "status": "keyed" }),
             idempotency_key: Some(key.to_owned()),
+        }
+    }
+
+    /// A quote named by Mastodon's key, or by both, is parked as `quote_id`.
+    #[tokio::test]
+    async fn a_scheduled_quote_is_parked_as_one_id() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let (state, user) = state_and_user(&db, "gina").await;
+        let quoted = crate::models::status::insert(
+            &state.db,
+            TEST_BASE_URL,
+            &NewStatus::local(&user, "quoted"),
+        )
+        .await
+        .expect("the quoted post inserts")
+        .id
+        .to_string();
+
+        for quote_id in [None, Some(quoted.clone())] {
+            let params = CreateStatusParams {
+                quote_id,
+                quoted_status_id: Some(quoted.clone()),
+                ..body("quoting later")
+            };
+            let (_entity, row) = schedule_status(&state, &user, None, None, params)
+                .await
+                .expect("the quote schedules");
+            assert_eq!(
+                row.params.get("quote_id").and_then(Value::as_str),
+                Some(quoted.as_str()),
+                "the one key the publish replays"
+            );
+            assert_eq!(row.params.get("quoted_status_id"), None, "folded away");
         }
     }
 
