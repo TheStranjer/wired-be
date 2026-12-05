@@ -165,7 +165,8 @@ cite these decisions by number.
     `source`, the name of the app a listen was played in, and the `Scrobble`
     entity returns it. Clients send it only to servers advertising the flag.
     It is a top-level key, not under `wired`, as the `Scrobble` entity is
-    Pleroma's own.
+    Pleroma's own. It federates as the standard `generator` of the `Listen`'s
+    `Audio`: `{"type": "Application", "name": ...}`.
 
 18. **Protocols are adapters**: wired-be speaks more than one wire protocol,
     and each one plugs in through one trait. Core never names a protocol.

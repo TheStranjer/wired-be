@@ -18,7 +18,9 @@
 //!   non-blank string (truncated, like `artist` and `album`, to the limits
 //!   the local API enforces), its `length` a non-negative 32-bit integer or
 //!   absent and its `externalLink` an `http(s)` URL within the local limit or
-//!   absent. Anything else is ignored.
+//!   absent. Anything else is ignored, except that the `generator` never
+//!   refuses a listen: its `name`, when it is an object with a non-blank one,
+//!   is stored (truncated) as the app the listen was played in.
 //! * The visibility is `note_parser::parse_visibility` over the activity's
 //!   own `to` / `cc`, the listen time is the `published` stamp clamped like a
 //!   note's ([`json::clamped_time`]) and the row is stored under the
@@ -44,7 +46,9 @@ use crate::{
     },
     models::{
         activitypub_actor,
-        scrobble::{self, MAX_LINK_CHARS, MAX_TEXT_CHARS, MAX_TITLE_CHARS, NewScrobble},
+        scrobble::{
+            self, MAX_LINK_CHARS, MAX_SOURCE_CHARS, MAX_TEXT_CHARS, MAX_TITLE_CHARS, NewScrobble,
+        },
         user::User,
     },
     state::AppState,
@@ -206,6 +210,7 @@ fn parse_audio(
         album: text(audio, "album", MAX_TEXT_CHARS),
         length: length_of(audio)?,
         external_link: link_of(audio)?,
+        source: generator_name(audio),
         ..NewScrobble::default()
     })
 }
@@ -214,6 +219,17 @@ fn parse_audio(
 fn text(audio: &Value, key: &str, max: usize) -> Option<String> {
     let value = audio.get(key).and_then(Value::as_str)?;
     (!value.trim().is_empty()).then(|| value.chars().take(max).collect())
+}
+
+/// The `name` of the Audio's `generator`, the app the listen was played in.
+///
+/// It must be an object naming the app, and the name is cut to
+/// [`MAX_SOURCE_CHARS`]; anything else (absent, an IRI, an array, no name) is
+/// `None` and never refuses the listen.
+fn generator_name(audio: &Value) -> Option<String> {
+    let generator = audio.get("generator")?.as_object()?;
+    let name = generator.get("name")?.as_str()?;
+    (!name.trim().is_empty()).then(|| name.chars().take(MAX_SOURCE_CHARS).collect())
 }
 
 /// The `length` in milliseconds, or `None` when absent.
