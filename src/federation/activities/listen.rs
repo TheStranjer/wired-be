@@ -3,10 +3,10 @@
 //! The reference is Pleroma's `Listen` (`ActivityDraft.listen/2`): the
 //! activity `{BASE_URL}/activities/{id}` wraps an `Audio` object at
 //! `{BASE_URL}/objects/{id}` that carries the media metadata
-//! (`title`, `artist`, `album`, `length`, `externalLink`). Both are
-//! addressed by the scrobble's own visibility, by the rule statuses use
-//! ([`audience_lines`], over the listener's followers collection), and share
-//! one `context`.
+//! (`title`, `artist`, `album`, `length`, `externalLink`), plus the standard
+//! `generator` naming the app it was played in. Both are addressed by the
+//! scrobble's own visibility, by the rule statuses use ([`audience_lines`],
+//! over the listener's followers collection), and share one `context`.
 
 use serde_json::{Value, json};
 
@@ -33,12 +33,13 @@ fn context_id(scrobble: &Scrobble, config: &Config) -> String {
 /// scrobble's visibility addresses (`followers` is the address of the
 /// author's followers collection, the one on their `activitypub_actors`
 /// row), and the optional metadata keys (`artist`, `album`, `length`,
-/// `externalLink`) are left out when the listener gave none, as Pleroma's
-/// object has no key then.
+/// `externalLink`, `generator`) are left out when the listener gave none, as
+/// Pleroma's object has no key then. `generator` is the `Application` the
+/// listen was played in, by `name`.
 #[must_use]
 pub fn audio_json(scrobble: &Scrobble, author: &User, followers: &str, config: &Config) -> Value {
     let (to, cc) = audience_lines(scrobble.visibility, followers, &[]);
-    let fields: [(&str, Option<Value>); 13] = [
+    let fields: [(&str, Option<Value>); 14] = [
         (
             "id",
             Some(json!(object_ap_id(&config.base_url, scrobble.id))),
@@ -55,6 +56,13 @@ pub fn audio_json(scrobble: &Scrobble, author: &User, followers: &str, config: &
         (
             "externalLink",
             scrobble.external_link.as_ref().map(|link| json!(link)),
+        ),
+        (
+            "generator",
+            scrobble
+                .source
+                .as_ref()
+                .map(|name| json!({ "type": "Application", "name": name })),
         ),
         (
             "published",
@@ -219,6 +227,20 @@ mod tests {
             assert_eq!(listen["object"]["to"], to, "{name} object to");
             assert_eq!(listen["object"]["cc"], cc, "{name} object cc");
         }
+    }
+
+    #[test]
+    fn the_source_travels_as_the_generator() {
+        let row = Scrobble {
+            source: Some("Spotify".to_owned()),
+            ..scrobble(Visibility::Public)
+        };
+        let audio = audio_json(&row, &author(), FOLLOWERS, &config());
+
+        assert_eq!(
+            audio["generator"],
+            json!({ "type": "Application", "name": "Spotify" })
+        );
     }
 
     #[test]

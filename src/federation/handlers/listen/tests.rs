@@ -11,10 +11,16 @@ use axum::{
 use chrono::{Duration, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use super::*;
 use crate::{
-    federation::handlers::test_support::{app_state, assert_handled, ignored, local_user},
+    config::Config,
+    federation::{
+        activities::audio_json,
+        handlers::test_support::{app_state, assert_handled, ignored, local_user},
+        note::test_support::author,
+    },
     models::{
         activitypub_actor::ActivityPubActorWrite,
         scrobble::Scrobble,
@@ -457,6 +463,64 @@ async fn an_undo_removes_the_signers_own_scrobble_only() {
         rows_of(&pool, &bob).await.is_empty(),
         "the owner's undo removes it"
     );
+}
+
+/// [`parse_audio`] over the fixture `Audio` carrying `generator`.
+fn source_of(generator: Value) -> Option<String> {
+    let mut audio = audio_of(BOB, "generated");
+    audio["generator"] = generator;
+    parse_audio(&audio, BOB, false)
+        .expect("a generator never refuses the listen")
+        .source
+}
+
+#[test]
+fn a_named_generator_is_the_source() {
+    let source = source_of(json!({ "type": "Application", "name": "Spotify" }));
+
+    assert_eq!(source.as_deref(), Some("Spotify"));
+}
+
+#[test]
+fn a_long_generator_name_is_cut() {
+    let source = source_of(json!({ "name": "s".repeat(150) }));
+
+    assert_eq!(source, Some("s".repeat(MAX_SOURCE_CHARS)));
+}
+
+#[test]
+fn an_unusable_generator_is_no_source() {
+    for generator in [
+        json!("https://remote.example/apps/spotify"),
+        json!([{ "type": "Application", "name": "Spotify" }]),
+        json!({ "type": "Application" }),
+        json!({ "type": "Application", "name": "   " }),
+    ] {
+        assert_eq!(source_of(generator.clone()), None, "{generator}");
+    }
+}
+
+#[test]
+fn the_source_survives_a_round_trip() {
+    let author = author();
+    let row = Scrobble {
+        id: Uuid::now_v7(),
+        ap_id: None,
+        user_id: author.id,
+        title: "Wired Song".to_owned(),
+        artist: None,
+        album: None,
+        length: None,
+        external_link: None,
+        source: Some("NewPipe".to_owned()),
+        visibility: Visibility::Public,
+        inserted_at: Utc::now(),
+    };
+    let audio = audio_json(&row, &author, "followers", &Config::for_tests());
+
+    let parsed = parse_audio(&audio, &author.ap_id, true).expect("our own Audio parses");
+
+    assert_eq!(parsed.source, row.source);
 }
 
 #[test]
