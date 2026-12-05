@@ -37,14 +37,15 @@ use crate::{
 /// left to the column default. `RETURNING *` brings the row back with that
 /// stamp.
 const INSERT_SQL: &str = "INSERT INTO scrobbles (
-     id, ap_id, user_id, title, artist, album, length, external_link, visibility
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *";
+     id, ap_id, user_id, title, artist, album, length, external_link, visibility, source
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *";
 
 /// [`insert_remote`]: a delivered listen, keyed on the `Listen`'s id so a
 /// redelivery inserts nothing, with the `published` time as `inserted_at`.
 const INSERT_REMOTE_SQL: &str = "INSERT INTO scrobbles (
-     id, ap_id, user_id, title, artist, album, length, external_link, visibility, inserted_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     id, ap_id, user_id, title, artist, album, length, external_link, visibility, source,
+     inserted_at
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 ON CONFLICT (ap_id) DO NOTHING RETURNING *";
 
 /// [`delete_by_ap_id`]: the withdrawn listen, scoped to its owner.
@@ -57,6 +58,8 @@ pub const MAX_TITLE_CHARS: usize = 255;
 pub const MAX_TEXT_CHARS: usize = 255;
 /// The longest external link a scrobble keeps, in characters.
 pub const MAX_LINK_CHARS: usize = 2048;
+/// The longest source app name a scrobble keeps, in characters.
+pub const MAX_SOURCE_CHARS: usize = 100;
 
 /// [`get_by_id`]: one scrobble by its primary key.
 const GET_SQL: &str = "SELECT * FROM scrobbles WHERE id = $1";
@@ -94,6 +97,8 @@ pub struct Scrobble {
     pub length: Option<i32>,
     /// URL referencing the media, `None` when the client sent none.
     pub external_link: Option<String>,
+    /// The app the listen was played in, `None` when the client sent none.
+    pub source: Option<String>,
     /// Who may see this scrobble; see the [module docs](self) for the three
     /// levels [`page_for_user`] acts on.
     pub visibility: Visibility,
@@ -121,6 +126,8 @@ pub struct NewScrobble {
     pub length: Option<i32>,
     /// The external link; `None` by default, like the column.
     pub external_link: Option<String>,
+    /// The app the listen was played in, `None` when the client sent none.
+    pub source: Option<String>,
     /// Who may see it; [`Visibility::Public`] by default, like the column.
     pub visibility: Visibility,
 }
@@ -134,6 +141,7 @@ impl Default for NewScrobble {
             album: None,
             length: None,
             external_link: None,
+            source: None,
             visibility: Visibility::Public,
         }
     }
@@ -166,6 +174,7 @@ pub async fn insert(
         .bind(scrobble.length)
         .bind(scrobble.external_link.as_deref())
         .bind(scrobble.visibility)
+        .bind(scrobble.source.as_deref())
         .fetch_one(pool)
         .await?;
     Ok(row)
@@ -199,6 +208,7 @@ pub async fn insert_remote(
         .bind(scrobble.length)
         .bind(scrobble.external_link.as_deref())
         .bind(scrobble.visibility)
+        .bind(scrobble.source.as_deref())
         .bind(inserted_at)
         .fetch_optional(pool)
         .await?;
@@ -343,6 +353,7 @@ mod tests {
                 album: Some("Hurry Up, We're Dreaming".to_owned()),
                 length: Some(243_000),
                 external_link: Some("https://example.test/midnight-city".to_owned()),
+                source: Some("Spotify".to_owned()),
                 visibility: Visibility::Unlisted,
             },
         )
@@ -368,6 +379,7 @@ mod tests {
             Some("https://example.test/midnight-city"),
             "the external link"
         );
+        assert_eq!(stored.source.as_deref(), Some("Spotify"), "the source app");
         assert_eq!(
             stored.visibility,
             Visibility::Unlisted,
@@ -418,6 +430,7 @@ mod tests {
         assert!(stored.album.is_none(), "no album, no value");
         assert!(stored.length.is_none(), "no length, no value");
         assert!(stored.external_link.is_none(), "no external link, no value");
+        assert!(stored.source.is_none(), "no source, no value");
         assert_eq!(
             stored.visibility,
             Visibility::Public,
@@ -584,10 +597,15 @@ mod tests {
             .expect("the fixture time parses")
             .with_timezone(&Utc);
 
-        let first = insert_remote(&pool, alice.id, listen_id, &titled("once"), listened)
+        let delivered = NewScrobble {
+            source: Some("NewPipe".to_owned()),
+            ..titled("once")
+        };
+        let first = insert_remote(&pool, alice.id, listen_id, &delivered, listened)
             .await
             .expect("the first delivery stores")
             .expect("a new listen returns its row");
+        assert_eq!(first.source.as_deref(), Some("NewPipe"), "the source app");
         assert_eq!(first.ap_id.as_deref(), Some(listen_id), "the Listen id");
         assert_eq!(first.inserted_at, listened, "the listen's own time");
 

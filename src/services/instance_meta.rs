@@ -78,7 +78,7 @@ pub const POST_FORMATS: [&str; 3] = ["text/plain", "text/html", "text/markdown"]
 /// Wired's own capabilities follow Pleroma's, each named `wired:<name>`
 /// (`docs/ARCHITECTURE.md` decision 17); clients check the flag before they
 /// rely on the extension.
-const FEATURES: [&str; 26] = [
+const FEATURES: [&str; 27] = [
     "pleroma_api",
     "mastodon_api",
     "mastodon_api_grouped_notifications",
@@ -105,6 +105,7 @@ const FEATURES: [&str; 26] = [
     "pleroma:bookmark_folders",
     "pleroma:block_expiration",
     "wired:protocols",
+    "wired:scrobble_source",
 ];
 
 /// The instance's advertised feature flags, in Pleroma's own order.
@@ -354,6 +355,7 @@ mod tests {
                 "pleroma:bookmark_folders",
                 "pleroma:block_expiration",
                 "wired:protocols",
+                "wired:scrobble_source",
             ][..],
             "every Pleroma-dialect flag stays advertised, in Pleroma's order"
         );

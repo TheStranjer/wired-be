@@ -2,7 +2,7 @@
 //! /api/v1/pleroma/scrobble` and `GET /api/v1/pleroma/accounts/{id}/scrobbles`.
 //!
 //! The tests pin what the ticket promises: a created scrobble answers the
-//! nine-key `Scrobble` entity with its account embedded and is then listed
+//! ten-key `Scrobble` entity with its account embedded and is then listed
 //! newest first; the JSON and form spellings of the parameters both work and
 //! `externalLink` shares `external_link`'s slot; a blank, absent or
 //! 256-character title, an unknown `visibility` and a non-integer `length`
@@ -33,7 +33,7 @@ const SCROBBLE: &str = "/api/v1/pleroma/scrobble";
 /// The instance origin [`common::test_config`] runs the app on.
 const BASE: &str = "https://test.example";
 /// Every JSON key a scrobble entity must carry, sorted.
-const EXPECTED_KEYS: [&str; 9] = [
+const EXPECTED_KEYS: [&str; 10] = [
     "account",
     "album",
     "artist",
@@ -42,6 +42,7 @@ const EXPECTED_KEYS: [&str; 9] = [
     "external_link",
     "id",
     "length",
+    "source",
     "title",
 ];
 /// The 422 body for an absent or blank title.
@@ -261,6 +262,63 @@ async fn a_form_body_creates_the_same_scrobble_and_snake_case_wins() {
         ["Both spellings", "  Nightcall  "],
         "newest first, verbatim"
     );
+}
+
+#[tokio::test]
+async fn the_source_app_is_stored_returned_and_capped() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let app = common::test_app(pool.clone());
+    let (alice, token) = fixture(&pool, "alice", "write").await;
+
+    for (body, want) in [
+        (
+            json!({"title": "named", "source": "Spotify"}),
+            Some("Spotify"),
+        ),
+        (json!({"title": "blank", "source": "   "}), None),
+        (json!({"title": "absent"}), None),
+    ] {
+        let created = create_json(&app, &token, body.clone()).await;
+        assert_eq!(created.status, StatusCode::OK, "`{body}` is accepted");
+        let entity = created.json_value();
+        assert_eq!(entity["source"], json!(want), "`{body}` is answered");
+        let id = entity["id"]
+            .as_str()
+            .and_then(|text| Uuid::parse_str(text).ok())
+            .expect("the id is id text");
+        let stored = scrobble::get_by_id(&pool, id)
+            .await
+            .expect("the read succeeds")
+            .expect("the row exists");
+        assert_eq!(stored.source.as_deref(), want, "`{body}` is stored");
+    }
+
+    let too_long = create_json(
+        &app,
+        &token,
+        json!({"title": "x", "source": "x".repeat(101)}),
+    )
+    .await;
+    assert_eq!(
+        too_long.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "101 characters are too many"
+    );
+    assert_eq!(
+        too_long.json_value(),
+        error_body("source: is too long (maximum is 100 characters)"),
+        "with the wording"
+    );
+
+    let listed = list(&app, Some(&token), &account_path(&alice, "")).await;
+    let body = listed.json_value();
+    assert_eq!(
+        titles(&body),
+        ["absent", "blank", "named"],
+        "the rejected one did not go in"
+    );
+    assert_eq!(body[2]["source"], "Spotify", "and the listing returns it");
 }
 
 #[tokio::test]

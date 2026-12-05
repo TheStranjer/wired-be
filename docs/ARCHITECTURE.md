@@ -161,6 +161,12 @@ cite these decisions by number.
     accepts `wired_identifiers` to claim IDs at sign-up; both use
     `claim_identity`'s rules.
 
+    `wired:scrobble_source` says `POST /api/v1/pleroma/scrobble` accepts
+    `source`, the name of the app a listen was played in, and the `Scrobble`
+    entity returns it. Clients send it only to servers advertising the flag.
+    It is a top-level key, not under `wired`, as the `Scrobble` entity is
+    Pleroma's own.
+
 18. **Protocols are adapters**: wired-be speaks more than one wire protocol,
     and each one plugs in through one trait. Core never names a protocol.
     `docs/ADDING_A_PROTOCOL.md` is the ordered playbook for adding one; this

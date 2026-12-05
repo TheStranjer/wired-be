@@ -7,7 +7,8 @@
 //! `album`, `length` and `externalLink`, and the listener as the Mastodon
 //! `Account` entity. The eight keys are declared in the order the ticket
 //! lists them, plus the camelCase `externalLink` duplicate the view also
-//! emits (Pleroma-FE reads it), and `id` is the row's `UUIDv7` as lowercase
+//! emits (Pleroma-FE reads it) and Wired's `source`, the app the listen was
+//! played in (Pleroma-FE ignores unknown keys), and `id` is the row's `UUIDv7` as lowercase
 //! hyphenated text, not Pleroma's integer (decision 4). `created_at` is the
 //! row's `inserted_at` in
 //! the Mastodon time format (decision 5), Pleroma's `Utils.to_masto_date` of
@@ -36,7 +37,7 @@ use crate::{
 ///
 /// Build one with [`Scrobble::from_row`]; its [`Serialize`] impl emits `id`,
 /// `account`, `title`, `artist`, `album`, `length`, `external_link`,
-/// `externalLink` and `created_at`.
+/// `externalLink`, `source` and `created_at`.
 #[derive(Debug, Serialize)]
 pub struct Scrobble {
     /// The scrobble id as the hyphenated lowercase `UUIDv7` string
@@ -60,6 +61,8 @@ pub struct Scrobble {
     /// reads.
     #[serde(rename = "externalLink")]
     pub external_link_camel: Option<String>,
+    /// The app the listen was played in, `null` when none was sent.
+    pub source: Option<String>,
     /// When the listen was scrobbled, in the Mastodon time format
     /// (decision 5).
     #[serde(with = "crate::util::time::serde_mastodon_time")]
@@ -91,6 +94,7 @@ impl Scrobble {
             length: row.length,
             external_link: row.external_link.clone(),
             external_link_camel: row.external_link.clone(),
+            source: row.source.clone(),
             created_at: row.inserted_at,
         }
     }
@@ -119,7 +123,7 @@ mod tests {
     const STAMPED: &str = "2024-01-31T12:34:56.789Z";
     /// Every JSON key the entity must emit, sorted, for an exact key-set
     /// check.
-    const EXPECTED_KEYS: [&str; 9] = [
+    const EXPECTED_KEYS: [&str; 10] = [
         "account",
         "album",
         "artist",
@@ -128,6 +132,7 @@ mod tests {
         "external_link",
         "id",
         "length",
+        "source",
         "title",
     ];
 
@@ -228,6 +233,7 @@ mod tests {
             album: Some("Hurry Up, We're Dreaming".to_owned()),
             length: Some(243_000),
             external_link: Some("https://example.test/midnight-city".to_owned()),
+            source: Some("Spotify".to_owned()),
             visibility,
             inserted_at: at(STAMPED),
         }
@@ -266,6 +272,7 @@ mod tests {
             value["externalLink"], "https://example.test/midnight-city",
             "and the camelCase duplicate Pleroma-FE reads"
         );
+        assert_eq!(value["source"], "Spotify", "the source app");
         assert_eq!(
             value["created_at"], STAMPED,
             "the row's stamp in the Mastodon format"
@@ -309,12 +316,21 @@ mod tests {
             album: None,
             length: None,
             external_link: None,
+            source: None,
             ..row(Visibility::Public)
         };
         let value = render(&bare, None);
 
         assert_eq!(value["title"], "just a title", "the title is never null");
-        for key in ["artist", "album", "length", "external_link", "externalLink"] {
+        assert_eq!(keys(&value), EXPECTED_KEYS, "null keys are still emitted");
+        for key in [
+            "artist",
+            "album",
+            "length",
+            "external_link",
+            "externalLink",
+            "source",
+        ] {
             assert!(value[key].is_null(), "`{key}` renders as null: {value}");
         }
     }

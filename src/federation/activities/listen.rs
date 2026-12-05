@@ -124,6 +124,7 @@ mod tests {
             album: Some("Serial Experiments".to_owned()),
             length: Some(183_000),
             external_link: Some("https://example.com/track/1".to_owned()),
+            source: None,
             visibility,
             inserted_at: published(),
         }
