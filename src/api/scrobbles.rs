@@ -19,7 +19,9 @@
 //!   255 characters), `artist`, `album`, `length` in milliseconds,
 //!   `externalLink` — whose `snake_case` spelling `external_link` Pleroma's
 //!   controller folds it into, so both are accepted and the `snake_case` one
-//!   wins — and
+//!   wins —
+//!   `source`, the name of the app the listen was played in (a Wired
+//!   extension, at most 100 characters), and
 //!   `visibility`, `public` by default and otherwise `unlisted`, `private` or
 //!   `direct`. A blank or absent title answers 422 `{"error":"title: can't be
 //!   blank"}` and anything else that fails these rules its own 422; Pleroma
@@ -60,7 +62,9 @@ use crate::{
     error::{AppError, AppResult},
     extract::{ApiBody, flex},
     models::{
-        scrobble::{self, MAX_LINK_CHARS, MAX_TEXT_CHARS, MAX_TITLE_CHARS, NewScrobble},
+        scrobble::{
+            self, MAX_LINK_CHARS, MAX_SOURCE_CHARS, MAX_TEXT_CHARS, MAX_TITLE_CHARS, NewScrobble,
+        },
         status::Visibility,
     },
     oauth::scopes::{READ_SCROBBLES, WRITE_SCROBBLES},
@@ -220,6 +224,10 @@ struct ScrobbleParams {
     /// The same URL under Pleroma's `externalLink` spelling.
     #[serde(default, rename = "externalLink")]
     external_link_camel: Option<String>,
+    /// The app the listen was played in; `None` stores `NULL`. At most
+    /// [`MAX_SOURCE_CHARS`] characters.
+    #[serde(default)]
+    source: Option<String>,
     /// Who may see the scrobble; one of [`VISIBILITIES`], `public` when
     /// absent.
     #[serde(default)]
@@ -232,8 +240,9 @@ impl ScrobbleParams {
     ///
     /// # Errors
     ///
-    /// [`AppError::Unprocessable`] for a blank, absent or too-long title, or
-    /// for a `visibility` outside [`VISIBILITIES`].
+    /// [`AppError::Unprocessable`] for a blank, absent or too-long title, a
+    /// too-long `artist`, `album` or `source`, an invalid link, or a
+    /// `visibility` outside [`VISIBILITIES`].
     fn into_new_scrobble(self) -> AppResult<NewScrobble> {
         Ok(NewScrobble {
             title: validate_title(self.title)?,
@@ -241,6 +250,7 @@ impl ScrobbleParams {
             album: validate_optional_text("album", self.album, MAX_TEXT_CHARS)?,
             length: self.length,
             external_link: validate_link(self.external_link.or(self.external_link_camel))?,
+            source: validate_optional_text("source", self.source, MAX_SOURCE_CHARS)?,
             visibility: validate_visibility(self.visibility)?,
         })
     }
@@ -367,6 +377,7 @@ mod tests {
                 album: None,
                 length: None,
                 external_link: None,
+                source: None,
                 visibility: Visibility::Public,
                 inserted_at: chrono::Utc::now(),
             })
@@ -387,6 +398,7 @@ mod tests {
         assert!(new.album.is_none(), "no album means NULL");
         assert!(new.length.is_none(), "no length means NULL");
         assert!(new.external_link.is_none(), "no link means NULL");
+        assert!(new.source.is_none(), "no source means NULL");
         assert_eq!(
             new.visibility,
             Visibility::Public,
@@ -536,6 +548,26 @@ mod tests {
                 format!("{field}: is too long (maximum is 255 characters)"),
                 "256 characters of {field} do not"
             );
+        }
+    }
+
+    #[test]
+    fn the_source_is_kept_capped_and_blank_becomes_none() {
+        let edge = "…".repeat(MAX_SOURCE_CHARS);
+        let new = new_scrobble(json!({"title": "x", "source": edge.as_str()}))
+            .expect("100 characters fit");
+        assert_eq!(new.source.as_deref(), Some(edge.as_str()), "verbatim");
+
+        assert_eq!(
+            rejection(json!({"title": "x", "source": "x".repeat(MAX_SOURCE_CHARS + 1)})),
+            "source: is too long (maximum is 100 characters)",
+            "101 do not"
+        );
+
+        for blank in [json!(""), json!("   "), json!(null)] {
+            let none = new_scrobble(json!({"title": "x", "source": blank}))
+                .expect("a blank source validates");
+            assert!(none.source.is_none(), "`{blank}` is NULL");
         }
     }
 
