@@ -110,8 +110,8 @@ fn merged_body(row: &status::Status, params: &EditStatusParams) -> CreateStatusP
         // thread it stands in, and `in_reply_to_id` is not an edit
         // parameter. A poll is one: the body's own `poll` rides through the
         // create path's poll rules, and its absence keeps the stored poll.
-        // A quote is not: `quote_id` is a creation
-        // parameter, the stored `quote_of_id` rides along untouched. The
+        // A quote is not: `quote_id` and `quoted_status_id` are creation
+        // parameters, the stored `quote_of_id` rides along untouched. The
         // edit's own `media_ids` ride [`status_edit::EditParams`] through
         // [`crate::models::status_edit::update_status`]'s replacement arm,
         // which drops what the author may not attach instead of refusing
@@ -119,6 +119,7 @@ fn merged_body(row: &status::Status, params: &EditStatusParams) -> CreateStatusP
         // cap and the poll rule itself and tells [`check_body`] whether
         // an attachment or poll stands behind an empty text.
         quote_id: None,
+        quoted_status_id: None,
         quote_approval_policy: kept(params.quote_approval_policy.clone(), || {
             row.quote_approval_policy
                 .map_or_else(String::new, |policy| policy.as_str().to_owned())

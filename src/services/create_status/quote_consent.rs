@@ -75,7 +75,7 @@ mod tests {
         },
         services::{
             create_status::{
-                CreateStatusParams, create_status,
+                CreateStatusParams, QUOTE_IDS_DISAGREE, create_status,
                 test_support::{BASE, created, posted, state, stored, user},
             },
             render_status::{ViewerMode, render_status},
@@ -170,6 +170,72 @@ mod tests {
             .expect("the render runs")
             .expect("a live row renders");
         assert_eq!(quote_state(&accepted), "accepted", "after the Accept");
+    }
+
+    #[tokio::test]
+    async fn both_quote_spellings_naming_one_status_quote_it() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        let app_state = state(pool);
+        let alice = user(pool, "bothalice").await;
+        let bob = user(pool, "bothbob").await;
+        let original = created(&app_state, &bob, posted("quote me")).await;
+
+        let body = CreateStatusParams {
+            quote_id: Some(original.id.clone()),
+            quoted_status_id: Some(original.id.clone()),
+            ..posted("quoting")
+        };
+        let entity = created(&app_state, &alice, body).await;
+
+        assert_eq!(
+            stored(pool, &entity).await.quote_of_id,
+            Some(stored(pool, &original).await.id)
+        );
+    }
+
+    #[tokio::test]
+    async fn two_different_quote_ids_are_a_422_and_write_nothing() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        let app_state = state(pool);
+        let alice = user(pool, "differalice").await;
+        let bob = user(pool, "differbob").await;
+        let first = created(&app_state, &bob, posted("first")).await;
+        let second = created(&app_state, &bob, posted("second")).await;
+
+        let body = CreateStatusParams {
+            quote_id: Some(first.id),
+            quoted_status_id: Some(second.id),
+            ..posted("quoting")
+        };
+        let refusal = create_status(&app_state, &alice, None, body)
+            .await
+            .expect_err("the two names disagree");
+
+        assert!(
+            matches!(&refusal, AppError::Unprocessable(text) if text == QUOTE_IDS_DISAGREE),
+            "the 422 wording: {refusal:?}"
+        );
+        let written =
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM statuses WHERE user_id = $1")
+                .bind(alice.id)
+                .fetch_one(pool)
+                .await
+                .expect("the count reads");
+        assert_eq!(written, 0, "no status was written");
+    }
+
+    #[tokio::test]
+    async fn a_body_naming_neither_spelling_quotes_nothing() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        let app_state = state(pool);
+        let alice = user(pool, "neitheralice").await;
+
+        let entity = created(&app_state, &alice, posted("just words")).await;
+
+        assert_eq!(stored(pool, &entity).await.quote_of_id, None);
     }
 
     #[tokio::test]

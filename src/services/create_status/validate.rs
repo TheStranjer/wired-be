@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{
     CONTENT_TYPES, INVALID_CONTENT_TYPE, INVALID_QUOTE_POLICY, INVALID_VISIBILITY,
-    MAX_LANGUAGE_CHARS, MAX_SPOILER_CHARS,
+    MAX_LANGUAGE_CHARS, MAX_SPOILER_CHARS, QUOTE_IDS_DISAGREE,
     params::{CheckedPoll, CreateStatusParams},
     validate_media::checked_media,
     validate_poll::checked_poll,
@@ -64,6 +64,10 @@ pub struct Checked<'a> {
     /// Who the author lets quote the post, `None` for the default (no limit
     /// beyond the visibility's own) — see `checked_quote_policy`.
     pub quote_approval_policy: Option<QuoteApprovalPolicy>,
+    /// The id of the status to quote, resolved from the body's two spellings
+    /// — see `checked_quote_id` — or `None` for no quote. Whether it names a
+    /// status the poster may quote is not checked here.
+    pub quote_id: Option<&'a str>,
 }
 
 /// Checks a status body against the instance's limits and the author's two
@@ -102,8 +106,9 @@ pub struct Checked<'a> {
 /// instance allows or for an entry that is no id at all, with
 /// `checked_poll`'s six refusals for a poll that breaks one of its rules,
 /// with Rails' too-long wording for a content warning or a language tag
-/// past its cap, and with `checked_expiration`'s refusal for an
-/// `expires_in` under the instance's floor or past the calendar.
+/// past its cap, with `checked_expiration`'s refusal for an
+/// `expires_in` under the instance's floor or past the calendar, and with
+/// `QUOTE_IDS_DISAGREE` for two quote spellings naming different statuses.
 pub fn check_body<'a>(
     config: &Config,
     default_scope: &str,
@@ -159,6 +164,7 @@ pub fn check_body_backed<'a>(
     let content_type = checked_content_type(params.content_type.as_deref())?;
     let expires_at = checked_expiration(config, params.expires_in)?;
     let quote_approval_policy = checked_quote_policy(params.quote_approval_policy.as_deref())?;
+    let quote_id = checked_quote_id(params)?;
     Ok(Checked {
         text,
         spoiler_text,
@@ -170,7 +176,32 @@ pub fn check_body_backed<'a>(
         media_ids,
         poll,
         quote_approval_policy,
+        quote_id,
     })
+}
+
+/// The one id the body's two quote spellings name, `None` for no quote.
+///
+/// `quote_id` is Pleroma's and Akkoma's spelling, `quoted_status_id` is
+/// Mastodon's. A `null` or empty one counts as absent, so either may stand
+/// alone, and both may name the same status.
+///
+/// # Errors
+///
+/// [`AppError::Unprocessable`] with [`QUOTE_IDS_DISAGREE`] when the two name
+/// different statuses.
+pub(crate) fn checked_quote_id(params: &CreateStatusParams) -> AppResult<Option<&str>> {
+    let pleroma = params.quote_id.as_deref().filter(|id| !id.is_empty());
+    let mastodon = params
+        .quoted_status_id
+        .as_deref()
+        .filter(|id| !id.is_empty());
+    match (pleroma, mastodon) {
+        (Some(one), Some(other)) if one != other => {
+            Err(AppError::Unprocessable(QUOTE_IDS_DISAGREE.to_owned()))
+        }
+        (one, other) => Ok(one.or(other)),
+    }
 }
 
 /// The author's quote policy: the submitted `public`, `followers` or

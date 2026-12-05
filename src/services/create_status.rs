@@ -101,9 +101,10 @@
 //! would have answered is built in memory from a minted id, `now()` and
 //! zero counters, and its `poll` is the `null` of a question nothing was
 //! stored for.
-//! A body may also name a status to quote under `quote_id` (and under
-//! Pleroma's older `quoted_status_id` spelling): the private `quote_target`
-//! step resolves it to the live, viewable original before the write, the
+//! A body may also name a status to quote under `quote_id` (Pleroma's and
+//! Akkoma's spelling), `quoted_status_id` (Mastodon's), or both when they
+//! agree — two different ids are a 422. The private `quote_target`
+//! step resolves the id to the live, viewable original before the write, the
 //! row stores that original's id as `quote_of_id`, and the counter bump
 //! comes from [`status::insert`](crate::models::status::insert) itself.
 //! The stored and federated `content` of a quote also ends with the
@@ -167,6 +168,7 @@ pub use idempotency::{
 };
 pub use params::{CheckedPoll, CreateStatusParams, PollRequest};
 pub use preview::preview_status;
+pub(crate) use validate::checked_quote_id;
 pub use validate::{Checked, check_body};
 
 /// Longest content warning the endpoint accepts, in characters.
@@ -213,6 +215,9 @@ const INVALID_QUOTE_POLICY: &str = "Invalid quote_approval_policy";
 /// 422 body for quoting a status whose author's quote policy denies the
 /// poster: Mastodon's own wording.
 const QUOTE_DENIED: &str = "You are not allowed to quote this post";
+
+/// 422 body for a quote named twice, by `quote_id` and `quoted_status_id`, as two different statuses.
+const QUOTE_IDS_DISAGREE: &str = "quote_id and quoted_status_id name different statuses";
 
 /// 422 body for a submitted MIME type outside [`CONTENT_TYPES`].
 const INVALID_CONTENT_TYPE: &str = "Invalid content_type";

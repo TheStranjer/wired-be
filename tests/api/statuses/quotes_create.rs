@@ -1,5 +1,5 @@
-//! Quoting on the way in: a body's `quote_id` (and Pleroma's
-//! `quoted_status_id` alias) naming a live, quotable target stores the quote
+//! Quoting on the way in: a body's `quote_id` (or Mastodon's
+//! `quoted_status_id`) naming a live, quotable target stores the quote
 //! and steps the original's counter; everything else the target could be is
 //! the shared 404 or the pinned refusal — and the render nests the quoted
 //! original exactly one level deep, visibility respected.
@@ -57,8 +57,9 @@ async fn a_post_can_quote_a_public_status() {
     );
 }
 
-/// Pleroma's older `quoted_status_id` key names the same target as
-/// `quote_id`, from a JSON body and from a form body alike (decision 10).
+/// Mastodon's `quoted_status_id` key names the same target as Pleroma's
+/// `quote_id`, alone or beside it, from JSON and form bodies alike
+/// (decision 10).
 #[tokio::test]
 async fn the_quoted_status_id_alias_names_the_same_quote() {
     let db = common::test_db().await;
@@ -91,6 +92,34 @@ async fn the_quoted_status_id_alias_names_the_same_quote() {
         created_row(&pool, &form.json_value()).await.quote_of_id,
         Some(original.id),
         "and the form spelling quotes it exactly the same way"
+    );
+
+    let doubled = posted(
+        &app,
+        &token,
+        json!({"status": "both names", "quote_id": &id, "quoted_status_id": &id}),
+    )
+    .await;
+    assert_eq!(
+        created_row(&pool, &doubled).await.quote_of_id,
+        Some(original.id),
+        "a JSON body may carry both names"
+    );
+
+    let both = common::TestRequest::post(STATUSES)
+        .bearer(&token)
+        .form(&[
+            ("status", "form both names"),
+            ("quoted_status_id", id.as_str()),
+            ("quote_id", id.as_str()),
+        ])
+        .send(&app)
+        .await;
+    common::assert_answer(&both, StatusCode::OK, "a form body with both names");
+    assert_eq!(
+        created_row(&pool, &both.json_value()).await.quote_of_id,
+        Some(original.id),
+        "and so may a form body"
     );
 }
 

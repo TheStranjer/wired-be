@@ -95,13 +95,13 @@
 //! carrying at least one attachment may leave `status` empty, and
 //! attachments ride every visibility, `direct` included.
 //!
-//! A body may also name a status to quote under `quote_id` (Pleroma's
-//! `quoted_status_id` alias accepted): the target must be live and visible to
-//! the poster — a malformed, unknown, deleted or unseen one is the shared
-//! 404 — and public or unlisted unless it is the poster's own, and the stored
-//! row carries the quotable original's id (a reblog target resolves through
-//! to what it boosts) with the original's `quotes_count` stepped by the
-//! insert.
+//! A body may also name a status to quote under `quote_id`, Mastodon's
+//! `quoted_status_id`, or both when they agree: the target must be live and
+//! visible to the poster — a malformed, unknown, deleted or unseen one is the
+//! shared 404 — and public or unlisted unless it is the poster's own, and the
+//! stored row carries the quotable original's id (a reblog target resolves
+//! through to what it boosts) with the original's `quotes_count` stepped by
+//! the insert.
 //!
 //! `DELETE /api/v1/statuses/{id}` (WBE-79) is Pleroma's `delete`: a user
 //! token with `write:statuses`, on the same `statuses_actions` bucket the

@@ -58,16 +58,21 @@ pub struct CreateStatusParams {
     /// absent.
     #[serde(default)]
     pub content_type: Option<String>,
-    /// The status to quote, named by id; absent, `null` or the exact empty
-    /// string posts no quote.
-    /// Pleroma's older `quoted_status_id` spelling is accepted as an alias,
-    /// in JSON and form bodies alike through the [`ApiBody`] extractor
-    /// (decision 10). The service's private `quote_target` step checks the
-    /// target and hands the original's id to the stored row's `quote_of_id`.
+    /// The status to quote, named by id, as Pleroma and Akkoma spell it.
     ///
-    /// [`ApiBody`]: crate::extract::ApiBody
-    #[serde(default, alias = "quoted_status_id")]
+    /// Absent, `null` or the exact empty string names no quote. A body may
+    /// carry [`quoted_status_id`](Self::quoted_status_id) beside it:
+    /// [`crate::services::create_status::check_body`] resolves the two into
+    /// one id, and the service's private `quote_target` step checks that
+    /// target and hands the original's id to the stored row's `quote_of_id`.
+    #[serde(default)]
     pub quote_id: Option<String>,
+    /// [`quote_id`](Self::quote_id) as Mastodon 4.5 spells it.
+    ///
+    /// A field of its own, not a serde alias, because clients send both
+    /// names in one body and an alias refuses that as a duplicate field.
+    #[serde(default)]
+    pub quoted_status_id: Option<String>,
     /// Mastodon's `quote_approval_policy`: who may quote the post, one of
     /// `public`, `followers` or `nobody`. It only narrows what the
     /// visibility allows; absent or empty is the default. Anything else is
@@ -272,7 +277,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::services::create_status::test_support::{accepted, params};
+    use crate::services::create_status::{
+        QUOTE_IDS_DISAGREE,
+        test_support::{accepted, params, rejection},
+    };
     #[test]
     fn a_sensitive_flag_accepts_the_form_spellings() {
         let on = params(json!({"status": "hi", "sensitive": "on"}));
@@ -286,28 +294,70 @@ mod tests {
     #[test]
     fn a_quote_id_accepts_both_spellings_and_its_absence() {
         let id = "01934567-89ab-7cde-f012-3456789abcde";
-        let quoted = params(json!({"status": "hi", "quote_id": id}));
-        assert_eq!(
-            quoted.quote_id.as_deref(),
-            Some(id),
-            "the Mastodon spelling arrives"
-        );
-        let alias = params(json!({"status": "hi", "quoted_status_id": id}));
-        assert_eq!(
-            alias.quote_id.as_deref(),
-            Some(id),
-            "and so does Pleroma's older alias, into the same field"
-        );
+        for (value, what) in [
+            (
+                json!({"status": "hi", "quote_id": id}),
+                "Pleroma's spelling",
+            ),
+            (
+                json!({"status": "hi", "quoted_status_id": id}),
+                "Mastodon's spelling",
+            ),
+            (
+                json!({"status": "hi", "quote_id": id, "quoted_status_id": id}),
+                "both, naming one status",
+            ),
+            (
+                json!({"status": "hi", "quote_id": "", "quoted_status_id": id}),
+                "an empty one beside an id",
+            ),
+            (
+                json!({"status": "hi", "quote_id": id, "quoted_status_id": null}),
+                "a null one beside an id",
+            ),
+        ] {
+            let body = params(value);
+            assert_eq!(accepted(&body).quote_id, Some(id), "{what}");
+        }
         for value in [
             json!({"status": "hi"}),
             json!({"status": "hi", "quote_id": null}),
+            json!({"status": "hi", "quoted_status_id": null}),
+            json!({"status": "hi", "quote_id": ""}),
+            json!({"status": "hi", "quoted_status_id": ""}),
+            json!({"status": "hi", "quote_id": null, "quoted_status_id": ""}),
         ] {
             let body = params(value);
-            assert!(
-                body.quote_id.is_none(),
-                "an absent or null key is no quote at all"
+            assert_eq!(
+                accepted(&body).quote_id,
+                None,
+                "an absent, null or empty key is no quote at all"
             );
         }
+    }
+
+    #[test]
+    fn a_form_body_may_carry_both_quote_spellings() {
+        let id = "01934567-89ab-7cde-f012-3456789abcde";
+        let form = crate::extract::parse_pairs([
+            ("status", "hi"),
+            ("quoted_status_id", id),
+            ("quote_id", id),
+        ])
+        .expect("the flat keys parse");
+        let body: CreateStatusParams =
+            crate::extract::into_params(form).expect("two spellings are two fields");
+        assert_eq!(accepted(&body).quote_id, Some(id));
+    }
+
+    #[test]
+    fn two_different_quote_ids_are_refused() {
+        let body = params(json!({
+            "status": "hi",
+            "quote_id": "01934567-89ab-7cde-f012-3456789abcde",
+            "quoted_status_id": "01934567-89ab-7cde-f012-3456789abcdf",
+        }));
+        assert_eq!(rejection(&body), QUOTE_IDS_DISAGREE);
     }
 
     /// The `flex` reading of the parameter: a form body's numeric string is

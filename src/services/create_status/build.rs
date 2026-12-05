@@ -118,7 +118,7 @@ fn rendered_fields(
 /// [`status::insert`] claims on the same transaction with, the client `app`
 /// recorded as the post's application — Pleroma's `put_application`, which
 /// is what makes the entity's `application` block come back — and the
-/// original [`quote_target`] resolved the body's `quote_id` to, `None` for a
+/// original [`quote_target`] resolved the body's quote id to, `None` for a
 /// post quoting nothing.
 fn new_status(
     user: &User,
@@ -222,7 +222,7 @@ async fn mentioned_users(
 /// naming no status the poster may see, plus [`AppError::NotFound`]
 /// through [`reply_participation`] for an `in_reply_to_conversation_id`
 /// naming no participation the poster owns, plus those of
-/// [`quote_target`] for the body's `quote_id`, plus any database failure
+/// [`quote_target`] for the body's quote id, plus any database failure
 /// behind the parent's mention read as [`AppError::Database`].
 pub(crate) async fn prepared_new_status(
     state: &AppState,
@@ -238,7 +238,7 @@ pub(crate) async fn prepared_new_status(
     )?;
     let parent = reply_parent(state, user, params).await?;
     let participation = reply_participation(state, user, params).await?;
-    let quoted = quote_target(state, user, params.quote_id.as_deref()).await?;
+    let quoted = quote_target(state, user, checked.quote_id).await?;
     let (entities, found) =
         render_status_fields_with_mentions(state, checked.text, checked.content_type).await?;
     let mut new = new_status(
