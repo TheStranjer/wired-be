@@ -29,7 +29,10 @@ use crate::{
     util::budget::run_detached,
 };
 
+use self::throttle::mention_lookup_allowed;
 use super::{MAX_MENTION_LOOKUPS, MENTION_LOOKUP_TIMEOUT, ReplyLink};
+
+mod throttle;
 
 /// Step 4, reply arm: resolve the object's `inReplyTo` against the stored
 /// statuses, and only when that misses inherit the conversation of a
@@ -97,7 +100,9 @@ pub(super) async fn resolve_quote(
 /// [`get_or_fetch_by_ap_id`] — at most [`MAX_MENTION_LOOKUPS`] of them per
 /// status, each under its own [`MENTION_LOOKUP_TIMEOUT`] — and whatever is
 /// still unknown afterwards is dropped: the mention stays text, the post
-/// stands.
+/// stands. A `href` looked up within the last five minutes is not fetched
+/// again (see `throttle`), so a dead actor costs one wait per window rather
+/// than one per note.
 ///
 /// The inbound edit handler resolves an edited post's mentions through this
 /// same function ([`crate::federation::handlers::note`]), so a mention the
@@ -132,7 +137,13 @@ pub(super) async fn resolve_mentions_within(
             .transient("the mention read failed")?;
         match stored {
             Some(account) => found.push(account),
-            None if unknown.len() < MAX_MENTION_LOOKUPS => unknown.push(href),
+            None if unknown.len() < MAX_MENTION_LOOKUPS => {
+                if mention_lookup_allowed(href) {
+                    unknown.push(href);
+                } else {
+                    debug!(mention = %href, "a mention actor was looked up recently; skipping the lookup");
+                }
+            }
             None => {}
         }
     }

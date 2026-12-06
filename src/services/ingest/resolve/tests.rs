@@ -4,6 +4,7 @@
 //! against stored rows only — an unlinked one is queued for a fetch and
 //! links when its original arrives.
 
+mod repeat_mention;
 mod slow_mention;
 
 use serde_json::json;
