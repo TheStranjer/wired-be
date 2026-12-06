@@ -14,6 +14,22 @@
 //! fits an `i32`. A transport failure or a server error leaves every stored
 //! count as it was and fails the refresh, so the job retries.
 //!
+//! The refresh also records what the account hides of its `followers` and
+//! `following` collections, in the `hide_followers`, `hide_follows`,
+//! `hide_followers_count` and `hide_follows_count` columns of the remote
+//! user (a local user's flags are never touched). When the collection
+//! document names a `first` page on the actor's origin, that page is fetched
+//! signed; a 401 or 403 means the list is hidden (any other answer, or a
+//! `first` that is an embedded object, means it is not), and only that first
+//! page is ever asked for. The count is hidden, and stored as NULL, when the
+//! document names no usable `totalItems` (Mastodon and Pleroma leave it out
+//! for a hidden followers count), when the collection itself is refused, or
+//! when it says `0` while its first page is refused (Pleroma writes `0` for a
+//! hidden following count). A server error on the first page fails the
+//! refresh like any other. The flags are rewritten on every refresh, so one
+//! set earlier is cleared once the collection is visible again. Rendering
+//! then answers `0` for a hidden count to any viewer but the account itself.
+//!
 //! [`refresh`] runs in two places. The `actors.refresh_counts` job
 //! ([`KIND_REFRESH`], handled by [`handle`]) runs it in the background, one
 //! queued job per account ([`unique_key`]). The single-account reads
@@ -38,15 +54,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tracing::{debug, warn};
-use url::Url;
 use uuid::Uuid;
 
 use crate::{
     error::{AppError, AppResult},
-    federation::fetch_actor::{
-        FetchError, Signer, containment::ensure_same_host, fetch_document, fetch_signer,
-    },
-    http_client::HttpError,
+    federation::fetch_actor::fetch_signer,
     jobs::{AttemptInfo, HandlerFuture, QUEUE_BACKGROUND, enqueue_keyed, parse_args, retry},
     models::{
         activitypub_actor, instance,
@@ -54,8 +66,10 @@ use crate::{
         user::{self, RemoteCounts, User},
     },
     state::AppState,
-    util::url::{http_host, parse_http_url, same_origin},
+    util::url::{http_host, parse_http_url},
 };
+
+use self::collection::Reader;
 
 /// The [`JobRegistry`](crate::jobs::JobRegistry) key of the count refresh
 /// job: args `{"user_id": "<uuid>"}`.
@@ -71,10 +85,6 @@ pub const COUNTS_FRESH_FOR: TimeDelta = TimeDelta::hours(24);
 /// Three seconds: past that it answers with the stored counts and leaves
 /// the refresh to the queue.
 pub const INLINE_REFRESH_WAIT: Duration = Duration::from_secs(3);
-
-/// Cap on one fetched collection document: 1 MiB. Only `totalItems` is read,
-/// so anything larger is an attack or a mistake.
-const MAX_COLLECTION_BYTES: usize = 1024 * 1024;
 
 /// The job name in the discard and retry text of this job.
 const JOB: &str = "remote counts refresh";
@@ -147,14 +157,16 @@ pub async fn refresh(state: &AppState, user_id: Uuid) -> AppResult<()> {
         signer,
     };
     let (followers, following, statuses) = tokio::try_join!(
-        reader.total_items(actor.followers_url.as_deref()),
-        reader.total_items(actor.following_url.as_deref()),
+        reader.shown(actor.followers_url.as_deref()),
+        reader.shown(actor.following_url.as_deref()),
         reader.total_items(actor.outbox.as_deref()),
     )?;
     let counts = RemoteCounts {
-        followers,
-        following,
+        followers: followers.count,
+        following: following.count,
         statuses,
+        followers_hidden: followers.hidden,
+        following_hidden: following.hidden,
     };
     user::set_remote_counts(&state.db, user.id, counts).await?;
     debug!(actor = %user.ap_id, ?counts, "remote counts stored");
@@ -173,88 +185,6 @@ async fn host_unreachable(state: &AppState, user: &User) -> AppResult<bool> {
 fn unreachable_grace(state: &AppState) -> TimeDelta {
     TimeDelta::try_seconds(i64::try_from(state.config.unreachable_grace_secs).unwrap_or(i64::MAX))
         .unwrap_or(TimeDelta::MAX)
-}
-
-/// What reading a collection needs: the state, the actor's origin and the signer.
-///
-/// A collection on another origin is not the actor's to speak for.
-struct Reader<'a> {
-    /// The shared state: its HTTP client does the fetch.
-    state: &'a AppState,
-    /// The actor id, parsed.
-    origin: Url,
-    /// The identity that signs each `GET`, `None` while `SIGN_FETCHES` is off.
-    signer: Option<Signer>,
-}
-
-impl Reader<'_> {
-    /// The `totalItems` of the collection at `collection`.
-    ///
-    /// `Ok(None)` for a collection that is absent, on another origin,
-    /// refused, unreadable or without a usable `totalItems`.
-    ///
-    /// # Errors
-    ///
-    /// [`AppError::BadGateway`] for a transport failure or a server error.
-    async fn total_items(&self, collection: Option<&str>) -> AppResult<Option<i32>> {
-        let Some(url) = collection else {
-            return Ok(None);
-        };
-        if !parse_http_url(url).is_some_and(|target| same_origin(&self.origin, &target)) {
-            debug!(%url, actor = %self.origin, "a collection on another origin is not read");
-            return Ok(None);
-        }
-        let fetched = fetch_document(
-            &self.state.http_client,
-            url,
-            self.signer.as_ref(),
-            MAX_COLLECTION_BYTES,
-        )
-        .await
-        .and_then(|(document, served)| ensure_same_host(url, &served).map(|()| document));
-        match fetched {
-            Ok(document) => Ok(count_of(&document)),
-            Err(err) => unanswered(&err, url),
-        }
-    }
-}
-
-/// The count a collection document states: its top-level `totalItems`.
-///
-/// `None` unless that is a non-negative integer that fits an `i32`.
-fn count_of(document: &Value) -> Option<i32> {
-    document
-        .get("totalItems")
-        .and_then(Value::as_u64)
-        .and_then(|total| i32::try_from(total).ok())
-}
-
-/// What a failed collection `GET` of `url` means for its count.
-///
-/// `Ok(None)` when the origin will not or cannot give one, an error when it
-/// might yet.
-fn unanswered(err: &FetchError, url: &str) -> AppResult<Option<i32>> {
-    let transient = match err {
-        FetchError::Gone
-        | FetchError::NotFound
-        | FetchError::Invalid(_)
-        | FetchError::AcctMismatch
-        | FetchError::Webfinger(_) => false,
-        FetchError::Http(http) => match http {
-            HttpError::InvalidUrl
-            | HttpError::TooLarge
-            | HttpError::Blocked(_)
-            | HttpError::Status(401 | 403 | 404 | 410) => false,
-            HttpError::Timeout | HttpError::Connect(_) | HttpError::Status(_) => true,
-        },
-    };
-    if transient {
-        return Err(AppError::BadGateway(format!(
-            "could not read the collection `{url}`: {err}"
-        )));
-    }
-    debug!(%url, %err, "a collection that gives no count");
-    Ok(None)
 }
 
 /// Queues the count refresh of the account `user_id` on [`QUEUE_BACKGROUND`].
@@ -340,6 +270,7 @@ pub fn handle(state: AppState, _attempt: AttemptInfo, args: Value) -> HandlerFut
     })
 }
 
+mod collection;
 mod daily;
 
 pub use daily::{KIND_SWEEP, handle_sweep, sweep};
