@@ -35,6 +35,14 @@
 #     an instance's icon from it, so it names ${WIRED_BASE_URL}/favicon.ico (an
 #     absolute URL) as the page icon and, when WIRED_ROOT_REDIRECT (or else
 #     WIRED_FRONTEND_BASE_URL) is set, sends browsers on to that URL;
+#   * with WIRED_FRONTEND=yes, WiredFE in place of that root page: every run
+#     fetches WIRED_FRONTEND_REF of WIRED_FRONTEND_REPO, builds it as the build
+#     user with the Node.js and pnpm versions its checkout pins (downloaded
+#     from nodejs.org and npm, not apt), installs dist/ in /var/www/wired-fe
+#     and serves it at `/`. Its icon link is rewritten to the absolute
+#     ${WIRED_BASE_URL}/favicon.ico for peers. A failed frontend build is a
+#     warning, not a failed install: the previous build, or else the root
+#     page, stays;
 #   * behind Cloudflare (the default): nginx takes the client address from
 #     CF-Connecting-IP, ufw admits 80/443 from Cloudflare's ranges only, and the
 #     certificate comes from Let's Encrypt by DNS-01, which works while the
@@ -62,6 +70,15 @@
 #   WIRED_REF               default master (branch, tag or commit); pin a
 #                           commit or tag for a repeatable install
 #   WIRED_SWAP_SIZE         default 4G
+#   WIRED_FRONTEND          yes|no    default no: serve WiredFE at `/`. Its
+#                           sign-in pages are served at WIRED_FRONTEND_BASE_URL,
+#                           so point that at a host that serves them
+#   WIRED_FRONTEND_REPO     default https://github.com/TheStranjer/wired-fe.git
+#   WIRED_FRONTEND_REF      default master (branch, tag or commit)
+#   WIRED_FRONTEND_CONFIG   optional  path of a WiredFE build config (its
+#                           wired.config.json) on this host; unset builds
+#                           {"appName":"WIRED","instances":{"mode":"fixed",
+#                           "origin":"${WIRED_BASE_URL}"}}
 # One-shot inputs (never saved):
 #   CLOUDFLARE_API_TOKEN    Zone:DNS:Edit token for DNS-01; stored for renewals
 #                           in /root/.secrets/certbot/cloudflare.ini
@@ -73,6 +90,9 @@
 #                           it must be a release build of that commit made on
 #                           Ubuntu 26.04 (same glibc), e.g. in a container of
 #                           ubuntu-2604.Dockerfile. Skips the Rust toolchain.
+#   WIRED_FORCE_FRONTEND_BUILD=yes
+#                           rebuild WiredFE even when its commit and config
+#                           have not changed
 #
 set -Eeuo pipefail
 
@@ -89,6 +109,10 @@ CF_CREDS=/root/.secrets/certbot/cloudflare.ini
 ACME_ROOT=/var/www/wired-be-acme
 ROOT_DIR=/var/www/wired-be-root
 ROOT_PAGE=$ROOT_DIR/index.html
+FE_SRC=$BUILD_HOME/wired-fe
+FE_CONFIG=$BUILD_HOME/wired-fe.config.json
+FE_STAMP=$BUILD_HOME/wired-fe-built
+FE_DIR=/var/www/wired-fe
 NGINX_SITE=/etc/nginx/sites-available/wired-be
 NGINX_REALIP=/etc/nginx/conf.d/wired-be-cloudflare.conf
 NGINX_DEFAULT=/etc/nginx/conf.d/wired-be-default.conf
@@ -99,7 +123,8 @@ LISTEN=127.0.0.1:4000
 SCRIPT_PATH=$(realpath -e "${BASH_SOURCE[0]:-/nonexistent}" 2>/dev/null || true)
 SETTINGS=(WIRED_BASE_URL WIRED_LOCAL_DOMAIN WIRED_FRONTEND_BASE_URL WIRED_ROOT_REDIRECT
   WIRED_INSTANCE_NAME WIRED_CONTACT_EMAIL WIRED_CERTBOT_EMAIL WIRED_CLOUDFLARE
-  WIRED_FFMPEG WIRED_REPO WIRED_REF WIRED_SWAP_SIZE WIRED_FAVICON)
+  WIRED_FFMPEG WIRED_REPO WIRED_REF WIRED_SWAP_SIZE WIRED_FAVICON WIRED_FRONTEND
+  WIRED_FRONTEND_REPO WIRED_FRONTEND_REF WIRED_FRONTEND_CONFIG)
 
 log() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 info() { printf '    %s\n' "$*"; }
@@ -134,6 +159,23 @@ validate_root_settings() {
   fi
 }
 
+# Validates the WiredFE settings, after load_settings applied their defaults.
+validate_frontend_settings() {
+  [[ $WIRED_FRONTEND == yes || $WIRED_FRONTEND == no ]] || die "WIRED_FRONTEND must be yes or no."
+  [[ $WIRED_FRONTEND_REPO =~ ^https://[^[:space:]]+$ ]] ||
+    die "WIRED_FRONTEND_REPO must be an https:// git URL."
+  [[ $WIRED_FRONTEND_REF =~ ^[A-Za-z0-9._][A-Za-z0-9._/-]*$ ]] ||
+    die "WIRED_FRONTEND_REF must be a branch, tag or commit name."
+  if [[ -n ${WIRED_FRONTEND_CONFIG:-} && ! ( $WIRED_FRONTEND_CONFIG == /* &&
+    -f $WIRED_FRONTEND_CONFIG && -r $WIRED_FRONTEND_CONFIG ) ]]; then
+    die "WIRED_FRONTEND_CONFIG must be the absolute path of a readable file."
+  fi
+  if [[ $WIRED_FRONTEND == yes && -z ${WIRED_FRONTEND_BASE_URL:-} ]]; then
+    warn "WIRED_FRONTEND=yes without WIRED_FRONTEND_BASE_URL: wired-be sends sign-in"
+    warn "pages to its own origin, which serves WiredFE only at /, so sign-in fails."
+  fi
+}
+
 # Loads install.conf, lets the environment override it, applies defaults and
 # writes the result back, so the next run repeats this one.
 load_settings() {
@@ -149,12 +191,15 @@ load_settings() {
   for key in "${!given[@]}"; do printf -v "$key" '%s' "${given[$key]}"; done
   : "${WIRED_CLOUDFLARE:=yes}" "${WIRED_FFMPEG:=no}" "${WIRED_SWAP_SIZE:=4G}"
   : "${WIRED_REPO:=https://github.com/TheStranjer/wired-be.git}" "${WIRED_REF:=master}"
+  : "${WIRED_FRONTEND:=no}" "${WIRED_FRONTEND_REF:=master}"
+  : "${WIRED_FRONTEND_REPO:=https://github.com/TheStranjer/wired-fe.git}"
   [[ -n ${WIRED_BASE_URL:-} ]] || die "Set WIRED_BASE_URL (e.g. https://fedi.example.com)."
   [[ $WIRED_BASE_URL =~ ^https://([a-z0-9.-]+)/?$ ]] ||
     die "WIRED_BASE_URL must be https://<lowercase host> with no port or path."
   HOST=${BASH_REMATCH[1]}
   WIRED_BASE_URL=https://$HOST
   validate_root_settings
+  validate_frontend_settings
   install -d -m 0755 "$CONF_DIR"
   {
     echo "# Saved by wired-be-setup; edit and re-run wired-be-setup to apply."
@@ -184,6 +229,7 @@ install_packages() {
     postgresql nginx ufw certbot)
   [[ $WIRED_CLOUDFLARE == yes ]] && packages+=(python3-certbot-dns-cloudflare)
   [[ $WIRED_FFMPEG == yes ]] && packages+=(ffmpeg)
+  [[ $WIRED_FRONTEND == yes ]] && packages+=(xz-utils)
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
   apt-get install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
@@ -264,6 +310,154 @@ install_prebuilt() {
   mv -f "$BIN.new" "$BIN"
   echo "$commit" >"$BUILD_HOME/built-commit"
   BUILT=yes
+}
+
+# The WiredFE steps below run under `if`, where bash ignores `set -e` and the
+# ERR trap, so each step ends in `|| return 1` and none calls die.
+
+# Runs a command as the build user with WiredFE's Node.js and pnpm on PATH.
+as_fe() {
+  runuser -u wiredbuild -- env HOME="$BUILD_HOME" CI=true \
+    PATH="${FE_NODE:-}/bin:${FE_PNPM:-}/bin:/usr/local/bin:/usr/bin:/bin" "$@"
+}
+
+# Checks out WIRED_FRONTEND_REF of WIRED_FRONTEND_REPO in $FE_SRC; prints its commit.
+fetch_frontend() {
+  local commit
+  if [[ ! -d $FE_SRC/.git ]]; then
+    as_build git clone --quiet "$WIRED_FRONTEND_REPO" "$FE_SRC" || return 1
+  fi
+  as_build git -C "$FE_SRC" remote set-url origin "$WIRED_FRONTEND_REPO" || return 1
+  as_build git -C "$FE_SRC" fetch --quiet --prune --tags origin || return 1
+  commit=$(as_build git -C "$FE_SRC" rev-parse --verify --quiet \
+    "origin/$WIRED_FRONTEND_REF^{commit}" ||
+    as_build git -C "$FE_SRC" rev-parse --verify --quiet "$WIRED_FRONTEND_REF^{commit}") ||
+    return 1
+  as_build git -C "$FE_SRC" checkout --quiet --force --detach "$commit" || return 1
+  printf '%s\n' "$commit"
+}
+
+# Writes the WiredFE build config to $FE_CONFIG: a copy of WIRED_FRONTEND_CONFIG,
+# or else a build that talks to this instance only.
+write_frontend_config() {
+  if [[ -n ${WIRED_FRONTEND_CONFIG:-} ]]; then
+    cp "$WIRED_FRONTEND_CONFIG" "$FE_CONFIG.new" || return 1
+  else
+    printf '{"appName":"WIRED","instances":{"mode":"fixed","origin":"%s"}}\n' \
+      "$WIRED_BASE_URL" >"$FE_CONFIG.new" || return 1
+  fi
+  chown wiredbuild:wiredbuild "$FE_CONFIG.new" && chmod 0644 "$FE_CONFIG.new" &&
+    mv -f "$FE_CONFIG.new" "$FE_CONFIG"
+}
+
+# Sets FE_NODE to the Node.js that $FE_SRC/mise.toml pins, downloading it from
+# nodejs.org (checked against SHASUMS256.txt) when missing; removes the others.
+frontend_node() {
+  local version arch tarball base tmp old
+  version=$(sed -n 's/^node *= *"\([0-9.]*\)"$/\1/p' "$FE_SRC/mise.toml")
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+    warn "No Node.js version pinned in ${FE_SRC}/mise.toml."
+    return 1
+  }
+  case $(uname -m) in
+    x86_64) arch=x64 ;;
+    aarch64) arch=arm64 ;;
+    *) warn "No Node.js build for $(uname -m)." && return 1 ;;
+  esac
+  FE_NODE=$BUILD_HOME/node-v$version
+  if [[ ! -x $FE_NODE/bin/node ]]; then
+    log "Installing Node.js ${version} for the WiredFE build"
+    tarball=node-v$version-linux-$arch.tar.xz
+    base=https://nodejs.org/dist/v$version
+    tmp=$(mktemp -d) || return 1
+    if ! (cd "$tmp" &&
+      curl -fsS --proto '=https' --tlsv1.2 --max-time 600 -O "$base/$tarball" &&
+      curl -fsS --proto '=https' --tlsv1.2 --max-time 60 -O "$base/SHASUMS256.txt" &&
+      awk -v file="$tarball" '$2 == file' SHASUMS256.txt | sha256sum --check --status &&
+      rm -rf "$FE_NODE.new" && install -d "$FE_NODE.new" &&
+      tar -xJf "$tarball" -C "$FE_NODE.new" --strip-components=1 --no-same-owner &&
+      chown -R root:root "$FE_NODE.new" && mv "$FE_NODE.new" "$FE_NODE"); then
+      rm -rf "$tmp" "$FE_NODE.new"
+      warn "Could not install Node.js ${version} from ${base}."
+      return 1
+    fi
+    rm -rf "$tmp"
+  fi
+  for old in "$BUILD_HOME"/node-v*; do
+    [[ $old == "$FE_NODE" ]] || rm -rf "$old"
+  done
+}
+
+# Sets FE_PNPM to the pnpm that $FE_SRC/package.json's packageManager names,
+# installing it with npm when missing; removes the others.
+frontend_pnpm() {
+  local version old
+  version=$(sed -n 's/^ *"packageManager": *"pnpm@\([0-9.]*\)[+"].*/\1/p' "$FE_SRC/package.json")
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+    warn "No pnpm version in the packageManager of ${FE_SRC}/package.json."
+    return 1
+  }
+  FE_PNPM=$BUILD_HOME/pnpm-$version
+  if [[ ! -x $FE_PNPM/bin/pnpm ]]; then
+    log "Installing pnpm ${version} for the WiredFE build"
+    rm -rf "$FE_PNPM.new"
+    as_fe npm install --global --prefix "$FE_PNPM.new" --no-audit --no-fund \
+      --loglevel=error "pnpm@$version" || return 1
+    mv "$FE_PNPM.new" "$FE_PNPM" || return 1
+  fi
+  for old in "$BUILD_HOME"/pnpm-*; do
+    [[ $old == "$FE_PNPM" ]] || rm -rf "$old"
+  done
+}
+
+# Installs $FE_SRC/dist as $FE_DIR and records the build stamp $1. Peers read
+# the icon of the page at `/` (see write_root_page), so its first icon link is
+# rewritten to the absolute ${WIRED_BASE_URL}/favicon.ico.
+install_frontend() {
+  local icon=$WIRED_BASE_URL/favicon.ico
+  rm -rf "$FE_DIR.new" "$FE_DIR.old" || return 1
+  cp -R "$FE_SRC/dist" "$FE_DIR.new" || return 1
+  chown -R root:root "$FE_DIR.new" && chmod -R u=rwX,go=rX "$FE_DIR.new" || return 1
+  sed -i "0,/<link rel=\"icon\"[^>]*>/s||<link rel=\"icon\" href=\"${icon}\" />|" \
+    "$FE_DIR.new/index.html" || return 1
+  grep -qF "<link rel=\"icon\" href=\"${icon}\" />" "$FE_DIR.new/index.html" ||
+    warn "WiredFE's index.html has no icon link, so peers will not find ${icon}."
+  if [[ -d $FE_DIR ]]; then mv "$FE_DIR" "$FE_DIR.old" || return 1; fi
+  mv "$FE_DIR.new" "$FE_DIR" || return 1
+  rm -rf "$FE_DIR.old"
+  printf '%s\n' "$1" >"$FE_STAMP"
+}
+
+# Fetches WiredFE and, unless that commit was already built with this config,
+# builds and installs it.
+update_frontend() {
+  local commit stamp
+  log "Fetching ${WIRED_FRONTEND_REPO} @ ${WIRED_FRONTEND_REF}"
+  commit=$(fetch_frontend) || return 1
+  info "commit ${commit}"
+  write_frontend_config || return 1
+  stamp="$commit $(sha256sum <"$FE_CONFIG" | cut -d' ' -f1)"
+  if [[ -f $FE_DIR/index.html && $(cat "$FE_STAMP" 2>/dev/null) == "$stamp" &&
+    ${WIRED_FORCE_FRONTEND_BUILD:-no} != yes ]]; then
+    info "Already built; skipping the build."
+    return 0
+  fi
+  frontend_node && frontend_pnpm || return 1
+  log "Building WiredFE (a few minutes on one small CPU)"
+  as_fe env -C "$FE_SRC" nice -n 10 pnpm install --frozen-lockfile --loglevel=warn || return 1
+  as_fe env -C "$FE_SRC" WIRED_CONFIG="$FE_CONFIG" nice -n 10 \
+    pnpm exec vite build --logLevel warn || return 1
+  install_frontend "$stamp"
+}
+
+# With WIRED_FRONTEND=yes, brings WiredFE up to date. A failure only warns, so
+# a frontend problem never blocks a backend upgrade: nginx keeps serving the
+# previous build, or the root page when there is none (see write_nginx).
+build_frontend() {
+  [[ $WIRED_FRONTEND == yes ]] || return 0
+  if ! update_frontend; then
+    warn "The WiredFE update failed (see above); the previous build, if any, stays."
+  fi
 }
 
 setup_database() {
@@ -563,7 +757,29 @@ server {
     proxy_set_header Upgrade \$http_upgrade;
     proxy_set_header Connection \$wired_be_connection;
 EOF
-      cat <<EOF
+      if [[ $WIRED_FRONTEND == yes && -f $FE_DIR/index.html ]]; then
+        cat <<EOF
+    # WiredFE (WIRED_FRONTEND, see build_frontend) at \`/\`: served in place,
+    # never redirected, so peers that scrape it for an icon find the absolute
+    # icon URL install_frontend wrote. try_files keeps the request in this
+    # location instead of re-matching /index.html.
+    location = / {
+        root $FE_DIR;
+        try_files /index.html =404;
+        add_header Cache-Control no-cache always;
+        add_header X-Content-Type-Options nosniff always;
+    }
+    # The files the page at \`/\` loads (./wired.<hash>.js, ./images/avi.png);
+    # a path WiredFE has no file for still reaches wired-be.
+    location ~ "^/(wired\\.[^/]+|images/[^/]+)\$" {
+        root $FE_DIR;
+        try_files /\$1 @wired_be;
+        add_header X-Content-Type-Options nosniff always;
+    }
+    location @wired_be { proxy_pass http://wired_be; }
+EOF
+      else
+        cat <<EOF
     # The root page (see write_root_page): served in place, never redirected,
     # so peers that scrape it for an icon find its absolute icon URL. try_files
     # keeps the request in this location instead of re-matching /index.html.
@@ -573,6 +789,7 @@ EOF
         add_header Cache-Control "public, max-age=300";
     }
 EOF
+      fi
       cat <<'EOF'
     location /api/v1/streaming {
         proxy_pass http://wired_be;
@@ -724,6 +941,7 @@ main() {
   install_packages
   ensure_users
   build
+  build_frontend
   setup_database
   install_favicon
   write_config

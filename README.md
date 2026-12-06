@@ -351,6 +351,21 @@ send browsers on to that URL. `WIRED_FAVICON=<path of an icon file>` is copied
 to `/etc/wired-be/favicon.<ext>` and set as `FAVICON_PATH`; without it the
 backend serves its generated default icon.
 
+`WIRED_FRONTEND=yes` serves [WiredFE](https://github.com/TheStranjer/wired-fe)
+at `/` instead. Every run fetches `WIRED_FRONTEND_REF` (default `master`) of
+`WIRED_FRONTEND_REPO`, builds it under the unprivileged build user with the
+Node.js and pnpm versions the checkout pins (Node.js from nodejs.org, checked
+against its `SHASUMS256.txt`; pnpm from npm), and installs `dist/` in
+`/var/www/wired-fe`. The build config is `WIRED_FRONTEND_CONFIG` (a
+`wired.config.json` on the server), or by default one fixed to
+`WIRED_BASE_URL`. The page's icon link is rewritten to the same absolute
+`favicon.ico` URL for peers. A commit already built with the same config is
+not rebuilt (`WIRED_FORCE_FRONTEND_BUILD=yes` forces it), and a failed
+frontend build only warns: the previous build, or else the root page, stays.
+Only `/` and the files it loads are WiredFE; wired-be still sends sign-in,
+registration and password-reset pages to `WIRED_FRONTEND_BASE_URL`, so point
+that at a host that serves WiredFE's pages for them.
+
 To spare a small server the compile, build the binary elsewhere in
 [`scripts/installers/ubuntu-2604.Dockerfile`](scripts/installers/ubuntu-2604.Dockerfile),
 which matches the release's libraries, copy it over and run
