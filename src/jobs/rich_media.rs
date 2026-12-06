@@ -116,17 +116,42 @@ pub async fn schedule_fetch(state: &AppState, row: &Status) {
 /// made from.
 ///
 /// Anchors whose class list contains `mention` or `hashtag` are links to
-/// accounts and tags, not pages, and are skipped; so is every `href` that
-/// is not an absolute `http(s)` URL (relative references, `mailto:` and the
-/// like). Of what is left the first in document order wins: a status shows
-/// one card, the one describing the first page it links.
+/// accounts and tags, not pages, and are skipped; so is every anchor inside
+/// an element whose class list contains `quote-inline` (the "RE: <link>"
+/// fallback of a quote post: Mastodon writes a `p`, Pleroma and Akkoma a
+/// `span`), and every `href` that is not an absolute `http(s)` URL
+/// (relative references, `mailto:` and the like). Of what is left the first
+/// in document order wins: a status shows one card, the one describing the
+/// first page it links.
 #[must_use]
 pub fn first_link(content_html: &str) -> Option<String> {
-    let selector = Selector::parse("a[href]").ok()?;
+    page_links(content_html).into_iter().next()
+}
+
+/// Every eligible link of `content_html` in document order, the list
+/// [`first_link`] takes its head from.
+fn page_links(content_html: &str) -> Vec<String> {
+    let Ok(selector) = Selector::parse("a[href]") else {
+        return Vec::new();
+    };
     Html::parse_document(content_html)
         .select(&selector)
-        .filter(|anchor| !social_anchor(anchor))
-        .find_map(|anchor| absolute_http(anchor.attr("href")))
+        .filter(|anchor| !social_anchor(anchor) && !in_quote_fallback(anchor))
+        .filter_map(|anchor| absolute_http(anchor.attr("href")))
+        .collect()
+}
+
+/// Whether the anchor sits inside a `quote-inline` element: some ancestor's
+/// `class` token list contains `quote-inline`, whatever the tag.
+fn in_quote_fallback(anchor: &ElementRef<'_>) -> bool {
+    anchor
+        .ancestors()
+        .filter_map(ElementRef::wrap)
+        .any(|ancestor| {
+            ancestor
+                .attr("class")
+                .is_some_and(|classes| classes.split_whitespace().any(|c| c == "quote-inline"))
+        })
 }
 
 /// Whether an anchor is a mention or hashtag link rather than a page link:
@@ -176,11 +201,18 @@ const fn card_wanted(row: &Status, config: &Config) -> bool {
 /// The URL `row`'s card is fetched from, `None` when nothing about the row
 /// asks for a fetch: the gate refuses it, its content holds no eligible
 /// `http(s)` link, or the link's host is on the ignore list.
-fn card_url(row: &Status, config: &Config) -> Option<String> {
+///
+/// `quoted` is the status `row` quotes, if any: a link equal to its `uri`
+/// or `url` is the quote's own fallback, never a card.
+fn card_url(row: &Status, quoted: Option<&Status>, config: &Config) -> Option<String> {
     if !card_wanted(row, config) {
         return None;
     }
-    let url = first_link(&row.content)?;
+    let url = page_links(&row.content).into_iter().find(|link| {
+        quoted.is_none_or(|original| {
+            link != &original.uri && original.url.as_deref() != Some(link.as_str())
+        })
+    })?;
     (!host_ignored(config, &url)).then_some(url)
 }
 
@@ -224,7 +256,13 @@ async fn fetch_one(state: &AppState, status_id: Uuid) -> Result<(), JobError> {
             "rich media fetch names status {status_id}, which is not stored"
         )));
     };
-    let Some(url) = card_url(&row, &state.config) else {
+    let quoted = match row.quote_of_id {
+        Some(quoted_id) => status::get_by_id(&state.db, quoted_id)
+            .await
+            .map_err(|err| retry(PASS_JOB, &err))?,
+        None => None,
+    };
+    let Some(url) = card_url(&row, quoted.as_ref(), &state.config) else {
         return Ok(());
     };
     let cached = link_card::get(&state.db, &url)
@@ -275,6 +313,9 @@ async fn store_and_link(
         .map_err(|err| retry(PASS_JOB, &err))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod quote_tests;
 
 #[cfg(test)]
 mod tests {
