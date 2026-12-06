@@ -1,6 +1,8 @@
 //! Tests of the count refresh: what it stores, what it leaves alone, the
 //! job that runs it and the inline refresh a single-account read makes.
 
+mod hidden;
+
 use std::{
     collections::HashMap,
     sync::{
@@ -11,7 +13,7 @@ use std::{
 
 use axum::{
     Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse as _, Response},
     routing::get,
@@ -19,7 +21,7 @@ use axum::{
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
-use super::*;
+use super::{collection::count_of, *};
 use crate::{
     config::Config,
     federation::fetch_actor::ACTOR_ACCEPT,
@@ -45,8 +47,10 @@ const FIRST_ATTEMPT: AttemptInfo = AttemptInfo {
 /// The mock origin's collections and what it saw of the requests.
 #[derive(Clone)]
 struct Peer {
-    /// The answer per collection name (`followers`, `following`, `outbox`);
-    /// a collection with no entry answers 404.
+    /// The answer per collection name (`followers`, `following`, `outbox`),
+    /// or per `name?page=1` for the first page of a collection; a request
+    /// with no entry answers 404. `{origin}` in a body stands for the
+    /// origin the request came to.
     replies: Arc<HashMap<&'static str, Reply>>,
     /// Requests answered.
     hits: Arc<AtomicUsize>,
@@ -95,6 +99,7 @@ fn busy_account() -> Vec<(&'static str, Reply)> {
 async fn collection(
     State(peer): State<Peer>,
     Path(name): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
     let _hits = peer.hits.fetch_add(1, Ordering::SeqCst);
@@ -107,11 +112,20 @@ async fn collection(
     if accept == Some(ACTOR_ACCEPT) {
         let _accepting = peer.accepting.fetch_add(1, Ordering::SeqCst);
     }
-    match peer.replies.get(name.as_str()) {
+    let key = match query.get("page") {
+        Some(page) => format!("{name}?page={page}"),
+        None => name,
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    match peer.replies.get(key.as_str()) {
         Some((status, body)) => (
             *status,
             [(header::CONTENT_TYPE, "application/activity+json")],
-            body.to_string(),
+            body.to_string()
+                .replace("{origin}", &format!("http://{host}")),
         )
             .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
@@ -321,6 +335,7 @@ async fn an_absent_collection_clears_the_count_it_had() {
         followers: Some(10),
         following: Some(20),
         statuses: Some(30),
+        ..RemoteCounts::default()
     };
     set_remote_counts(&pool, fixture.user.id, earlier)
         .await
@@ -500,6 +515,7 @@ async fn with_earlier_counts(fixture: &Fixture) -> User {
         followers: Some(10),
         following: Some(20),
         statuses: Some(30),
+        ..RemoteCounts::default()
     };
     set_remote_counts(&fixture.state.db, fixture.user.id, earlier)
         .await
