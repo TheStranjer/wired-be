@@ -26,6 +26,16 @@
 //! window still deliver, giving a flaky peer a retry cycle before the whole
 //! instance stops talking to it.
 //!
+//! The `lookup_failures`, `lookup_retry_at` and `lookup_probing_since`
+//! columns are a second, independent ledger: the backoff of *search
+//! lookups* against a host that does not answer (see the `lookup_backoff`
+//! submodule's functions, re-exported here: [`lookup_backed_off_until`],
+//! [`record_lookup_failure`], [`record_lookup_success`] and
+//! [`claim_lookup_probe`]). After failure *n* the host is not looked up
+//! until `now + 60 s x 2^(n-1)`, with no ceiling beyond overflow protection;
+//! any sign of life clears it, and [`set_reachable`] does so for every
+//! caller that already reports one.
+//!
 //! The `favicon`, `favicon_updated_at` and `metadata_updated_at` columns are
 //! schema-only in this ticket series: no favicon or node-metadata fetching is
 //! specified yet, so nothing here writes them
@@ -46,6 +56,13 @@ use futures::future::BoxFuture;
 use sqlx::PgPool;
 
 use crate::{error::AppResult, models::relay};
+
+mod lookup_backoff;
+
+pub use self::lookup_backoff::{
+    BACKOFF_BASE_SECS, MAX_DOUBLINGS, backoff_delay, backoff_until, claim_lookup_probe,
+    lookup_backed_off_until, record_lookup_failure, record_lookup_success,
+};
 
 /// [`is_host_unreachable`]: the one fact the publisher needs, asked as an
 /// existence check so an unmarked or never-seen host costs a `false` and not
@@ -73,9 +90,12 @@ const SET_UNREACHABLE_SQL: &str = "INSERT INTO instances (host, unreachable_sinc
                                                                  EXCLUDED.unreachable_since), \
                                    updated_at = now()";
 
-/// [`set_reachable`]: the mark alone is cleared, and an `UPDATE` that matches
-/// no row is the database's own no-op — a host with no row never had a mark.
+/// [`set_reachable`]: the mark and the search-lookup backoff are cleared in
+/// the one statement, and an `UPDATE` that matches no row is the database's
+/// own no-op — a host with no row never had either.
 const SET_REACHABLE_SQL: &str = "UPDATE instances SET unreachable_since = NULL, \
+                                 lookup_failures = 0, lookup_retry_at = NULL, \
+                                 lookup_probing_since = NULL, \
                                  updated_at = now() WHERE host = $1";
 
 /// [`list_unreachable`]: the marked hosts, oldest mark first, so a ledger
@@ -161,6 +181,10 @@ pub async fn set_unreachable(pool: &PgPool, host: &str, since: DateTime<Utc>) ->
 
 /// Clears `host`'s unreachable mark: a peer that answered again is a delivery
 /// target again.
+///
+/// The same statement clears the search-lookup backoff (see
+/// [`record_lookup_failure`]): every caller of this function has just seen a
+/// sign of life, and a host that is alive is no longer backed off.
 ///
 /// A host with no row, and a row carrying no mark, are both a no-op rather
 /// than an error — recovery is told about hosts that may never have been

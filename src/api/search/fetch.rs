@@ -10,7 +10,22 @@
 //! and the lookup keeps running in its own task, so the mirror it stores is
 //! there for the user's next search. The lookup therefore owns its inputs.
 //!
+//! Each lookup also runs behind its host's backoff (the `backoff` child
+//! module). A lookup that ends with *no answer* (a connect error, a DNS or
+//! TLS failure, a timeout or a 5xx) counts a failure against the host the
+//! query names (the handle's domain, or the URL's host); after failure *n*
+//! the host is backed off until `now + 60 s x 2^(n-1)`, with no ceiling. Any
+//! answer below 500, a 404 for an unknown user included, is a sign of life
+//! and clears it. While a host is backed off a search answers `None` at once
+//! without contacting it, logs `host backed off until …` at `debug`, and
+//! starts one background probe of the same lookup when none is running; the
+//! probe is the user's manual retry, and its outcome updates the backoff.
+//! The outcome is recorded by the lookup itself, so one the budget cut off
+//! still counts when it ends.
+//!
 //! [`RESOLVE_BUDGET`]: super::RESOLVE_BUDGET
+
+mod backoff;
 
 use std::time::Duration;
 
@@ -33,9 +48,10 @@ use crate::{
         user::User,
     },
     state::AppState,
-    util::{budget::run_detached, id::parse_id, url::parse_http_url},
+    util::{id::parse_id, url::parse_http_url},
 };
 
+use self::backoff::{Guard, handle_host, is_no_answer, is_no_answer_federation};
 use super::{STATUSES_SEGMENT, USERS_SEGMENT};
 
 /// The handle lookup of a resolving search: [`get_or_fetch_by_acct`] —
@@ -58,7 +74,13 @@ pub(super) async fn fetch_handle(
     let owned_acct = acct.to_owned();
     let lookup =
         Box::pin(async move { lookup_handle(&owned_state, base.as_deref(), &owned_acct).await });
-    match run_detached(&format!("search lookup of {acct}"), budget, lookup).await {
+    let guard = Guard::new(
+        state,
+        handle_host(acct).as_deref(),
+        &format!("search lookup of {acct}"),
+        budget,
+    );
+    match guard.run(is_no_answer, lookup).await {
         Some(Ok(found)) => Some(found),
         Some(Err(err)) => {
             debug!(%err, %acct, "a search could not resolve the handle");
@@ -102,7 +124,13 @@ pub(super) async fn fetch_actor_url(state: &AppState, url: &Url, budget: Duratio
     let owned_url = url.clone();
     let lookup =
         Box::pin(async move { get_or_fetch_by_ap_id(&owned_state, owned_url.as_str()).await });
-    match run_detached(&format!("search actor lookup of {url}"), budget, lookup).await {
+    let guard = Guard::new(
+        state,
+        url.host_str(),
+        &format!("search actor lookup of {url}"),
+        budget,
+    );
+    match guard.run(is_no_answer, lookup).await {
         Some(Ok(found)) => Some(found),
         Some(Err(err)) => {
             debug!(%err, "a search read a URL as an actor id and found no account");
@@ -136,7 +164,13 @@ pub(super) async fn fetch_status_url(
     let owned_state = state.clone();
     let owned_url = url.clone();
     let lookup = Box::pin(async move { resolve_status(&owned_state, owned_url.as_str()).await });
-    match run_detached(&format!("search status lookup of {url}"), budget, lookup).await {
+    let guard = Guard::new(
+        state,
+        url.host_str(),
+        &format!("search status lookup of {url}"),
+        budget,
+    );
+    match guard.run(is_no_answer_federation, lookup).await {
         Some(Ok(found)) => found,
         Some(Err(err)) => {
             debug!(%err, "a search read a URL as a status and found no post");
