@@ -107,6 +107,22 @@ pub struct Scrobble {
     pub inserted_at: DateTime<Utc>,
 }
 
+/// Lengths below this are seconds: some scrobblers send seconds, and no
+/// listen is under ten seconds long.
+pub const SECONDS_BELOW: i32 = 10_000;
+
+/// A reported `length` in milliseconds: `None` when absent, zero or
+/// negative; read as seconds below [`SECONDS_BELOW`].
+#[must_use]
+pub fn normalize_length(length: Option<i32>) -> Option<i32> {
+    let length = length.filter(|length| *length > 0)?;
+    if length < SECONDS_BELOW {
+        length.checked_mul(1000)
+    } else {
+        Some(length)
+    }
+}
+
 /// What to create: every `scrobbles` column except the `id` [`insert`]
 /// mints, the `user_id` the handler takes from its caller and the
 /// `inserted_at` the database stamps.
@@ -122,7 +138,8 @@ pub struct NewScrobble {
     pub artist: Option<String>,
     /// The album; `None` by default, like the column.
     pub album: Option<String>,
-    /// Length in milliseconds; `None` by default, like the column.
+    /// Length in milliseconds, already through [`normalize_length`]; `None`
+    /// by default, like the column.
     pub length: Option<i32>,
     /// The external link; `None` by default, like the column.
     pub external_link: Option<String>,
@@ -284,6 +301,34 @@ mod tests {
         config::TEST_BASE_URL, error::AppError, models::user::User, pagination::MAX_LIMIT,
         test_fixtures::local_user as user,
     };
+
+    #[test]
+    fn an_absent_zero_or_negative_length_is_unknown() {
+        assert_eq!(normalize_length(None), None, "absent");
+        assert_eq!(normalize_length(Some(0)), None, "zero");
+        assert_eq!(normalize_length(Some(-5)), None, "negative");
+    }
+
+    #[test]
+    fn a_length_below_the_threshold_is_seconds() {
+        assert_eq!(normalize_length(Some(374)), Some(374_000), "6:14");
+        assert_eq!(normalize_length(Some(1)), Some(1_000), "the smallest");
+        assert_eq!(
+            normalize_length(Some(9_999)),
+            Some(9_999_000),
+            "the largest"
+        );
+    }
+
+    #[test]
+    fn a_length_at_or_above_the_threshold_is_milliseconds() {
+        assert_eq!(
+            normalize_length(Some(10_000)),
+            Some(10_000),
+            "the threshold"
+        );
+        assert_eq!(normalize_length(Some(243_000)), Some(243_000), "a song");
+    }
 
     /// A scrobble of `title`, the column defaults otherwise.
     fn titled(title: &str) -> NewScrobble {

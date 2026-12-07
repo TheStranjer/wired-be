@@ -222,6 +222,29 @@ async fn the_audience_decides_the_visibility() {
 }
 
 #[tokio::test]
+async fn a_length_in_seconds_is_stored_as_milliseconds_and_zero_as_null() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let bob = remote_user(&pool, "bob@remote.example", BOB).await;
+    let mut seconds = audio_of(BOB, "seconds");
+    seconds["length"] = json!(374);
+    let mut zero = audio_of(BOB, "zero");
+    zero["length"] = json!(0);
+
+    assert_handled(&run(&pool, &listen_of(BOB, "seconds", seconds), &bob).await);
+    assert_handled(&run(&pool, &listen_of(BOB, "zero", zero), &bob).await);
+
+    let rows = rows_of(&pool, &bob).await;
+    let mut lengths: Vec<Option<i32>> = rows.iter().map(|row| row.length).collect();
+    lengths.sort_unstable();
+    assert_eq!(
+        lengths,
+        [None, Some(374_000)],
+        "374 is seconds and 0 is unknown"
+    );
+}
+
+#[tokio::test]
 async fn a_malformed_audio_is_ignored() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let pool = db.pool().clone();

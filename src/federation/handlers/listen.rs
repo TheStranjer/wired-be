@@ -17,7 +17,8 @@
 //!   name it at least once), its `type` must be `Audio`, its `title` a
 //!   non-blank string (truncated, like `artist` and `album`, to the limits
 //!   the local API enforces), its `length` a non-negative 32-bit integer or
-//!   absent and its `externalLink` an `http(s)` URL within the local limit or
+//!   absent (stored through [`normalize_length`]: zero is `NULL`, under
+//!   10 000 is seconds) and its `externalLink` an `http(s)` URL within the local limit or
 //!   absent. Anything else is ignored, except that the `generator` never
 //!   refuses a listen: its `name`, when it is an object with a non-blank one,
 //!   is stored (truncated) as the app the listen was played in.
@@ -48,6 +49,7 @@ use crate::{
         activitypub_actor,
         scrobble::{
             self, MAX_LINK_CHARS, MAX_SOURCE_CHARS, MAX_TEXT_CHARS, MAX_TITLE_CHARS, NewScrobble,
+            normalize_length,
         },
         user::User,
     },
@@ -232,10 +234,11 @@ fn generator_name(audio: &Value) -> Option<String> {
     (!name.trim().is_empty()).then(|| name.chars().take(MAX_SOURCE_CHARS).collect())
 }
 
-/// The `length` in milliseconds, or `None` when absent.
+/// The `length` in milliseconds, or `None` when absent or zero.
 ///
-/// A non-negative integer that fits the column is kept; anything else refuses
-/// the listen.
+/// A non-negative integer that fits the column is accepted and passed
+/// through [`normalize_length`] (zero is unknown, under 10 000 is seconds);
+/// anything else refuses the listen.
 fn length_of(audio: &Value) -> Result<Option<i32>, &'static str> {
     match audio.get("length") {
         None | Some(Value::Null) => Ok(None),
@@ -243,7 +246,7 @@ fn length_of(audio: &Value) -> Result<Option<i32>, &'static str> {
             .as_i64()
             .and_then(|millis| i32::try_from(millis).ok())
             .filter(|millis| *millis >= 0)
-            .map(Some)
+            .map(|millis| normalize_length(Some(millis)))
             .ok_or("the Audio's length is not a non-negative integer"),
     }
 }
