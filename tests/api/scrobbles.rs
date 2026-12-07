@@ -209,6 +209,22 @@ async fn a_full_scrobble_is_created_and_lists_back() {
 }
 
 #[tokio::test]
+async fn a_length_in_seconds_is_stored_as_milliseconds() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let app = common::test_app(pool.clone());
+    let (_alice, token) = fixture(&pool, "alice", "write").await;
+
+    let created = create_json(&app, &token, json!({"title": "Terra", "length": 374})).await;
+    assert_eq!(created.status, StatusCode::OK, "the scrobble is created");
+    assert_eq!(
+        created.json_value()["length"],
+        374_000,
+        "seconds are stored as milliseconds"
+    );
+}
+
+#[tokio::test]
 async fn a_form_body_creates_the_same_scrobble_and_snake_case_wins() {
     let db = common::test_db().await;
     let pool = db.pool().clone();

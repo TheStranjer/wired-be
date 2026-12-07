@@ -16,7 +16,9 @@
 //!   answers the created [`Scrobble`] with 200, as Pleroma's
 //!   `render("show.json", …)` does. Its parameters (decision 10: through
 //!   [`ApiBody`], so the form spellings work) are `title` (required, at most
-//!   255 characters), `artist`, `album`, `length` in milliseconds,
+//!   255 characters), `artist`, `album`, `length` (milliseconds;
+//!   absent, zero or negative stores `NULL` and a value under 10 000 is read
+//!   as seconds, see [`normalize_length`]),
 //!   `externalLink` — whose `snake_case` spelling `external_link` Pleroma's
 //!   controller folds it into, so both are accepted and the `snake_case` one
 //!   wins —
@@ -64,6 +66,7 @@ use crate::{
     models::{
         scrobble::{
             self, MAX_LINK_CHARS, MAX_SOURCE_CHARS, MAX_TEXT_CHARS, MAX_TITLE_CHARS, NewScrobble,
+            normalize_length,
         },
         status::Visibility,
     },
@@ -213,8 +216,10 @@ struct ScrobbleParams {
     /// The album; `None` stores `NULL`.
     #[serde(default)]
     album: Option<String>,
-    /// Length of the media in milliseconds; `None` stores `NULL`. A [`flex`]
-    /// integer, because a form body spells it `"180000"`.
+    /// Length of the media: milliseconds, except that a value under 10 000
+    /// is seconds; absent, zero or negative stores `NULL` (see
+    /// [`normalize_length`]). A [`flex`] integer, because a form body spells
+    /// it `"180000"`.
     #[serde(default, deserialize_with = "flex::opt_i32")]
     length: Option<i32>,
     /// A URL referencing the media, under the `snake_case` spelling, which wins
@@ -248,7 +253,7 @@ impl ScrobbleParams {
             title: validate_title(self.title)?,
             artist: validate_optional_text("artist", self.artist, MAX_TEXT_CHARS)?,
             album: validate_optional_text("album", self.album, MAX_TEXT_CHARS)?,
-            length: self.length,
+            length: normalize_length(self.length),
             external_link: validate_link(self.external_link.or(self.external_link_camel))?,
             source: validate_optional_text("source", self.source, MAX_SOURCE_CHARS)?,
             visibility: validate_visibility(self.visibility)?,
@@ -491,6 +496,20 @@ mod tests {
         assert_eq!(new.artist.as_deref(), Some("M83"), "the artist");
         assert_eq!(new.album.as_deref(), Some("HURRY UP"), "the album");
         assert_eq!(new.length, Some(243_000), "the length as sent");
+    }
+
+    #[test]
+    fn a_length_in_seconds_is_stored_as_milliseconds() {
+        let new = new_scrobble(json!({"title": "Terra", "length": 374}))
+            .expect("a length in seconds validates");
+        assert_eq!(new.length, Some(374_000), "seconds times a thousand");
+    }
+
+    #[test]
+    fn a_zero_length_is_unknown() {
+        let new =
+            new_scrobble(json!({"title": "Terra", "length": 0})).expect("a zero length validates");
+        assert_eq!(new.length, None, "zero stores NULL");
     }
 
     #[test]
