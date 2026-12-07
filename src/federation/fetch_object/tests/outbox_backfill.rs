@@ -260,6 +260,63 @@ async fn an_inline_first_page_is_read_under_items_or_ordered_items() {
 }
 
 #[tokio::test]
+async fn an_id_less_first_page_is_read() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let state = test_state(pool.clone());
+    let outbox = start(|peer| {
+        let mut page = page_doc(
+            &peer.base,
+            "orderedItems",
+            &[create_item(peer, "one"), create_item(peer, "two")],
+        );
+        let _removed = page.as_object_mut().and_then(|map| map.remove("id"));
+        let root = root_doc(&peer.base, Some(json!(page_url(&peer.base))));
+        (root, Some(page))
+    })
+    .await;
+    let alice = alice_with_outbox(&pool, &outbox.base).await;
+
+    run(&state, alice.id)
+        .await
+        .expect("a page without an id is read");
+
+    for name in ["one", "two"] {
+        assert!(
+            stored(&pool, &outbox.base, name).await.is_some(),
+            "{name} is stored from the id-less page"
+        );
+    }
+    outbox.stop();
+}
+
+#[tokio::test]
+async fn pleromas_empty_page_completes_quietly() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let state = test_state(pool.clone());
+    let outbox = start(|peer| {
+        let page = json!({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            "type": "OrderedCollectionPage",
+            "orderedItems": [],
+        });
+        let root = root_doc(&peer.base, Some(json!(page_url(&peer.base))));
+        (root, Some(page))
+    })
+    .await;
+    let alice = alice_with_outbox(&pool, &outbox.base).await;
+    let before = status_count(&pool).await;
+
+    let result = run(&state, alice.id).await;
+
+    assert!(result.is_ok(), "an empty page completes: {result:?}");
+    assert_eq!(status_count(&pool).await, before, "nothing is stored");
+    assert_eq!(outbox.hits(), 2, "the root and the page were fetched");
+    outbox.stop();
+}
+
+#[tokio::test]
 async fn a_missing_or_malformed_first_stores_nothing_and_completes() {
     for first in [None, Some(json!(42)), Some(json!({ "type": "Nothing" }))] {
         let db = crate::test_db::test_db().await.expect("test database slot");

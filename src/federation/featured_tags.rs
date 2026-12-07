@@ -33,7 +33,7 @@ use crate::{
     config::Config,
     error::AppResult,
     federation::{
-        fetch_actor::{Signer, fetch_actor_json, fetch_signer},
+        fetch_actor::{Signer, containment::ensure_same_host, fetch_document, fetch_signer},
         json::{as_array, value_or_id},
         note,
     },
@@ -67,6 +67,8 @@ const HASHTAG: &str = "Hashtag";
 /// Most items read from one remote collection: far above the ten tags an
 /// account may feature, so a hostile collection cannot make the read grow.
 const MAX_ITEMS: usize = 50;
+/// Cap on one fetched collection document: 1 MiB, as the actor fetch allows.
+const MAX_COLLECTION_BYTES: usize = 1024 * 1024;
 
 /// The `featuredTags` collection of the local account `user`.
 ///
@@ -291,7 +293,10 @@ pub(crate) async fn load_collection(
 
 /// The document `reference` names, fetched when it is on the actor's origin.
 ///
-/// A collection on another host is not the actor's to speak for. `kind`
+/// A collection on another host is not the actor's to speak for, and neither
+/// is a response that left the host it was asked of. The document's own `id`
+/// is not checked, as Mastodon's `fetch_collection_page` does not: Pleroma
+/// omits it on an empty page. The items keep their own origin checks. `kind`
 /// names the collection in the log lines.
 async fn fetch_contained(
     state: &AppState,
@@ -306,7 +311,10 @@ async fn fetch_contained(
         debug!(%url, actor = %actor_id, collection = kind.label(), "an actor's collection on another origin");
         return None;
     }
-    match fetch_actor_json(&state.http_client, &url, signer).await {
+    let fetched = fetch_document(&state.http_client, &url, signer, MAX_COLLECTION_BYTES)
+        .await
+        .and_then(|(document, served)| ensure_same_host(&url, &served).map(|()| document));
+    match fetched {
         Ok(document) => Some(document),
         Err(err) => {
             warn!(%err, %url, collection = kind.label(), "could not fetch the actor's collection");

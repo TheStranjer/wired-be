@@ -1,8 +1,8 @@
 //! Tests of the featured-tags collection: the document a local account
 //! serves, the item reader, and the sync a remote actor refresh runs.
 
-use axum::{Router, extract::State, response::IntoResponse as _, routing::get};
-use reqwest::header::CONTENT_TYPE;
+use axum::{Router, extract::State, http::StatusCode, response::IntoResponse as _, routing::get};
+use reqwest::header::{CONTENT_TYPE, LOCATION};
 
 use super::*;
 use crate::{
@@ -110,6 +110,11 @@ struct Peer {
     advertised: Option<String>,
     /// Whether the actor document says `"suspended": true`.
     suspended: bool,
+    /// Whether the collection document leaves out its `id`, as Pleroma does
+    /// on an empty page.
+    id_less: bool,
+    /// Where the collection route redirects to, when it does.
+    redirect_to: Option<String>,
 }
 
 /// A body labelled as `ActivityPub` JSON.
@@ -152,6 +157,9 @@ async fn actor(State(peer): State<Peer>) -> axum::response::Response {
 
 /// The peer's collection, Mastodon's shape.
 async fn collection(State(peer): State<Peer>) -> axum::response::Response {
+    if let Some(location) = &peer.redirect_to {
+        return (StatusCode::FOUND, [(LOCATION, location.clone())]).into_response();
+    }
     let id = format!("{}/users/alice/collections/tags", peer.base);
     let items: Vec<Value> = peer
         .tags
@@ -164,7 +172,11 @@ async fn collection(State(peer): State<Peer>) -> axum::response::Response {
             })
         })
         .collect();
-    activity(&json!({"id": id, "type": "Collection", "totalItems": items.len(), "items": items}))
+    let mut document = json!({"type": "Collection", "totalItems": items.len(), "items": items});
+    if !peer.id_less {
+        document["id"] = json!(id);
+    }
+    activity(&document)
 }
 
 /// The state under test: loopback-capable client over `pool`.
@@ -192,14 +204,22 @@ async fn refresh_as(
     tags: Vec<&'static str>,
     suspended: bool,
 ) -> (User, tokio::task::JoinHandle<()>) {
-    let listener = bind().await;
-    let base = origin(&listener);
     let peer = Peer {
-        base: base.clone(),
+        base: String::new(),
         tags,
         advertised: advertised.map(str::to_owned),
         suspended,
+        id_less: false,
+        redirect_to: None,
     };
+    refresh_peer(state, peer).await
+}
+
+/// Serves `peer` on a fresh loopback origin and fetches its actor.
+async fn refresh_peer(state: &AppState, mut peer: Peer) -> (User, tokio::task::JoinHandle<()>) {
+    let listener = bind().await;
+    let base = origin(&listener);
+    peer.base.clone_from(&base);
     let server = spawn(
         listener,
         Router::new()
@@ -427,6 +447,71 @@ async fn an_unreadable_or_foreign_collection_keeps_the_stored_tags() {
         featured_names(&state.db, remote.id).await,
         ["kept"],
         "a 404 and a collection on another origin changed nothing"
+    );
+}
+
+#[tokio::test]
+async fn an_id_less_collection_is_read() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = state(db.pool().clone());
+    let peer = Peer {
+        base: String::new(),
+        tags: vec!["fedlab", "Rust"],
+        advertised: Some("/users/alice/collections/tags".to_owned()),
+        suspended: false,
+        id_less: true,
+        redirect_to: None,
+    };
+
+    let (user, server) = refresh_peer(&state, peer).await;
+    run_queued(&state).await;
+    server.abort();
+
+    assert_eq!(
+        featured_names(&state.db, user.id).await,
+        ["fedlab", "Rust"],
+        "a collection without an id is read"
+    );
+}
+
+#[tokio::test]
+async fn a_collection_redirected_to_another_host_is_refused() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let state = state(db.pool().clone());
+    let listener = bind().await;
+    let attacker_base = origin(&listener);
+    let attacker = spawn(
+        listener,
+        Router::new()
+            .route("/users/alice/collections/tags", get(collection))
+            .with_state(Peer {
+                base: attacker_base.clone(),
+                tags: vec!["evil"],
+                advertised: None,
+                suspended: false,
+                id_less: true,
+                redirect_to: None,
+            }),
+    );
+    let peer = Peer {
+        base: String::new(),
+        tags: vec!["unused"],
+        advertised: Some("/users/alice/collections/tags".to_owned()),
+        suspended: false,
+        id_less: true,
+        redirect_to: Some(format!("{attacker_base}/users/alice/collections/tags")),
+    };
+    let (user, server) = refresh_peer(&state, peer).await;
+    feature_named(&state.db, user.id, "kept").await;
+
+    run_queued(&state).await;
+    server.abort();
+    attacker.abort();
+
+    assert_eq!(
+        featured_names(&state.db, user.id).await,
+        ["kept"],
+        "a body served from another host changed nothing"
     );
 }
 
