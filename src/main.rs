@@ -1,5 +1,5 @@
 //! Program entry point: parse the command line, then either serve or run
-//! an account command (`create-admin`, `create-user`). Logic lives in
+//! an account command (`create-admin`, `create-user`, `reset-link`). Logic lives in
 //! [`wired_be::cli`] and the library so the binary stays a thin dispatch.
 
 use std::{error::Error, io::Write as _, sync::Arc};
@@ -97,6 +97,24 @@ async fn run_create_user(args: cli::CreateUserArgs) -> Result<(), Box<dyn Error 
     Ok(())
 }
 
+/// The `reset-link` command: connect, issue a reset token for a local
+/// account and print its frontend link to standard output.
+///
+/// The link is a live credential: only standard output sees it, never the
+/// log or an error message.
+///
+/// # Errors
+///
+/// The configuration, connection, migration, lookup or output failure
+/// that stopped the command.
+async fn run_reset_link(args: cli::ResetLinkArgs) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let state = connect_state().await?;
+    let link = cli::reset_link(&state, &args.target).await?;
+    info!(target = %args.target, "password reset link issued");
+    print_stdout(&format!("{link}\n"))?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     // A `.env` file is optional; real environment variables take precedence.
@@ -106,11 +124,15 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         return Err(err.into());
     }
     let command = cli::parse_args(&arguments())?;
-    init_tracing(matches!(command, Command::CreateUser(_)));
+    init_tracing(matches!(
+        command,
+        Command::CreateUser(_) | Command::ResetLink(_)
+    ));
     match command {
         Command::Serve => serve(Config::from_env()?).await?,
         Command::CreateAdmin(args) => run_create_admin(args).await?,
         Command::CreateUser(args) => run_create_user(args).await?,
+        Command::ResetLink(args) => run_reset_link(args).await?,
         Command::Help(text) => print_stdout(text)?,
     }
     Ok(())

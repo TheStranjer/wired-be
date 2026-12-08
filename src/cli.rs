@@ -17,17 +17,22 @@
 //! `create-user` creates an ordinary (non-admin) account the same way. Its
 //! password comes from standard input with `--password-stdin`; without the
 //! flag a random one is generated and printed once to standard output.
+//!
+//! `reset-link` issues a password reset token for a local account and
+//! prints the frontend reset link to standard output, sending no email.
 
 mod account;
 mod create_admin;
 mod create_user;
 mod flags;
+mod reset_link;
 
 pub use create_admin::{CREATE_ADMIN_USAGE, CreateAdminArgs, create_admin};
 pub use create_user::{
     CREATE_USER_USAGE, CreateUserArgs, PasswordSource, create_user, generated_password,
     resolve_password,
 };
+pub use reset_link::{RESET_LINK_USAGE, ResetLinkArgs, reset_link};
 
 /// The top-level help text, printed by `wired-be --help`.
 pub const USAGE: &str = "\
@@ -42,6 +47,7 @@ COMMANDS:
     create-admin    Create a local account and grant it the admin role
     create-user     Create an ordinary local account, with a password
                     from stdin or a generated one printed to stdout
+    reset-link      Print a password reset link for a local account
 
 OPTIONS:
     -h, --help      Print this help
@@ -61,6 +67,8 @@ pub enum Command {
     CreateAdmin(CreateAdminArgs),
     /// Create an ordinary account from these flags.
     CreateUser(CreateUserArgs),
+    /// Print a password reset link for a local account.
+    ResetLink(ResetLinkArgs),
     /// Print this text and exit successfully: `-h` or `--help`.
     Help(&'static str),
 }
@@ -73,7 +81,7 @@ pub enum Command {
 ///
 /// A human-readable message for an unknown command or flag, a repeated or
 /// valueless flag, or a missing required part of `create-admin` or
-/// `create-user`.
+/// `create-user`, or a missing or surplus `reset-link` target.
 pub fn parse_args(args: &[String]) -> Result<Command, String> {
     let Some((first, rest)) = args.split_first() else {
         return Ok(Command::Serve);
@@ -82,6 +90,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         "serve" => parse_serve(rest),
         "create-admin" => create_admin::parse_create_admin(rest),
         "create-user" => create_user::parse_create_user(rest),
+        "reset-link" => reset_link::parse_reset_link(rest),
         "-h" | "--help" => Ok(Command::Help(USAGE)),
         other => Err(format!("unknown command `{other}`\n\n{USAGE}")),
     }
