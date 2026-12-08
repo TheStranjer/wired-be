@@ -430,6 +430,23 @@ From there the admin API mints more staff: `POST /api/v1/pleroma/admin/users`
 creates accounts through the same bypass, and the permission-group routes
 grant or revoke `admin` and `moderator`.
 
+### Creating an ordinary account
+
+`wired-be create-user` creates a local account with no staff role, through
+the same registration path and with the same bypasses (email-confirmed and
+approved on arrival). The password either arrives on standard input with
+`--password-stdin`, or, when the flag is absent, is generated at random and
+printed once to standard output:
+
+```sh
+echo 'their-password' | wired-be create-user --nickname bob --email bob@example.org --password-stdin
+pw=$(wired-be create-user --nickname bob --email bob@example.org)   # generated, printed once
+```
+
+A generated password is at least 24 characters (more when `MIN_PASSWORD_LENGTH`
+is larger) from `A-Za-z0-9-_`; this command logs to standard error, so the
+capture holds exactly the password. `wired-be create-user --help` prints the contract.
+
 ## Moderation filters (MRF)
 
 Every activity this instance receives or is about to send runs the policy
@@ -752,6 +769,7 @@ Routes Pleroma has and Wired deliberately does not:
 cp .env.example .env   # then edit DATABASE_URL
 cargo run              # wired-be (= `wired-be serve`): HTTP server + job worker + scheduler on BIND_ADDR
 cargo run -- create-admin --nickname alice --email alice@example.org --password-stdin
+cargo run -- create-user --nickname bob --email bob@example.org   # prints a generated password
 cargo test             # the whole suite; `--test config_docs` alone is the config guard
 cargo clippy --all-targets --all-features
 cargo fmt

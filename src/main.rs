@@ -1,6 +1,6 @@
 //! Program entry point: parse the command line, then either serve or run
-//! the `create-admin` bootstrap. Logic lives in [`wired_be::cli`] and the
-//! library so the binary stays a thin dispatch.
+//! an account command (`create-admin`, `create-user`). Logic lives in
+//! [`wired_be::cli`] and the library so the binary stays a thin dispatch.
 
 use std::{error::Error, io::Write as _, sync::Arc};
 
@@ -15,9 +15,17 @@ use wired_be::{
 };
 
 /// Installs a `tracing-subscriber` formatter filtered by `RUST_LOG`, defaulting to `info`.
-fn init_tracing() {
+///
+/// With `to_stderr` the log goes to standard error, leaving standard
+/// output to the command's own result (a generated password).
+fn init_tracing(to_stderr: bool) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    if to_stderr {
+        builder.with_writer(std::io::stderr).init();
+    } else {
+        builder.init();
+    }
 }
 
 /// Reads the process arguments (without the program name).
@@ -25,8 +33,9 @@ fn arguments() -> Vec<String> {
     std::env::args().skip(1).collect()
 }
 
-/// Writes `text` to standard output; the help texts are the only
-/// stdout this CLI produces, everything else rides on `tracing`.
+/// Writes `text` to standard output; the help texts and a generated
+/// password are the only stdout this CLI produces, everything else rides
+/// on `tracing`.
 ///
 /// # Errors
 ///
@@ -38,24 +47,53 @@ fn print_stdout(text: &str) -> Result<(), std::io::Error> {
     sink.flush().map(drop)
 }
 
-/// The `create-admin` command: connect with the environment's
-/// configuration, apply pending migrations (the same way [`serve`] does,
-/// so the command works on a fresh database), read the password from
-/// standard input and run [`cli::create_admin`]. The created account is
-/// written to the log; nothing else is printed.
+/// Connects with the environment's configuration and applies pending
+/// migrations (the same way [`serve`] does, so the account commands work
+/// on a fresh database).
+///
+/// # Errors
+///
+/// The configuration, connection or migration failure.
+async fn connect_state() -> Result<AppState, Box<dyn Error + Send + Sync>> {
+    let config = Arc::new(Config::from_env()?);
+    let db = PgPoolOptions::new().connect(&config.database_url).await?;
+    run_migrations(&db).await?;
+    Ok(AppState::new(db, config))
+}
+
+/// The `create-admin` command: connect, read the password from standard
+/// input and run [`cli::create_admin`]. The created account is written to
+/// the log; nothing else is printed.
 ///
 /// # Errors
 ///
 /// The configuration, connection, migration, stdin or creation failure
 /// that stopped the bootstrap.
 async fn run_create_admin(args: cli::CreateAdminArgs) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let config = Arc::new(Config::from_env()?);
-    let db = PgPoolOptions::new().connect(&config.database_url).await?;
-    run_migrations(&db).await?;
+    let state = connect_state().await?;
     let password = cli::read_password_from_stdin()?;
-    let state = AppState::new(db, config);
     let user = cli::create_admin(&state, &args, &password).await?;
     info!(nickname = %user.nickname, %user.id, "admin account created");
+    Ok(())
+}
+
+/// The `create-user` command: connect, resolve the password (standard
+/// input, or a generated one) and run [`cli::create_user`]. A generated
+/// password is printed to standard output once, and only then; the log
+/// never sees it.
+///
+/// # Errors
+///
+/// The configuration, connection, migration, stdin, creation or output
+/// failure that stopped the command.
+async fn run_create_user(args: cli::CreateUserArgs) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let state = connect_state().await?;
+    let password = cli::resolve_password(&state, args.password)?;
+    let user = cli::create_user(&state, &args, &password).await?;
+    info!(nickname = %user.nickname, %user.id, "user account created");
+    if args.password == cli::PasswordSource::Generated {
+        print_stdout(&format!("{password}\n"))?;
+    }
     Ok(())
 }
 
@@ -67,10 +105,12 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     {
         return Err(err.into());
     }
-    init_tracing();
-    match cli::parse_args(&arguments())? {
+    let command = cli::parse_args(&arguments())?;
+    init_tracing(matches!(command, Command::CreateUser(_)));
+    match command {
         Command::Serve => serve(Config::from_env()?).await?,
         Command::CreateAdmin(args) => run_create_admin(args).await?,
+        Command::CreateUser(args) => run_create_user(args).await?,
         Command::Help(text) => print_stdout(text)?,
     }
     Ok(())
