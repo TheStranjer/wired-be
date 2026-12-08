@@ -175,8 +175,8 @@ mod chat_federation_out;
 /// The chat API over HTTP (`/api/v1/pleroma/chats` and its v2 twin).
 mod chats;
 
-/// The `create-admin` CLI function against the database (its argument
-/// parser is unit-tested in `src/cli.rs`).
+/// The `create-admin` and `create-user` CLI functions against the database
+/// (their argument parsers are unit-tested in `src/cli/`).
 mod cli;
 
 /// The `ActivityPub` collections over HTTP: outbox, followers, following,
