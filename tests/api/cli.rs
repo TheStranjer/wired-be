@@ -20,6 +20,8 @@ use wired_be::{
 
 use crate::common;
 
+mod reset_link;
+
 /// The arguments of the command line the ticket documents, in one place.
 fn admin_args() -> CreateAdminArgs {
     CreateAdminArgs {

@@ -447,6 +447,20 @@ A generated password is at least 24 characters (more when `MIN_PASSWORD_LENGTH`
 is larger) from `A-Za-z0-9-_`; this command logs to standard error, so the
 capture holds exactly the password. `wired-be create-user --help` prints the contract.
 
+### Printing a password reset link
+
+```sh
+wired-be reset-link alice     # prints https://<frontend>/password_reset/<token>
+```
+
+The command issues a password reset token, the same kind the admin API's
+`GET /api/v1/pleroma/admin/users/{nickname}/password_reset` mints, and prints
+the frontend link (`FRONTEND_BASE_URL`, defaulting to `BASE_URL`) to standard
+output, so `link=$(wired-be reset-link alice)` captures exactly the link. It
+sends no email. The link stays valid until it is used or expires
+(`PASSWORD_RESET_TTL_SECS`), so hand it to the account's owner privately. It
+works by nickname or id, for local accounts only.
+
 ## Moderation filters (MRF)
 
 Every activity this instance receives or is about to send runs the policy
@@ -770,6 +784,7 @@ cp .env.example .env   # then edit DATABASE_URL
 cargo run              # wired-be (= `wired-be serve`): HTTP server + job worker + scheduler on BIND_ADDR
 cargo run -- create-admin --nickname alice --email alice@example.org --password-stdin
 cargo run -- create-user --nickname bob --email bob@example.org   # prints a generated password
+cargo run -- reset-link alice                                     # prints a password reset link
 cargo test             # the whole suite; `--test config_docs` alone is the config guard
 cargo clippy --all-targets --all-features
 cargo fmt
