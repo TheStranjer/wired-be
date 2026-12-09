@@ -29,8 +29,9 @@ pub enum InboxAuthError {
     /// The request failed one authentication step; its status and JSON
     /// error body come from the wrapped [`AppError`].
     Rejected(AppError),
-    /// A `Delete` about an actor that answers `410 Gone` to the key
-    /// resolution: accepted so the remote stops retrying, then dropped.
+    /// An activity about an actor this instance does not know, or a gone
+    /// actor's self-`Delete`: accepted so the remote stops retrying, then
+    /// dropped.
     Discarded,
 }
 
@@ -101,7 +102,10 @@ impl fmt::Display for InboxAuthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Rejected(err) => write!(f, "inbox authentication failed: {err}"),
-            Self::Discarded => f.write_str("the Delete of a gone actor was accepted and dropped"),
+            Self::Discarded => f.write_str(
+                "an activity about an actor this instance does not know, \
+                 or a gone actor's self-Delete, was accepted and dropped",
+            ),
         }
     }
 }
