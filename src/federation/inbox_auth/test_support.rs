@@ -211,8 +211,15 @@ async fn status_only(State(status): State<StatusCode>) -> StatusCode {
     status
 }
 
+/// Counts the hit and answers 404: an actor URL that exists nowhere.
+async fn serve_ghost(State(peer): State<Peer>) -> StatusCode {
+    let _hits = peer.hits.fetch_add(1, Ordering::SeqCst);
+    StatusCode::NOT_FOUND
+}
+
 /// A mock peer answering `/users/alice` (actor), `/keys/1` (key
-/// object), `/gone` (410) and `/missing` (404). Routes with different
+/// object), `/ghost` (404, counted), `/gone` (410) and `/missing`
+/// (404). Routes with different
 /// state types get their state erased and the pieces merged, the
 /// pattern the [`crate::federation::fetch_actor`] tests use.
 pub(super) fn peer_app(peer: Peer) -> Router {
@@ -220,6 +227,7 @@ pub(super) fn peer_app(peer: Peer) -> Router {
     Router::new()
         .route("/users/alice", get(serve_actor))
         .route("/users/alice/main-key", get(serve_actor))
+        .route("/ghost", get(serve_ghost))
         .with_state(actor_peer)
         .merge(
             Router::new()

@@ -14,6 +14,10 @@
 //!
 //! 1. the body is read under the hard `INBOX_MAX_BYTES` cap (413), must be
 //!    labelled a JSON `ActivityPub` media type (415) and must parse (400);
+//!    A `Delete` or `Update` whose `actor` and `object` are the same actor
+//!    that no `users` row stores is answered `202 Accepted` and dropped
+//!    here, before any signature is read or anything is fetched: there is
+//!    nothing to delete or update (Mastodon's `skip_unknown_actor_activity`);
 //! 2. a `Signature` header — or the same parameters under
 //!    `Authorization: Signature ...` — must carry parseable parameters, or
 //!    the request must present RFC 9421 `Signature-Input` and `Signature`
@@ -52,7 +56,8 @@
 //!    object's origin before acting (no `LD` signature is read). Every
 //!    other mismatch is 401 `Signature actor does not match activity
 //!    actor`. A `Delete` of an actor that answers `410 Gone` and is about
-//!    itself is answered `202 Accepted` and dropped.
+//!    itself is answered `202 Accepted` and dropped (an actor stored under
+//!    a different key id, since a never-stored one is dropped at step 1).
 //!
 //! Every failure is an [`AppError`], rendered by [`InboxAuthError`]; the
 //! request body is never logged.
@@ -89,6 +94,7 @@ mod rfc9421_tests;
 pub mod signer;
 #[cfg(test)]
 mod test_support;
+mod unknown_actor;
 pub mod verify;
 
 pub use crate::federation::policy::signer_host;
@@ -96,6 +102,7 @@ pub use error::InboxAuthError;
 
 use body::{declares_json_type, parse_json_body, read_limited};
 use signer::resolve_signer;
+use unknown_actor::is_unknown_self_activity;
 use verify::{Containment, require_containment, require_unblocked, verify_signature};
 
 /// 413 body when the inbox body passes the `INBOX_MAX_BYTES` cap.
@@ -214,6 +221,9 @@ async fn authenticate(
     // The digest below covers the original bytes; only the parsed copy is
     // cleaned, since the database cannot store U+0000 in the queued job.
     strip_nul_json(&mut json);
+    if is_unknown_self_activity(state, &json).await? {
+        return Err(InboxAuthError::Discarded);
+    }
     let presented = present_signatures(&parts.headers);
     let target = path_and_query(&parts.uri);
     let mut refusal = None;
