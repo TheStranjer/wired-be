@@ -323,8 +323,9 @@ One process runs four cooperating tasks (`wired_be::serve`):
 - the streaming `NOTIFY` listener, mirroring other processes' events onto
   this instance's WebSocket hub.
 
-`Ctrl-C` shuts all of it down gracefully: the worker stops claiming and
-waits for its in-flight jobs. An operator can also ask for a graceful
+`Ctrl-C` (SIGINT) or SIGTERM, which is what `systemctl stop`/`restart` and
+`docker stop` send, shuts all of it down gracefully: the worker stops claiming
+and waits for its in-flight jobs. An operator can also ask for a graceful
 restart over the admin API (`GET /api/v1/pleroma/admin/need_reboot` says
 whether a restart-requiring config change is pending;
 `POST /api/v1/pleroma/admin/restart` exits the process for its supervisor).
