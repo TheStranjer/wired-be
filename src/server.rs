@@ -1,5 +1,6 @@
 //! The boot path: the embedded [`MIGRATOR`], [`run_migrations`] and the
-//! [`serve`] entry point with its shutdown signal.
+//! [`serve`] entry point with its shutdown signal (SIGINT, SIGTERM or an
+//! admin restart).
 //!
 //! [`serve`] starts the HTTP server, the [`Worker`] job runtime, the
 //! periodic [`scheduler`] and the streaming listener, and builds the
@@ -8,12 +9,13 @@
 //! every existing `wired_be::` path keeps working.
 
 pub mod jobs;
+mod shutdown;
 
 use std::{error::Error, net::SocketAddr, sync::Arc};
 
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio::net::TcpListener;
-use tracing::{error, info};
+use tracing::info;
 
 use crate::{
     app,
@@ -21,10 +23,12 @@ use crate::{
     favicon::Favicon,
     jobs::{Worker, scheduler},
     oauth::frontend_trust::trust_frontend_apps,
-    services::{emoji_packs, instance_actor, runtime_config, vapid},
+    services::{emoji_packs, instance_actor, vapid},
     state::AppState,
     streaming,
 };
+
+use self::shutdown::wait_for_shutdown;
 
 pub use self::jobs::job_registry;
 
@@ -41,9 +45,10 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateE
     MIGRATOR.run(pool).await
 }
 
-/// Starts the HTTP server, the job worker, the periodic scheduler and
-/// the streaming listener, and shuts everything down on ctrl-c or on a
-/// graceful restart requested through the admin API.
+/// Starts the HTTP server, job worker, scheduler and streaming listener.
+///
+/// SIGINT, SIGTERM or a graceful restart requested through the admin API
+/// shuts all of them down.
 ///
 /// Connects to PostgreSQL, applies [`MIGRATOR`], marks the existing
 /// frontend-origin OAuth apps trusted
@@ -53,8 +58,8 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateE
 /// [`crate::services::vapid`]), binds
 /// [`config.bind_addr`](Config::bind_addr), and runs [`app`] together with a
 /// [`Worker`] over [`config`](Config::job_queues)
-/// ([`Config::job_concurrency`] slots at once) until the process is
-/// interrupted. Job handlers are bound in the
+/// ([`Config::job_concurrency`] slots at once) until SIGINT, SIGTERM or an
+/// admin restart. Job handlers are bound in the
 /// [`JobRegistry`](crate::jobs::JobRegistry) this builds:
 /// today the federation delivery job
 /// ([`delivery::KIND_DELIVER`](crate::federation::delivery::KIND_DELIVER)), the
@@ -160,24 +165,6 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
     )
     .0;
     Ok(outcome?)
-}
-
-/// Resolves on the process-wide shutdown signal: the user pressing
-/// ctrl-c, or an admin's `GET /api/v1/pleroma/admin/restart` raising the
-/// graceful-restart flag that [`serve`] waits on here (the ctrl-c path
-/// reused, so both drain everything and the process then exits with code
-/// `0` — the supervisor's cue to start the next boot).
-async fn wait_for_shutdown() {
-    tokio::select! {
-        () = runtime_config::RuntimeConfig::wait_for_restart() => {
-            info!("graceful restart requested; draining");
-        }
-        signal = tokio::signal::ctrl_c() => {
-            if let Err(err) = signal {
-                error!(%err, "cannot listen for ctrl-c; the process must be stopped by signal");
-            }
-        }
-    }
 }
 
 #[cfg(test)]
