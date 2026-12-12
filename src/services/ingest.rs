@@ -57,10 +57,11 @@
 //!    status's own transaction; a `Question`'s poll likewise lands its
 //!    options and the counts the remote reported;
 //! 8. the status itself is inserted with `local = false` and every counter
-//!    at zero — Mastodon-family reblog and favourite counts of remote
-//!    statuses are learned only from the `Announce`es and `Like`s that
-//!    arrive later, never from what the object's own `likes`/`shares`
-//!    happened to say when it was fetched;
+//!    at zero — the counters move only with the `Announce`es and `Like`s
+//!    that arrive later. What the object's own `likes`, `shares` and
+//!    `replies` totals say is stored apart, in the `remote_*_count` columns
+//!    (`record_object_engagement`), both here and whenever a stored
+//!    object's document is seen again;
 //! 9. after the commit, the create path's `after_status_created` hook
 //!    runs over the row exactly as it does for a local post — mention and
 //!    subscriber notifications, the link-card job, DM-thread participation
@@ -102,7 +103,8 @@
 //! The module is a tree, the fold's halves in children: `resolve` keeps the
 //! database- and network-backed reference arms (steps 4 to 6), `write` the
 //! row assembly and the one-transaction write of status, media and poll
-//! (steps 7 and 8), and here the ordering itself — [`ingest_note`] with its
+//! (steps 7 and 8), `engagement` the document's totals, and here the
+//! ordering itself — [`ingest_note`] with its
 //! dedupe read `seen_before`, the unsolicited gate `drops_unsolicited` and
 //! the backfill enqueue `enqueue_backfill`. `test_support` holds the
 //! fixtures the children's unit tests share, and each module's own `tests`
@@ -143,11 +145,14 @@ use crate::{
 #[cfg(doc)]
 use crate::federation::fetch_actor::get_or_fetch_by_ap_id;
 
+pub mod engagement;
 pub mod resolve;
 pub mod write;
 
 #[cfg(test)]
 mod test_support;
+
+pub(crate) use engagement::record_object_engagement;
 
 pub(crate) use self::{
     resolve::{resolve_local_audience, resolve_mentions, upsert_emojis},
@@ -356,6 +361,9 @@ async fn ingest_note_inner(
             FederationError::Permanent("the parsed object carries no uri".to_owned())
         })?;
     if let Some(decision) = seen_before(state, uri).await? {
+        if let IngestOutcome::Existing(row) = &decision {
+            record_object_engagement(state, row, author, object).await;
+        }
         return Ok(decision);
     }
     if !author.is_active.get() {
@@ -389,6 +397,7 @@ async fn ingest_note_inner(
         Written::Created(row, late_quotes) => (*row, late_quotes),
         Written::Raced => return raced_outcome(state, uri).await,
     };
+    record_object_engagement(state, &row, author, object).await;
     if depth.history {
         after_status_backfilled(state, &row).await;
         debug!(status = %row.id, "a remote note was ingested as history");

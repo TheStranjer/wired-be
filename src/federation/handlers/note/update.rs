@@ -105,6 +105,9 @@ async fn fold_edit(
 ) -> Result<Outcome, FederationError> {
     let now = Utc::now();
     let recency = recency(object, stored, now);
+    if recency != Ordering::Less {
+        ingest::record_object_engagement(state, stored, signer, object).await;
+    }
     let followers_url = activitypub_actor::followers_url(&state.db, signer.id)
         .await
         .transient("the signer's followers collection could not be read")?;
@@ -293,6 +296,8 @@ fn update_time(object: &Value, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
 
 #[cfg(test)]
 mod emoji_tests;
+#[cfg(test)]
+mod engagement_tests;
 #[cfg(test)]
 mod quote_policy_tests;
 
