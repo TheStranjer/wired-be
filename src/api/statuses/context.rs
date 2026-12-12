@@ -41,6 +41,7 @@ use crate::{
     auth::MaybeAuthUser,
     entities::{account::JsonBool, status::Status},
     error::AppResult,
+    jobs::connected_refresh,
     models::{
         block, mute,
         status::{self, Status as StatusRow},
@@ -102,9 +103,11 @@ pub(super) async fn get_status_context(
     auth.require_user_scope(READ_STATUSES)?;
     let viewer = auth.0.as_ref();
     let row = status_for_viewer_or_404(&state, viewer, &id).await?;
-    // Opening the thread while signed in keeps a discovered post.
+    // Opening the thread while signed in keeps a discovered post and re-reads
+    // its engagement.
     if viewer.is_some() {
         status::clear_discovery_only(&state.db, row.id).await?;
+        connected_refresh::enqueue_refresh_one(&state.db, &row).await;
     }
     let ancestor_rows = visible_ancestors(&state, viewer, row.id).await?;
     let descendant_rows = visible_descendants(&state, viewer, row.id).await?;

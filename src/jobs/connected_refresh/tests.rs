@@ -216,7 +216,7 @@ impl Rig {
     }
 
     /// When the post is next due, `None` for a post never scheduled.
-    async fn next_refresh(&self, id: Uuid) -> Option<chrono::DateTime<chrono::Utc>> {
+    async fn next_refresh(&self, id: Uuid) -> Option<chrono::DateTime<Utc>> {
         self.rank(id).await.expect("ranked").next_refresh_at
     }
 
@@ -735,6 +735,127 @@ async fn the_handler_reports_the_run() {
         matches!(&failed, Err(crate::jobs::JobError::Retry(detail))
             if detail.starts_with("connected refresh")),
         "a database failure retries: {failed:?}"
+    );
+}
+
+/// The single-post bucket the clock is in now.
+fn bucket_now() -> i64 {
+    Utc::now().timestamp().div_euclid(REFRESH_ONE_BUCKET_SECS)
+}
+
+/// The queue and kind of every stored job.
+async fn queued_jobs(pool: &PgPool) -> Vec<(String, String)> {
+    sqlx::query_as::<_, (String, String)>("SELECT queue, kind FROM jobs")
+        .fetch_all(pool)
+        .await
+        .expect("the jobs read")
+}
+
+/// The stored status `id`.
+async fn stored(rig: &Rig, id: Uuid) -> Status {
+    status::get_by_id(&rig.state.db, id)
+        .await
+        .expect("the status reads")
+        .expect("the status is stored")
+}
+
+/// Two lookups in one bucket queue one job.
+#[tokio::test]
+async fn a_remote_window_post_is_queued_once_per_bucket() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let mut rig = Rig::new(db.pool().clone()).await;
+    let id = rig.status("a").await;
+    let post = stored(&rig, id).await;
+    let before = bucket_now();
+
+    enqueue_refresh_one(&rig.state.db, &post).await;
+    enqueue_refresh_one(&rig.state.db, &post).await;
+
+    let queued = queued_jobs(&rig.state.db).await;
+    // A bucket boundary between the two calls rightly queues a second job.
+    assert!(
+        queued.len() == 1 || bucket_now() != before,
+        "one job per bucket: {queued:?}"
+    );
+    assert_eq!(
+        queued.first(),
+        Some(&(QUEUE_CONNECTED.to_owned(), KIND_REFRESH_ONE.to_owned())),
+        "on the Connected queue"
+    );
+}
+
+/// A local post and one older than the rank window are left alone.
+#[tokio::test]
+async fn local_and_old_posts_are_not_queued() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let mut rig = Rig::new(db.pool().clone()).await;
+    let id = rig.status("a").await;
+    let post = stored(&rig, id).await;
+    let local = Status {
+        local: true,
+        ..post.clone()
+    };
+    let old = Status {
+        inserted_at: Utc::now() - TimeDelta::hours(49),
+        ..post
+    };
+
+    enqueue_refresh_one(&rig.state.db, &local).await;
+    enqueue_refresh_one(&rig.state.db, &old).await;
+
+    assert!(
+        queued_jobs(&rig.state.db).await.is_empty(),
+        "nothing queued"
+    );
+}
+
+/// The single-post job re-reads its post, unless the crawl is disabled.
+#[tokio::test]
+async fn the_handler_refreshes_the_post() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let mut rig = Rig::new(db.pool().clone()).await;
+    let id = rig.status("a").await;
+    rig.mock.serve_note("a", 9, 0);
+    let attempt = AttemptInfo {
+        attempts: 1,
+        max_attempts: 1,
+    };
+    let args = json!({"status_id": id});
+
+    rig.settings(json!({"enabled": false})).await;
+    let idle = handle_refresh_one(rig.state.clone(), attempt, args.clone()).await;
+    assert_eq!(idle, Ok(()), "disabled is a successful run");
+    assert!(rig.mock.hits().is_empty(), "nothing was sent");
+
+    rig.settings(json!({"enabled": true})).await;
+    let ran = handle_refresh_one(rig.state.clone(), attempt, args.clone()).await;
+    assert_eq!(ran, Ok(()), "the re-read succeeds");
+    assert_eq!(rig.totals(id).await.0, Some(9), "the likes are stored");
+
+    let failed = handle_refresh_one(broken_state().await, attempt, args).await;
+    assert!(
+        matches!(&failed, Err(crate::jobs::JobError::Retry(detail))
+            if detail.starts_with("connected single refresh")),
+        "a database failure retries: {failed:?}"
+    );
+    rig.assert_statuses_kept().await;
+}
+
+/// A payload that names no post is discarded.
+#[tokio::test]
+async fn a_bad_payload_is_an_error() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let rig = Rig::new(db.pool().clone()).await;
+    let attempt = AttemptInfo {
+        attempts: 1,
+        max_attempts: 1,
+    };
+
+    let failed = handle_refresh_one(rig.state.clone(), attempt, json!({"status_id": 5})).await;
+
+    assert!(
+        matches!(failed, Err(crate::jobs::JobError::Discard(_))),
+        "a bad payload is discarded: {failed:?}"
     );
 }
 
