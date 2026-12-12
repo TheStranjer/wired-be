@@ -6,3 +6,5 @@
 
 pub mod fetch;
 pub mod load;
+pub mod peer_hosts;
+pub mod peer_priority;
