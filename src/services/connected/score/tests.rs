@@ -1,0 +1,389 @@
+//! Tests for the Connected feed's ranking.
+
+use chrono::TimeDelta;
+use serde_json::json;
+
+use super::*;
+use crate::entities::status::{ConnectedMeta, StatusWired};
+
+/// The fixed time the tests rank at.
+fn now() -> DateTime<Utc> {
+    DateTime::UNIX_EPOCH + TimeDelta::days(20_000)
+}
+
+/// A post of `author` without any engagement or signal, posted [`now`].
+fn candidate(id: u128, author: u128) -> Candidate {
+    Candidate {
+        status_id: Uuid::from_u128(id),
+        author_id: Uuid::from_u128(author),
+        posted_at: now(),
+        likes: 0,
+        reactions: 0,
+        boosts: 0,
+        talk: 0,
+        peer_boost: 0.0,
+        peer_domain: None,
+        reach: Reach::Outside,
+        author_affinity: 0.0,
+        social_proof: 0,
+        tag_affinity: 0.0,
+        best_tag: None,
+        is_new_author: false,
+    }
+}
+
+/// Ranks `candidates` at [`now`] with the default weights and no tight limit.
+fn rank_default(candidates: &[Candidate]) -> Vec<Ranked> {
+    rank(candidates, &Weights::DEFAULT, now(), 50)
+}
+
+/// The placed status ids as numbers.
+fn ids(ranked: &[Ranked]) -> Vec<u128> {
+    ranked.iter().map(|r| r.status_id.as_u128()).collect()
+}
+
+/// The reasons of the only post `candidate` ranks to.
+fn reasons_of(candidate: Candidate) -> Vec<Reason> {
+    rank_default(&[candidate])
+        .pop()
+        .expect("one ranked post")
+        .reasons
+}
+
+/// Ten followed posts and two outside ones, all equally engaged.
+fn mixed_pool() -> Vec<Candidate> {
+    (1..=12)
+        .map(|n| Candidate {
+            likes: 3,
+            reach: if n <= 10 {
+                Reach::Followed
+            } else {
+                Reach::Outside
+            },
+            ..candidate(n, n)
+        })
+        .collect()
+}
+
+/// The one-based slots whose first reason is exploration.
+fn exploration_slots(ranked: &[Ranked]) -> Vec<usize> {
+    ranked
+        .iter()
+        .zip(1..)
+        .filter(|(post, _)| post.reasons.first() == Some(&Reason::Exploration))
+        .map(|(_, slot)| slot)
+        .collect()
+}
+
+/// The decay is HN-style gravity.
+#[test]
+fn decay_follows_gravity() {
+    let fresh = (2.0 * std::f64::consts::SQRT_2).recip();
+    assert!((decay(0.0) - fresh).abs() < 1e-9, "a fresh post");
+    assert!((decay(2.0) - 0.125).abs() < 1e-9, "a two hour old post");
+}
+
+/// A post dated after `now` is treated as brand new.
+#[test]
+fn a_future_post_has_no_age() {
+    let age = age_hours(now() + TimeDelta::hours(1), now());
+    assert!(age.abs() < 1e-9, "the age is never negative");
+}
+
+/// Boosts and talk count double, and talk follows the replies weight.
+#[test]
+fn engagement_weights_boosts_and_talk() {
+    let post = Candidate {
+        likes: 1,
+        reactions: 1,
+        boosts: 1,
+        talk: 1,
+        ..candidate(1, 1)
+    };
+    assert!((engagement(&post, 1.0) - 6.0).abs() < 1e-9, "full replies");
+    assert!((engagement(&post, 0.0) - 4.0).abs() < 1e-9, "no replies");
+}
+
+/// More engagement ranks higher.
+#[test]
+fn a_more_engaged_post_ranks_first() {
+    let quiet = Candidate {
+        likes: 1,
+        ..candidate(1, 1)
+    };
+    let loud = Candidate {
+        likes: 5,
+        ..candidate(2, 2)
+    };
+    assert_eq!(ids(&rank_default(&[quiet, loud])), [2, 1], "loud first");
+}
+
+/// Age decays a post's engagement.
+#[test]
+fn an_older_post_with_equal_engagement_ranks_lower() {
+    let older = Candidate {
+        likes: 5,
+        posted_at: now() - TimeDelta::hours(10),
+        ..candidate(1, 1)
+    };
+    let newer = Candidate {
+        likes: 5,
+        ..candidate(2, 2)
+    };
+    assert_eq!(ids(&rank_default(&[older, newer])), [2, 1], "newer first");
+}
+
+/// Only unfollowed authors are discounted.
+#[test]
+fn followed_authors_escape_the_out_of_network_discount() {
+    let outside = Candidate {
+        likes: 5,
+        ..candidate(1, 1)
+    };
+    let followed = Candidate {
+        likes: 5,
+        reach: Reach::Followed,
+        ..candidate(2, 2)
+    };
+    assert_eq!(
+        ids(&rank_default(&[outside, followed])),
+        [2, 1],
+        "followed first"
+    );
+}
+
+/// A new author outranks an equal established one outside the network.
+#[test]
+fn new_authors_get_a_boost_outside_the_network() {
+    let established = Candidate {
+        likes: 5,
+        reach: Reach::TwoHop,
+        ..candidate(1, 1)
+    };
+    let newcomer = Candidate {
+        likes: 5,
+        reach: Reach::TwoHop,
+        is_new_author: true,
+        ..candidate(2, 2)
+    };
+    assert_eq!(
+        ids(&rank_default(&[established, newcomer])),
+        [2, 1],
+        "newcomer first"
+    );
+}
+
+/// Repeats of an author yield to a weaker post of another.
+#[test]
+fn diversity_spreads_one_authors_posts() {
+    let mut pool: Vec<Candidate> = (1..=3)
+        .map(|n| Candidate {
+            likes: 10,
+            ..candidate(n, 100)
+        })
+        .collect();
+    pool.push(Candidate {
+        likes: 3,
+        ..candidate(4, 200)
+    });
+    assert_eq!(
+        ids(&rank_default(&pool)),
+        [1, 2, 4, 3],
+        "the other author goes before the third repeat"
+    );
+}
+
+/// The repeat discount stops at the floor.
+#[test]
+fn diversity_never_drops_below_the_floor() {
+    assert!((diversity(0) - 1.0).abs() < 1e-9, "no repeat");
+    assert!((diversity(1) - 0.5).abs() < 1e-9, "one repeat");
+    assert!((diversity(5) - DIVERSITY_FLOOR).abs() < 1e-9, "floored");
+    assert!(
+        (diversity(usize::MAX) - DIVERSITY_FLOOR).abs() < 1e-9,
+        "a huge count is floored too"
+    );
+}
+
+/// The default share gives one slot in five to exploration.
+#[test]
+fn every_fifth_slot_is_exploration() {
+    let ranked = rank(&mixed_pool(), &Weights::DEFAULT, now(), 10);
+    assert_eq!(ranked.len(), 10, "the limit is filled");
+    assert_eq!(exploration_slots(&ranked), [5, 10], "fifth and tenth");
+}
+
+/// A zero share never explores.
+#[test]
+fn zero_exploration_places_no_exploration_slot() {
+    let weights = Weights {
+        exploration: 0.0,
+        ..Weights::DEFAULT
+    };
+    let ranked = rank(&mixed_pool(), &weights, now(), 12);
+    assert_eq!(ranked.len(), 12, "everything is placed");
+    assert!(exploration_slots(&ranked).is_empty(), "no exploration");
+}
+
+/// Without outsiders the slots are filled by score.
+#[test]
+fn no_outside_candidates_fills_normally() {
+    let pool: Vec<Candidate> = (1..=6)
+        .map(|n| Candidate {
+            reach: Reach::Followed,
+            ..candidate(n, n)
+        })
+        .collect();
+    let ranked = rank_default(&pool);
+    assert_eq!(ids(&ranked), [1, 2, 3, 4, 5, 6], "all placed in order");
+    assert!(exploration_slots(&ranked).is_empty(), "no exploration");
+}
+
+/// Exploration picks the fastest outsider, not the highest score.
+#[test]
+fn exploration_takes_the_fastest_outsider() {
+    let followed = Candidate {
+        reach: Reach::Followed,
+        author_affinity: 10.0,
+        ..candidate(1, 1)
+    };
+    let liked_author = Candidate {
+        likes: 1,
+        author_affinity: 10.0,
+        ..candidate(2, 2)
+    };
+    let fast = Candidate {
+        likes: 10,
+        ..candidate(3, 3)
+    };
+    let weights = Weights {
+        exploration: 0.5,
+        ..Weights::DEFAULT
+    };
+    let ranked = rank(&[followed, liked_author, fast], &weights, now(), 3);
+    assert_eq!(ids(&ranked), [1, 3, 2], "the fast outsider explores");
+}
+
+/// Only the three strongest reasons are kept, ties in their fixed order.
+#[test]
+fn reasons_are_strongest_first_and_capped_at_three() {
+    let everything = Candidate {
+        likes: 5,
+        reach: Reach::Followed,
+        author_affinity: 10.0,
+        social_proof: 5,
+        tag_affinity: 10.0,
+        best_tag: Some("rust".to_owned()),
+        ..candidate(1, 1)
+    };
+    assert_eq!(
+        reasons_of(everything.clone()),
+        [
+            Reason::Followed,
+            Reason::Affinity,
+            Reason::SocialProof { count: 5 }
+        ],
+        "capped at three"
+    );
+    let weak_affinity = Candidate {
+        author_affinity: 2.0,
+        ..everything
+    };
+    assert_eq!(
+        reasons_of(weak_affinity),
+        [
+            Reason::Followed,
+            Reason::SocialProof { count: 5 },
+            Reason::Tag {
+                tag: "rust".to_owned()
+            }
+        ],
+        "stronger signals first"
+    );
+}
+
+/// A tag signal and a new author are reasons of their own.
+#[test]
+fn tags_and_new_authors_are_reasons() {
+    let post = Candidate {
+        tag_affinity: 5.0,
+        best_tag: Some("rust".to_owned()),
+        is_new_author: true,
+        ..candidate(1, 1)
+    };
+    assert_eq!(
+        reasons_of(post),
+        [
+            Reason::Tag {
+                tag: "rust".to_owned()
+            },
+            Reason::NewAuthor
+        ],
+        "tag then new author"
+    );
+}
+
+/// A velocity set by a peer's trend names the peer.
+#[test]
+fn peer_trending_names_the_peer() {
+    let post = Candidate {
+        peer_boost: 0.8,
+        peer_domain: Some("poster.place".to_owned()),
+        ..candidate(1, 1)
+    };
+    let value = serde_json::to_value(reasons_of(post)).expect("reasons serialize");
+    assert_eq!(
+        value,
+        json!([{"kind": "trending", "domain": "poster.place"}]),
+        "the peer is named"
+    );
+}
+
+/// A velocity set by local engagement names no peer.
+#[test]
+fn local_trending_names_no_domain() {
+    let post = Candidate {
+        likes: 5,
+        peer_boost: 0.1,
+        peer_domain: Some("poster.place".to_owned()),
+        ..candidate(1, 1)
+    };
+    let value = serde_json::to_value(reasons_of(post)).expect("reasons serialize");
+    assert_eq!(
+        value,
+        json!([{"kind": "trending", "domain": null}]),
+        "the domain is null, not absent"
+    );
+}
+
+/// The wire form tags each reason with a `snake_case` kind.
+#[test]
+fn reason_kinds_serialize_snake_case() {
+    let block = StatusWired {
+        connected: ConnectedMeta {
+            reasons: vec![Reason::SocialProof { count: 3 }, Reason::NewAuthor],
+        },
+    };
+    let value = serde_json::to_value(block).expect("the block serializes");
+    assert_eq!(
+        value,
+        json!({"connected": {"reasons": [
+            {"kind": "social_proof", "count": 3},
+            {"kind": "new_author"}
+        ]}}),
+        "snake case kinds"
+    );
+}
+
+/// No more than `limit` posts are placed.
+#[test]
+fn limit_caps_the_result() {
+    let ranked = rank(&mixed_pool(), &Weights::DEFAULT, now(), 3);
+    assert_eq!(ranked.len(), 3, "three posts");
+}
+
+/// No candidates make an empty feed.
+#[test]
+fn an_empty_input_ranks_nothing() {
+    assert!(rank_default(&[]).is_empty(), "nothing to place");
+}

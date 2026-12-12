@@ -2,7 +2,9 @@
 //!
 //! Its jobs run on [`QUEUE_CONNECTED`](crate::jobs::QUEUE_CONNECTED), stand
 //! aside while the process is busy ([`load`]) and fetch from peers under
-//! permits of their own ([`fetch`]).
+//! permits of their own ([`fetch`]). The feed's order is decided by the pure
+//! ranking in [`score`].
 
 pub mod fetch;
 pub mod load;
+pub mod score;
