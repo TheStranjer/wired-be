@@ -183,6 +183,8 @@ mod cli;
 /// featured and an object's replies (`src/federation/collections.rs`).
 mod collections;
 
+/// Which lookups and listings keep a discovery-only post.
+mod connected_discovery_lookups;
 /// `POST /api/v1/wired/timelines/connected/show_less`: asking for less of a
 /// post.
 mod connected_show_less;

@@ -95,7 +95,9 @@
 //!
 //! An [`IngestDepth::discovery()`] object (a Connected background fetch) is a
 //! leaf too, and a row it creates is marked `discovery_only` after step 8
-//! when nothing local is involved.
+//! when nothing local is involved. Every other ingest clears that flag on the
+//! stored row it restates, and on the stored parent and quoted post of a row
+//! it creates.
 //!
 //! [`federator.backfill`]: crate::federation::fetch_object::KIND_BACKFILL
 //! [`federator.quote_backfill`]: crate::federation::fetch_object::KIND_QUOTE_BACKFILL
@@ -392,6 +394,7 @@ async fn ingest_note_inner(
         })?;
     if let Some(decision) = seen_before(state, uri).await? {
         if let IngestOutcome::Existing(row) = &decision {
+            keep_touched(state, depth.provenance, [Some(row.id)]).await?;
             record_object_engagement(state, row, author, object).await;
         }
         return Ok(decision);
@@ -425,29 +428,62 @@ async fn ingest_note_inner(
     }
     let (row, late_quotes) = match write_ingested(state, &new, &parsed).await? {
         Written::Created(row, late_quotes) => (*row, late_quotes),
-        Written::Raced => return raced_outcome(state, uri).await,
+        Written::Raced => return raced_outcome(state, uri, depth.provenance).await,
     };
     record_object_engagement(state, &row, author, object).await;
     mark_discovered(state, row.id, depth.provenance).await;
     if depth.history {
         after_status_backfilled(state, &row).await;
         debug!(status = %row.id, "a remote note was ingested as history");
-        return Ok(IngestOutcome::Created(row));
+    } else {
+        run_delivery_steps(state, &row, parsed.quote_uri.as_deref(), late_quotes, depth).await;
     }
-    after_status_created(state, &row).await;
+    // Last, so a failed write costs the new row none of its hooks.
+    let linked = [row.in_reply_to_id, row.quote_of_id];
+    keep_touched(state, depth.provenance, linked).await?;
+    Ok(IngestOutcome::Created(row))
+}
+
+/// Steps 9, 11 and 12 for a new row that is not history.
+async fn run_delivery_steps(
+    state: &AppState,
+    row: &Status,
+    quote_uri: Option<&str>,
+    late_quotes: Vec<Uuid>,
+    depth: IngestDepth,
+) {
+    after_status_created(state, row).await;
     for quoting_id in late_quotes {
         notify::on_quote_linked(state, quoting_id).await;
     }
-    enqueue_backfill(state, &row, depth.backfill).await;
+    enqueue_backfill(state, row, depth.backfill).await;
     if depth.follow_quotes {
-        enqueue_quote_backfill(state, &row, parsed.quote_uri.as_deref()).await;
+        enqueue_quote_backfill(state, row, quote_uri).await;
     }
     debug!(
         status = %row.id,
         visibility = %row.visibility,
         "a remote note was ingested"
     );
-    Ok(IngestOutcome::Created(row))
+}
+
+/// Clears the discovery-only flag of the stored posts a federated object touches.
+///
+/// A [`Provenance::Discovery`] ingest is no local audience and writes nothing.
+async fn keep_touched<const N: usize>(
+    state: &AppState,
+    provenance: Provenance,
+    ids: [Option<Uuid>; N],
+) -> Result<(), FederationError> {
+    if provenance != Provenance::Federated {
+        return Ok(());
+    }
+    for id in ids.into_iter().flatten() {
+        status::clear_discovery_only(&state.db, id)
+            .await
+            .transient("the discovery flag clear failed")?;
+    }
+    Ok(())
 }
 
 /// Flags the just-created row `id` of a discovery ingest, unless anything local is involved.
@@ -561,11 +597,20 @@ async fn seen_before(
 ///
 /// The concurrent job that stored the object owns its hooks and backfills,
 /// so this attempt runs none and the caller carries on with the stored row
-/// in the same attempt, exactly as for a redelivery.
-async fn raced_outcome(state: &AppState, uri: &str) -> Result<IngestOutcome, FederationError> {
-    seen_before(state, uri).await?.ok_or_else(|| {
+/// in the same attempt, exactly as for a redelivery, its discovery-only flag
+/// cleared unless this attempt was a discovery too.
+async fn raced_outcome(
+    state: &AppState,
+    uri: &str,
+    provenance: Provenance,
+) -> Result<IngestOutcome, FederationError> {
+    let decision = seen_before(state, uri).await?.ok_or_else(|| {
         FederationError::Transient("the raced status vanished before it was read back".to_owned())
-    })
+    })?;
+    if let IngestOutcome::Existing(row) = &decision {
+        keep_touched(state, provenance, [Some(row.id)]).await?;
+    }
+    Ok(decision)
 }
 
 /// Step 10: whether the `ACCEPT_UNSOLICITED_PUBLIC` gate drops this post.

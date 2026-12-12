@@ -171,12 +171,26 @@ pub(super) async fn fetch_status_url(
         budget,
     );
     match guard.run(is_no_answer_federation, lookup).await {
-        Some(Ok(found)) => found,
+        Some(Ok(found)) => {
+            if let Some(row) = &found {
+                keep_found(state, row.id).await;
+            }
+            found
+        }
         Some(Err(err)) => {
             debug!(%err, "a search read a URL as a status and found no post");
             None
         }
         None => None,
+    }
+}
+
+/// Clears the discovery-only flag of the post a search looked up by URL.
+///
+/// A failed write is logged and swallowed: the search still answers the post.
+async fn keep_found(state: &AppState, id: Uuid) {
+    if let Err(err) = status::clear_discovery_only(&state.db, id).await {
+        debug!(%err, status = %id, "the discovery flag clear failed");
     }
 }
 
@@ -217,6 +231,14 @@ fn local_permalink_id(config: &Config, url: &Url) -> Option<Uuid> {
 mod tests {
     use super::*;
     use crate::config::TEST_BASE_URL;
+
+    /// A search answers even when the flag cannot be written.
+    #[tokio::test]
+    async fn a_failed_clear_is_swallowed() {
+        let state = crate::test_support::broken_state().await;
+
+        keep_found(&state, Uuid::now_v7()).await;
+    }
 
     #[test]
     fn only_an_http_url_is_read_as_an_address() {
