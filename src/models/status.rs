@@ -63,6 +63,7 @@
 mod audience;
 mod counters;
 mod delete;
+mod discovery;
 mod new_status;
 mod pages;
 mod quote_approval_policy;
@@ -89,6 +90,7 @@ pub use delete::{
     fetch_expired, insert_tombstone, soft_delete, soft_delete_all_for_user,
     soft_delete_with_reblogs,
 };
+pub use discovery::{clear_discovery_only, clear_discovery_only_for_author, mark_discovery_only};
 pub use new_status::{NewStatus, insert, insert_conn};
 pub use pages::{
     backup_page, outbox_page, public_replies_count, public_replies_page, status_visibility_counts,

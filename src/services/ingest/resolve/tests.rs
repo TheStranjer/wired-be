@@ -15,7 +15,7 @@ use crate::{
     federation::fetch_object::{KIND_QUOTE_BACKFILL, quote_backfill_key},
     models::user::{Flag, NewUser},
     services::ingest::{
-        IngestDepth, IngestOutcome, ingest_note, ingest_note_with,
+        IngestDepth, IngestOutcome, Provenance, ingest_note, ingest_note_with,
         test_support::{app_state, author, note},
     },
 };
@@ -313,6 +313,7 @@ async fn an_object_ingested_for_a_quote_queues_no_quote_fetch() {
         backfill: 0,
         follow_quotes: false,
         history: false,
+        provenance: Provenance::Federated,
     };
     let IngestOutcome::Created(row) = ingest_note_with(
         &state,

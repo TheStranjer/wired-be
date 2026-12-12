@@ -91,6 +91,7 @@ pub use self::{
     },
     resolve::{
         resolve_quoted_status, resolve_status, resolve_status_as_actor, resolve_status_at_depth,
+        resolve_status_for_discovery,
     },
 };
 

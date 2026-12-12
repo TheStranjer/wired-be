@@ -378,3 +378,44 @@ async fn a_status_of_a_rejected_host_is_permanent_and_not_fetched() {
         server.abort();
     }
 }
+
+/// A discovery resolve stores a reply as a flagged leaf.
+#[tokio::test]
+async fn resolve_status_for_discovery_ingests_a_leaf() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let state = test_state(pool.clone());
+    let listener = bind().await;
+    let base = origin(&listener);
+    let peer = peer_at(&base);
+    let _previous = peer
+        .parents
+        .lock()
+        .unwrap()
+        .insert("leaf".to_owned(), "root".to_owned());
+    let server = spawn(listener, peer_app(peer.clone()));
+
+    let resolved = resolve_status_for_discovery(&state, &object_url(&base, "leaf"))
+        .await
+        .expect("the fixture reply resolves");
+
+    let row = resolved.expect("a fetchable reply becomes a status");
+    assert!(
+        row.in_reply_to_ap_id.is_some(),
+        "the parent stays unresolved"
+    );
+    let queued = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM jobs WHERE unique_key = $1")
+        .bind(backfill_key(row.id))
+        .fetch_one(&pool)
+        .await
+        .expect("the job count reads");
+    assert_eq!(queued, 0, "a discovery leaf queues no thread backfill");
+    let discovery_only =
+        sqlx::query_scalar::<_, bool>("SELECT discovery_only FROM statuses WHERE id = $1")
+            .bind(row.id)
+            .fetch_one(&pool)
+            .await
+            .expect("the flag reads");
+    assert!(discovery_only, "flagged");
+    server.abort();
+}
