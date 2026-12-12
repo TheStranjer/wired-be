@@ -7,11 +7,24 @@
 use crate::{
     api,
     config::Config,
-    jobs::{self, HandlerFn, JobRegistry},
+    jobs::{self, HandlerFn, JobRegistry, QUEUE_CONNECTED},
     mailer,
     protocols::registry as protocol_registry,
     services, streaming,
 };
+
+/// How many Connected jobs run at once: one, always.
+pub(crate) const CONNECTED_CONCURRENCY: usize = 1;
+
+/// The queues the main worker drains: the configured ones minus
+/// [`QUEUE_CONNECTED`], even when `JOB_QUEUES` names it.
+pub(crate) fn main_worker_queues(configured: &[String]) -> Vec<String> {
+    configured
+        .iter()
+        .filter(|queue| queue.as_str() != QUEUE_CONNECTED)
+        .cloned()
+        .collect()
+}
 
 /// Every job kind this instance handles, paired with its handler.
 ///
@@ -134,6 +147,26 @@ mod tests {
         crate::federation::remote_counts::KIND_REFRESH,
         crate::federation::remote_counts::KIND_SWEEP,
     ];
+
+    #[test]
+    fn main_worker_queues_drop_the_connected_queue() {
+        let configured = ["default", "connected", "background"].map(str::to_owned);
+        assert_eq!(
+            main_worker_queues(&configured),
+            ["default", "background"],
+            "only the connected queue is dropped, in order"
+        );
+    }
+
+    #[test]
+    fn the_default_queues_leave_connected_out() {
+        assert!(
+            DEFAULT_JOB_QUEUES
+                .split(',')
+                .all(|queue| queue != QUEUE_CONNECTED),
+            "the main worker must not drain the connected queue by default"
+        );
+    }
 
     #[test]
     fn every_table_entry_is_registered() {

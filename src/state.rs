@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use sqlx::PgPool;
+use tokio::sync::Semaphore;
 
 use crate::{
     api::instance::InstanceStatsCache,
@@ -11,7 +12,7 @@ use crate::{
     http_client::HttpClient,
     mailer::{MailTransport, transport_from_config},
     rate_limit::RateLimiter,
-    services::translate::TranslationLanguagesCache,
+    services::{connected::fetch::BACKGROUND_FETCH_PERMITS, translate::TranslationLanguagesCache},
     streaming::hub::Hub,
     uploads::UploaderBackend,
 };
@@ -74,6 +75,10 @@ pub struct AppState {
     ///
     /// [`serve`]: crate::serve
     pub favicon: Arc<Favicon>,
+    /// The permits Connected background jobs hold while they fetch from
+    /// peers ([`crate::services::connected::fetch`]). User-triggered fetches
+    /// never touch it, so a saturated crawl cannot delay them.
+    pub background_fetches: Arc<Semaphore>,
 }
 
 impl AppState {
@@ -99,6 +104,7 @@ impl AppState {
             rate_limiter: Arc::new(RateLimiter::from_config(config.as_ref())),
             mailer: transport_from_config(&config),
             favicon: Arc::new(Favicon::builtin()),
+            background_fetches: Arc::new(Semaphore::new(BACKGROUND_FETCH_PERMITS)),
             config,
         }
     }

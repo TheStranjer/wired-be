@@ -319,7 +319,9 @@ One process runs four cooperating tasks (`wired_be::serve`):
   separate worker binary and nothing external to run: enqueueing is
   inserting a row, and every serving process is also a consumer — start
   `wired-be` (or as many instances as you like) and the background work is
-  running;
+  running. A second worker with a single slot drains the `connected` queue
+  alone, so that low-priority work never takes one of these slots;
+  `JOB_QUEUES` cannot move it onto the main worker;
 - the **periodic scheduler** ([`src/jobs/scheduler.rs`](src/jobs/scheduler.rs)):
   a ten-second tick that enqueues the recurring jobs — status expiry, the
   scheduled-status fires, the daily maintenance, token, jobs-table and

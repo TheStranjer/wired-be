@@ -1,0 +1,8 @@
+//! The Connected feed's ranking, crawling and refresh code.
+//!
+//! Its jobs run on [`QUEUE_CONNECTED`](crate::jobs::QUEUE_CONNECTED), stand
+//! aside while the process is busy ([`load`]) and fetch from peers under
+//! permits of their own ([`fetch`]).
+
+pub mod fetch;
+pub mod load;

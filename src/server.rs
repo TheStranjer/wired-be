@@ -21,14 +21,17 @@ use crate::{
     app,
     config::Config,
     favicon::Favicon,
-    jobs::{Worker, scheduler},
+    jobs::{QUEUE_CONNECTED, Worker, scheduler},
     oauth::frontend_trust::trust_frontend_apps,
     services::{emoji_packs, instance_actor, vapid},
     state::AppState,
     streaming,
 };
 
-use self::shutdown::wait_for_shutdown;
+use self::{
+    jobs::{CONNECTED_CONCURRENCY, main_worker_queues},
+    shutdown::wait_for_shutdown,
+};
 
 pub use self::jobs::job_registry;
 
@@ -56,11 +59,12 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateE
 /// (see [`crate::services::emoji_packs`]), provisions the instance actor
 /// (see [`crate::services::instance_actor`]) and the VAPID key pair (see
 /// [`crate::services::vapid`]), binds
-/// [`config.bind_addr`](Config::bind_addr), and runs [`app`] together with a
-/// [`Worker`] over [`config`](Config::job_queues)
-/// ([`Config::job_concurrency`] slots at once) until SIGINT, SIGTERM or an
-/// admin restart. Job handlers are bound in the
-/// [`JobRegistry`](crate::jobs::JobRegistry) this builds:
+/// [`config.bind_addr`](Config::bind_addr), and runs [`app`] together with two
+/// [`Worker`]s until SIGINT, SIGTERM or an admin restart: one over
+/// [`config`](Config::job_queues) minus [`QUEUE_CONNECTED`]
+/// ([`Config::job_concurrency`] slots at once), and one over
+/// [`QUEUE_CONNECTED`] alone with a single slot. Job handlers are bound in the
+/// [`JobRegistry`](crate::jobs::JobRegistry) this builds, shared by both:
 /// today the federation delivery job
 /// ([`delivery::KIND_DELIVER`](crate::federation::delivery::KIND_DELIVER)), the
 /// streaming reference-table sweep
@@ -128,16 +132,28 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
     };
     let listener = TcpListener::bind(state.config.bind_addr).await?;
     info!(addr = %state.config.bind_addr, "listening");
+    let registry = Arc::new(job_registry(&state.config));
     let worker = Worker::new(
         state.clone(),
-        Arc::new(job_registry(&state.config)),
-        state.config.job_queues.clone(),
+        Arc::clone(&registry),
+        main_worker_queues(&state.config.job_queues),
         state.config.job_concurrency,
     );
+    let connected_worker = Worker::new(
+        state.clone(),
+        registry,
+        vec![QUEUE_CONNECTED.to_owned()],
+        CONNECTED_CONCURRENCY,
+    );
     info!(
-        queues = %state.config.job_queues.join(","),
+        queues = %main_worker_queues(&state.config.job_queues).join(","),
         concurrency = state.config.job_concurrency,
         "job worker running"
+    );
+    info!(
+        queue = QUEUE_CONNECTED,
+        concurrency = CONNECTED_CONCURRENCY,
+        "connected worker running"
     );
     let scheduler_task = tokio::spawn(scheduler::run(
         state.db.clone(),
@@ -157,9 +173,13 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn Error + Send + Sync>> {
         app(state).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(wait_for_shutdown());
+    // Boxed so the second worker does not grow this future by a whole
+    // claim loop.
+    let connected = Box::pin(connected_worker.run(wait_for_shutdown()));
     let outcome = tokio::join!(
         server,
         worker.run(wait_for_shutdown()),
+        connected,
         scheduler_task,
         listener_task
     )

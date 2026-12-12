@@ -120,6 +120,7 @@
 
 pub mod account_emojis;
 pub mod config_registry;
+pub mod connected;
 pub mod create_status;
 pub mod delete_status;
 pub mod emoji_packs;

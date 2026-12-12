@@ -10,7 +10,7 @@ use tokio::sync::oneshot;
 use super::*;
 use crate::{
     jobs::{
-        QUEUE_DEFAULT,
+        QUEUE_CONNECTED, QUEUE_DEFAULT,
         test_support::{
             HANDLER_STARTED, TEST_IDLE_POLL, fetch, ok_handler, panicking_handler, run_until_state,
             slow_handler, test_job, wait_for_state, worker_for,
@@ -63,6 +63,48 @@ async fn panicking_handler_retries_and_the_worker_keeps_going() {
     assert!(
         crashed.run_at > crashed.updated_at + TimeDelta::seconds(5),
         "the retry waits out the backoff"
+    );
+}
+
+#[tokio::test]
+async fn a_connected_worker_claims_only_its_queue() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let greet_on = |queue| NewJob {
+        queue,
+        kind: "greet",
+        args: json!({}),
+        run_at: None,
+        max_attempts: None,
+        unique_key: None,
+    };
+    // The default job goes in first, so a worker that drained both queues
+    // would claim it before the connected one.
+    let other = enqueue(&pool, greet_on(QUEUE_DEFAULT))
+        .await
+        .unwrap()
+        .expect("the default job inserts");
+    let connected = enqueue(&pool, greet_on(QUEUE_CONNECTED))
+        .await
+        .unwrap()
+        .expect("the connected job inserts");
+    let mut registry = JobRegistry::new();
+    registry.register("greet", ok_handler);
+    let worker = Worker::new(
+        app_state(&pool),
+        Arc::new(registry),
+        vec![QUEUE_CONNECTED.to_owned()],
+        1,
+    )
+    .with_idle_poll_interval(TEST_IDLE_POLL);
+
+    let done = run_until_state(worker, &pool, connected.id, "completed").await;
+
+    assert_eq!(done.state, "completed", "the connected job ran");
+    assert_eq!(
+        fetch(&pool, other.id).await.state,
+        "available",
+        "the default job is left to the main worker"
     );
 }
 
