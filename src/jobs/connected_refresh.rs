@@ -6,25 +6,33 @@
 //! re-reads of one post: further apart as it ages, closer the more engagement
 //! it has.
 //!
-//! It obeys the crawler's rules: [`QUEUE_CONNECTED`](super::QUEUE_CONNECTED),
+//! It obeys the crawler's rules: [`QUEUE_CONNECTED`],
 //! yielding under load, background fetch permits, per-host spacing and backoff,
 //! and never a rejected or unreachable host. It never deletes a status: a post
 //! its origin no longer has only loses its rank row.
+//!
+//! A manual lookup of a stored post also queues a re-read of that one post
+//! ([`enqueue_refresh_one`]), so the request itself never fetches.
 
 use std::collections::HashSet;
 
-use serde_json::Value;
+use chrono::{TimeDelta, Utc};
+use serde::Deserialize;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use tracing::debug;
 use uuid::Uuid;
 
-use super::{AttemptInfo, HandlerFuture, JobErrorExt as _};
+use super::{
+    AttemptInfo, HandlerFuture, JobErrorExt as _, QUEUE_CONNECTED, enqueue_keyed, parse_args,
+};
 use crate::{
     error::AppResult,
     federation::{fetch_object::FetchError, handlers::create::names_actor, note_parser},
     models::{
         crawl_peer,
-        status::{RemoteEngagement, record_remote_engagement},
+        job::NewJob,
+        status::{RemoteEngagement, Status, record_remote_engagement},
     },
     services::{
         connected::{
@@ -42,6 +50,10 @@ use crate::{
 pub const KIND_REFRESH: &str = "connected.refresh";
 /// Refresh runs per hour.
 pub const RUNS_PER_HOUR: i64 = 12;
+/// The single-post refresh job kind.
+pub const KIND_REFRESH_ONE: &str = "connected.refresh_one";
+/// Seconds per unique-key bucket of a single-post refresh.
+pub const REFRESH_ONE_BUCKET_SECS: i64 = 600;
 
 /// The strongest due posts: `$1` is the batch size, `$2` the sampled share of it.
 const STRONGEST_SQL: &str = "SELECT r.status_id FROM post_rank_base r
@@ -147,6 +159,55 @@ pub fn handle_refresh(state: AppState, _attempt: AttemptInfo, _args: Value) -> H
             .await
             .job_retry("connected refresh")
             .map(|_report| ())
+    })
+}
+
+/// Queues a refresh of a remote post inside the rank window.
+///
+/// At most one job per post per [`REFRESH_ONE_BUCKET_SECS`] bucket. A local or
+/// older post is left alone. The one insert is all a lookup pays; a failure is
+/// logged, not returned.
+pub async fn enqueue_refresh_one(pool: &PgPool, status: &Status) {
+    if status.local || status.inserted_at < Utc::now() - TimeDelta::hours(48) {
+        return;
+    }
+    let bucket = Utc::now().timestamp().div_euclid(REFRESH_ONE_BUCKET_SECS);
+    let key = format!("{KIND_REFRESH_ONE}:{}:{bucket}", status.id);
+    let job = NewJob {
+        queue: QUEUE_CONNECTED,
+        kind: KIND_REFRESH_ONE,
+        args: json!({"status_id": status.id}),
+        run_at: None,
+        max_attempts: Some(1),
+        unique_key: Some(&key),
+    };
+    drop(enqueue_keyed(pool, job, "connected single refresh").await);
+}
+
+/// The arguments of a [`KIND_REFRESH_ONE`] job.
+#[derive(Debug, Deserialize)]
+struct RefreshOneArgs {
+    /// The post to re-read.
+    status_id: Uuid,
+}
+
+/// The registry handler for [`KIND_REFRESH_ONE`]: args `{"status_id": "<uuid>"}`.
+///
+/// Does nothing while the peer crawl is disabled. Every outcome of the re-read
+/// is success: a busy or skipped post waits for the periodic pass.
+pub fn handle_refresh_one(state: AppState, _attempt: AttemptInfo, args: Value) -> HandlerFuture {
+    Box::pin(async move {
+        let RefreshOneArgs { status_id } = parse_args(&args, KIND_REFRESH_ONE)?;
+        let settings = peer_crawl_settings(&state.db)
+            .await
+            .job_retry("connected single refresh")?;
+        if !settings.enabled {
+            return Ok(());
+        }
+        refresh_one(&state, status_id, &mut HashSet::new())
+            .await
+            .map(drop)
+            .job_retry("connected single refresh")
     })
 }
 
