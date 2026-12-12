@@ -35,6 +35,7 @@ pub mod chat;
 pub mod connected_weights;
 pub mod conversation;
 pub mod conversation_mute;
+pub mod crawl_peer;
 pub mod custom_emoji;
 pub mod domain_block;
 pub mod emoji_reaction;
