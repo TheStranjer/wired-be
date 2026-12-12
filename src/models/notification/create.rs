@@ -21,6 +21,9 @@ use super::{
 /// Inserts one notification — its [`grouped_key`] computed from the parts
 /// of `new`, `None` for an ungroupable type — and returns the stored row.
 ///
+/// The same statement clears the discovery-only flag of the status it names,
+/// for good.
+///
 /// The executor is the pool or the caller's open transaction, so a telling
 /// that belongs with another write commits together with it — the federation
 /// chat handler inserts the delivered message, its references and this
@@ -38,7 +41,11 @@ where
 {
     let group_key = grouped_key(new.notification_type, new.status_id, new.emoji);
     let row = sqlx::query_as::<_, Notification>(
-        "INSERT INTO notifications
+        "WITH kept AS (
+             UPDATE statuses SET discovery_only = false
+              WHERE id = $5 AND discovery_only
+         )
+         INSERT INTO notifications
              (id, user_id, from_account_id, type, status_id, emoji, report_id, chat_message_id,
               group_key, emoji_url)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)

@@ -10,6 +10,7 @@ use crate::{
     models::{
         affinity::{self, Engagement},
         post_rank,
+        status::clear_discovery_only,
     },
     util::{
         emoji::canonical,
@@ -60,7 +61,9 @@ pub async fn react(
     base_url: &str,
     reaction: &NewReaction<'_>,
 ) -> AppResult<EmojiReaction> {
-    react_with_ap_id(pool, reaction, &new_activity_ap_id(base_url)).await
+    let row = react_with_ap_id(pool, reaction, &new_activity_ap_id(base_url)).await?;
+    clear_discovery_only(pool, reaction.status_id).await?;
+    Ok(row)
 }
 
 /// [`react_with_ap_id`] for the custom emoji of another instance: the same

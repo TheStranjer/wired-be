@@ -159,6 +159,7 @@ pub async fn add(
         .bind(folder_id)
         .fetch_one(pool)
         .await?;
+    status::clear_discovery_only(pool, status_id).await?;
     Ok(row)
 }
 
