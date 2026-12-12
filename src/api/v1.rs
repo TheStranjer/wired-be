@@ -10,11 +10,11 @@ use axum::Router;
 
 use crate::{
     api::{
-        account_lists, accounts, admin, announcements, apps, backups, blocks, chats, conversations,
-        custom_emojis, domain_blocks, emoji_packs, emoji_reactions, endorsements, featured_tags,
-        federation_status, filters, follow_requests, instance, lists, markers, mastodon_admin,
-        mastodon_admin_reports, media, misc, mutes, notification_policy, notifications,
-        oauth_tokens, password_reset, pleroma_account_settings, pleroma_accounts,
+        account_lists, accounts, admin, announcements, apps, backups, blocks, chats, connected,
+        conversations, custom_emojis, domain_blocks, emoji_packs, emoji_reactions, endorsements,
+        featured_tags, federation_status, filters, follow_requests, instance, lists, markers,
+        mastodon_admin, mastodon_admin_reports, media, misc, mutes, notification_policy,
+        notifications, oauth_tokens, password_reset, pleroma_account_settings, pleroma_accounts,
         pleroma_bookmark_folders, pleroma_settings, polls, preferences, push, remote_interaction,
         reports, scheduled_statuses, scrobbles, search, statuses, streaming, tags, timelines,
         wired,
@@ -108,6 +108,7 @@ pub fn activitypub_router(state: &AppState) -> Router<AppState> {
         .merge(statuses::router(state))
         .merge(tags::router())
         .merge(timelines::router())
+        .merge(connected::router())
         .merge(federation_status::router())
         .nest(
             "/pleroma/bookmark_folders",

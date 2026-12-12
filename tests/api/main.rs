@@ -183,6 +183,10 @@ mod cli;
 /// featured and an object's replies (`src/federation/collections.rs`).
 mod collections;
 
+/// `GET`/`PUT /api/v1/wired/timelines/connected/weights`: the caller's
+/// Connected feed weights.
+mod connected_weights;
+
 /// The conversation API over HTTP (`/api/v1/conversations` and Pleroma's
 /// `/api/v1/pleroma/conversations` routes).
 mod conversations;
