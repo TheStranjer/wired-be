@@ -87,6 +87,12 @@ const DELETE_SQL: &str = "DELETE FROM post_rank_base WHERE status_id = $1";
 /// The read behind [`get`].
 const GET_SQL: &str = "SELECT * FROM post_rank_base WHERE status_id = $1";
 
+/// The write behind [`set_peer_boost`]; both assignments read the old boost.
+const PEER_BOOST_SQL: &str = "UPDATE post_rank_base
+   SET peer_domain = CASE WHEN $2 >= peer_boost THEN $3 ELSE peer_domain END,
+       peer_boost = GREATEST(peer_boost, $2)
+ WHERE status_id = $1";
+
 /// Recomputes the row of status `id` on `conn`: upserts it while the status is eligible, deletes it otherwise.
 ///
 /// An unknown id has no row afterwards either.
@@ -119,6 +125,25 @@ pub async fn refresh_conn(conn: &mut PgConnection, id: Uuid) -> AppResult<()> {
 pub async fn refresh(pool: &PgPool, id: Uuid) -> AppResult<()> {
     let mut conn = pool.acquire().await?;
     refresh_conn(&mut conn, id).await
+}
+
+/// Raises status `id`'s peer boost to `boost` (keeping a higher one) and names `domain` when this boost is the strongest.
+///
+/// A status without a rank row is left alone.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn set_peer_boost(pool: &PgPool, id: Uuid, boost: f64, domain: &str) -> AppResult<()> {
+    sqlx::query(PEER_BOOST_SQL)
+        .bind(id)
+        .bind(boost)
+        .bind(domain)
+        .execute(pool)
+        .await
+        .map(drop)?;
+    Ok(())
 }
 
 /// The stored row of status `id`, if any.
