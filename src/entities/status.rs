@@ -113,7 +113,8 @@
 //! facts behind it and the builder that assembles them live in `pleroma`;
 //! [`Status`] itself, its pure render and the field helpers live in
 //! `entity`; `entity_render` carries the entity's second block of unit
-//! tests; and `test_support` the unit-test fixtures the children share.
+//! tests; and `test_support` the unit-test fixtures the children share. The
+//! Connected feed's `wired` block and its [`Reason`]s live in `wired`.
 //! Every item is re-exported here, so an outside path stays
 //! `crate::entities::status::…`.
 //!
@@ -128,6 +129,7 @@ mod entity;
 mod pleroma;
 mod quote_approval;
 mod source;
+mod wired;
 
 #[cfg(test)]
 mod entity_render;
@@ -139,6 +141,7 @@ pub use self::{
     pleroma::PleromaMetadata,
     quote_approval::QuoteApproval,
     source::{QuoteSlot, StatusSource},
+    wired::{ConnectedMeta, Reason, StatusWired},
 };
 
 /// The `{"text/plain": …}` map the `pleroma` block renders for
