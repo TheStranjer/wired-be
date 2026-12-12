@@ -10,9 +10,10 @@
 //! [`RuntimeConfig::get`], and — instead of Pleroma's env-rewriting
 //! transfer task — the consumers read the store directly: the MRF
 //! pipeline through [`RuntimeConfig::mrf_document`], the instance
-//! documents through [`RuntimeConfig::effective_config`] and the token
+//! documents through [`RuntimeConfig::effective_config`], the token
 //! endpoints, for each role's access-token lifetime, through
-//! [`token_ttl_secs`].
+//! [`token_ttl_secs`], and the Connected feed's crawl budgets through
+//! [`peer_crawl_settings`].
 //!
 //! Beside the table the module also carries the two process-wide flags
 //! of the admin API's reboot pair: the [`RuntimeConfig::need_reboot`]
@@ -44,6 +45,7 @@ use crate::config::Config;
 mod db_tests;
 mod frontend;
 mod overrides;
+mod peer_crawl;
 mod storage;
 mod token_ttl;
 mod view;
@@ -51,11 +53,22 @@ mod wire;
 
 pub use self::{
     frontend::{decode_frontend_configurations, wire_of},
+    peer_crawl::{PeerCrawlSettings, peer_crawl_settings},
     storage::{all, db_keys, remove, stored, write},
-    token_ttl::{check_value, token_ttl_secs},
+    token_ttl::token_ttl_secs,
     view::RuntimeConfig,
     wire::{effective_value, merge_value, to_storage, to_wire},
 };
+
+/// Checks an upsert's wire value for every key that has rules.
+///
+/// # Errors
+///
+/// The message the admin API answers 422 with.
+pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
+    token_ttl::check_value(key, value)?;
+    peer_crawl::check_value(key, value)
+}
 
 /// The process-wide "a restart-requiring key changed since this boot"
 /// flag [`RuntimeConfig::need_reboot`] answers with, raised by

@@ -99,8 +99,8 @@
 //! notification and thread reads run between the render and the response.
 //!
 //! [`config_registry`] is the whitelist of runtime-configurable settings:
-//! the eight `:pleroma` entries the admin config API may change, each with
-//! its subkeys, its restart flag and its env-derived defaults.
+//! the `:pleroma` and `:wired` entries the admin config API may change, each
+//! with its subkeys, its restart flag and its env-derived defaults.
 //! [`runtime_config`] is the store beside it: the `config_entries` table,
 //! the two value forms the API and the jsonb column exchange (keyword
 //! lists as `{"tuple": […]}` arrays), and the effective-value resolution

@@ -68,7 +68,7 @@ fn override_secs(stored: &Value, tier: TokenTier) -> Option<usize> {
 /// # Errors
 ///
 /// The message the admin API answers 422 with.
-pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
+pub(super) fn check_value(key: &str, value: &Value) -> Result<(), String> {
     if key != KEY_OAUTH_TOKEN_TTL_SECS {
         return Ok(());
     }

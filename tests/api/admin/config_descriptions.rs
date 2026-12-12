@@ -18,8 +18,8 @@ use crate::common::{self, TestRequest};
 
 /// The ticket's type vocabulary, everywhere in the payload and at every
 /// nesting depth.
-const DESCRIPTION_TYPES: [&str; 7] = [
-    "string", "boolean", "integer", "[:atom]", "keyword", "map", "group",
+const DESCRIPTION_TYPES: [&str; 8] = [
+    "string", "boolean", "integer", "float", "[:atom]", "keyword", "map", "group",
 ];
 
 /// Collects every `type` string of one `children` array, recursively.
@@ -61,15 +61,13 @@ async fn config_descriptions_answer_with_the_registry() {
     let token = config_admin(&pool, "configdocs").await;
 
     let objects = descriptions_json(&app, &token).await;
-    assert_eq!(objects.len(), 9, "one object per whitelist entry");
+    assert_eq!(objects.len(), 10, "one object per whitelist entry");
     let keys: Vec<&str> = objects
         .iter()
-        .map(|object| {
-            assert_eq!(
-                object["group"],
-                json!(":pleroma"),
-                "every entry is :pleroma"
-            );
+        .enumerate()
+        .map(|(index, object)| {
+            let group = if index < 9 { ":pleroma" } else { ":wired" };
+            assert_eq!(object["group"], json!(group), "the entry's group");
             assert!(
                 object["description"]
                     .as_str()
@@ -91,6 +89,7 @@ async fn config_descriptions_answer_with_the_registry() {
             ":mrf_hashtag",
             ":oauth_token_ttl_secs",
             ":frontend_configurations",
+            ":peer_crawl",
         ],
         "the whitelist, in table order, the two unread keys absent"
     );
@@ -187,7 +186,7 @@ async fn config_descriptions_document_the_registry_children() {
         "one integer child per tier"
     );
 
-    assert_eq!(objects.len(), 9, "the registry's nine entries, no more");
+    assert_eq!(objects.len(), 10, "the registry's ten entries, no more");
 
     let mut types = Vec::new();
     for object in objects {

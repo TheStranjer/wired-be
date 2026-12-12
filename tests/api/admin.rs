@@ -54,6 +54,9 @@ mod config_gates;
 /// The config store's `config_change` log line and the silence of the
 /// batches that changed nothing.
 mod config_log;
+/// The `:wired/:peer_crawl` key: its write, range refusal, documentation
+/// and gate.
+mod config_peer_crawl;
 /// The per-role OAuth token lifetimes and their admin-config override.
 mod config_token_ttl;
 /// The `GET`/`POST /config` round-trips over the whitelist registry.
