@@ -32,6 +32,8 @@
 //! - `federator.featured_tags` ([`federation::featured_tags::KIND_SYNC`])
 //! - `actors.refresh_counts` ([`federation::remote_counts::KIND_REFRESH`])
 //! - `actors.refresh_counts_sweep` ([`federation::remote_counts::KIND_SWEEP`])
+//! - `connected.crawl` ([`jobs::connected_crawl::KIND_CRAWL`]), here though
+//!   neither rule above covers it: networked work lives with the adapter
 //! - `connected.refresh` ([`jobs::connected_refresh::KIND_REFRESH`]), which
 //!   lives in `src/jobs/` but re-reads `ActivityPub` objects
 //!
@@ -153,6 +155,10 @@ const ACTIVITYPUB_JOB_HANDLERS: &[(&str, HandlerFn)] = &[
     (
         federation::remote_counts::KIND_SWEEP,
         federation::remote_counts::handle_sweep,
+    ),
+    (
+        jobs::connected_crawl::KIND_CRAWL,
+        jobs::connected_crawl::handle_crawl,
     ),
     (
         jobs::connected_refresh::KIND_REFRESH,
