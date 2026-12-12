@@ -183,6 +183,10 @@ mod cli;
 /// featured and an object's replies (`src/federation/collections.rs`).
 mod collections;
 
+/// `POST /api/v1/wired/timelines/connected/show_less`: asking for less of a
+/// post.
+mod connected_show_less;
+
 /// `GET`/`PUT /api/v1/wired/timelines/connected/weights`: the caller's
 /// Connected feed weights.
 mod connected_weights;
