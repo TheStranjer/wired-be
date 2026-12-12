@@ -7,7 +7,10 @@ use uuid::Uuid;
 use super::{EmojiReaction, NewReaction};
 use crate::{
     error::AppResult,
-    models::post_rank,
+    models::{
+        affinity::{self, Engagement},
+        post_rank,
+    },
     util::{
         emoji::canonical,
         id::{new_activity_ap_id, new_id},
@@ -88,6 +91,14 @@ pub async fn react_in_domain(
         .fetch_one(pool)
         .await?;
     post_rank::refresh(pool, reaction.status_id).await?;
+    let mut conn = pool.acquire().await?;
+    affinity::record_engagement(
+        &mut conn,
+        reaction.user_id,
+        reaction.status_id,
+        Engagement::Reaction,
+    )
+    .await?;
     Ok(row)
 }
 

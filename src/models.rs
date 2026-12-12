@@ -26,6 +26,7 @@
 pub mod account_note;
 pub mod activity;
 pub mod activitypub_actor;
+pub mod affinity;
 pub mod announcement;
 pub mod backup;
 pub mod block;
