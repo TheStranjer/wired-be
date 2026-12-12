@@ -87,6 +87,16 @@ async fn flagged(world: &World) -> bool {
         .expect("the flag reads")
 }
 
+/// The single-post refresh jobs waiting on the Connected queue.
+async fn queued_refreshes(world: &World) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM jobs WHERE queue = 'connected' AND kind = 'connected.refresh_one'",
+    )
+    .fetch_one(&world.pool)
+    .await
+    .expect("the jobs count")
+}
+
 /// `GET` of `path` as the viewer, which must answer 200.
 async fn read(world: &World, path: &str) -> common::TestResponse {
     let response = common::TestRequest::get(path)
@@ -127,6 +137,7 @@ async fn search_resolve_keeps_the_post() {
         "the post is found"
     );
     assert!(!flagged(&world).await, "kept");
+    assert_eq!(queued_refreshes(&world).await, 1, "a re-read is queued");
 }
 
 /// Showing the post by id while signed in keeps it.
@@ -137,6 +148,7 @@ async fn show_by_id_keeps_the_post() {
     let _shown = read(&world, &format!("/api/v1/statuses/{}", world.post.id)).await;
 
     assert!(!flagged(&world).await, "kept");
+    assert_eq!(queued_refreshes(&world).await, 1, "a re-read is queued");
 }
 
 /// Showing the post by its object URI keeps it.
@@ -167,6 +179,7 @@ async fn opening_the_thread_keeps_the_post() {
     .await;
 
     assert!(!flagged(&world).await, "kept");
+    assert_eq!(queued_refreshes(&world).await, 1, "a re-read is queued");
 }
 
 /// Nobody signed in looked, so neither read keeps the post.
@@ -179,6 +192,7 @@ async fn an_anonymous_show_does_not_keep_it() {
     let _thread = read_anonymously(&world, &format!("{path}/context")).await;
 
     assert!(flagged(&world).await, "still flagged");
+    assert_eq!(queued_refreshes(&world).await, 0, "no re-read is queued");
 }
 
 /// Seeing the post in the Connected feed is no touch.

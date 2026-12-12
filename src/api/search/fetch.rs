@@ -43,6 +43,7 @@ use crate::{
         fetch_object::resolve_status,
         webfinger_client::resolve_acct_with_base,
     },
+    jobs::connected_refresh,
     models::{
         status::{self, Status as StatusRow},
         user::User,
@@ -174,6 +175,7 @@ pub(super) async fn fetch_status_url(
         Some(Ok(found)) => {
             if let Some(row) = &found {
                 keep_found(state, row.id).await;
+                connected_refresh::enqueue_refresh_one(&state.db, row).await;
             }
             found
         }

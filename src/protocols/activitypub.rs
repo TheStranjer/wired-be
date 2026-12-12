@@ -36,6 +36,8 @@
 //!   neither rule above covers it: networked work lives with the adapter
 //! - `connected.refresh` ([`jobs::connected_refresh::KIND_REFRESH`]), which
 //!   lives in `src/jobs/` but re-reads `ActivityPub` objects
+//! - `connected.refresh_one` ([`jobs::connected_refresh::KIND_REFRESH_ONE`]),
+//!   the same re-read of one looked-up post
 //!
 //! # Remote history
 //!
@@ -163,6 +165,10 @@ const ACTIVITYPUB_JOB_HANDLERS: &[(&str, HandlerFn)] = &[
     (
         jobs::connected_refresh::KIND_REFRESH,
         jobs::connected_refresh::handle_refresh,
+    ),
+    (
+        jobs::connected_refresh::KIND_REFRESH_ONE,
+        jobs::connected_refresh::handle_refresh_one,
     ),
 ];
 

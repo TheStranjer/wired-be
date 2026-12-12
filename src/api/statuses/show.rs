@@ -54,6 +54,7 @@ use crate::{
     entities::status::Status,
     error::{AppError, AppResult},
     federation::fetch_object::resolve_status,
+    jobs::connected_refresh,
     models::{
         link_card,
         status::{self, Status as StatusRow},
@@ -108,9 +109,11 @@ pub(super) async fn show_status(
         }
         Err(err) => return Err(err),
     };
-    // A signed-in lookup keeps a discovered post; an anonymous one does not.
+    // A signed-in lookup keeps a discovered post and re-reads its engagement;
+    // an anonymous one does neither.
     if viewer.is_some() {
         status::clear_discovery_only(&state.db, row.id).await?;
+        connected_refresh::enqueue_refresh_one(&state.db, &row).await;
     }
     let rendered = render_status(&state, ViewerMode::User(viewer), &row).await?;
     Ok(Json(rendered.ok_or(AppError::NotFound)?))
