@@ -13,7 +13,8 @@
 //! received-activity-ledger prune, the daily backup-expiry purge, the daily
 //! remote-account count refresh sweep, the five-minute Connected peer crawl,
 //! the fifteen-minute Connected trend pull, the daily Connected frontier seed
-//! and the hourly Connected prune; later tickets append one line per entry),
+//! the hourly Connected prune and the hourly Connected discovery prune; later
+//! tickets append one line per entry),
 //! and [`run`] ticks every
 //! ten seconds, enqueueing each registry job with the
 //! `unique_key` `periodic:<kind>:<bucket>` — where [`bucket`] is
@@ -61,7 +62,7 @@ pub struct PeriodicJob {
 }
 
 /// The Connected feed's recurring jobs, all on the low-priority lane.
-const CONNECTED_JOBS: [PeriodicJob; 5] = [
+const CONNECTED_JOBS: [PeriodicJob; 6] = [
     PeriodicJob {
         kind: super::connected_crawl::KIND_CRAWL,
         queue: super::QUEUE_CONNECTED,
@@ -84,6 +85,11 @@ const CONNECTED_JOBS: [PeriodicJob; 5] = [
     },
     PeriodicJob {
         kind: super::connected_prune::KIND_PRUNE,
+        queue: super::QUEUE_CONNECTED,
+        every: Duration::from_hours(1),
+    },
+    PeriodicJob {
+        kind: super::connected_discovery_prune::KIND_DISCOVERY_PRUNE,
         queue: super::QUEUE_CONNECTED,
         every: Duration::from_hours(1),
     },
@@ -173,9 +179,11 @@ const CONNECTED_JOBS: [PeriodicJob; 5] = [
 /// minutes, the trend pull
 /// ([`connected.pull_trends`](super::connected_pull::KIND_PULL)) every
 /// fifteen, the daily frontier seed
-/// ([`connected.seed_peers`](super::connected_crawl::KIND_SEED)) and the hourly
+/// ([`connected.seed_peers`](super::connected_crawl::KIND_SEED)), the hourly
 /// prune of the feed's expired rows
-/// ([`connected.prune`](super::connected_prune::KIND_PRUNE)).
+/// ([`connected.prune`](super::connected_prune::KIND_PRUNE)) and the hourly
+/// prune of untouched discovery posts
+/// ([`connected.discovery_prune`](super::connected_discovery_prune::KIND_DISCOVERY_PRUNE)).
 #[must_use]
 pub fn periodic_jobs() -> Vec<PeriodicJob> {
     let mut jobs = vec![

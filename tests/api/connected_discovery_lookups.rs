@@ -7,6 +7,7 @@ use axum::{Router, http::StatusCode};
 use sqlx::PgPool;
 use wired_be::{
     config::TEST_BASE_URL,
+    jobs::connected_discovery_prune::prune_discovery,
     models::{
         post_rank,
         status::{self, NewStatus, Status},
@@ -223,4 +224,55 @@ async fn reading_trends_does_not_keep_it() {
         "the post trends"
     );
     assert!(flagged(&world).await, "still flagged");
+}
+
+/// Back-dates the post's discovery past the rank window, then prunes.
+async fn prune_after_the_window(world: &World) {
+    let aged = sqlx::query(
+        "UPDATE statuses SET discovered_at = now() - interval '49 hours' WHERE id = $1",
+    )
+    .bind(world.post.id)
+    .execute(&world.pool)
+    .await
+    .expect("the discovery back-dates")
+    .rows_affected();
+    assert_eq!(aged, 1, "one post is back-dated");
+    let state = common::test_app_state(world.pool.clone(), common::test_config());
+    let _pruned = prune_discovery(&state).await.expect("the prune runs");
+}
+
+/// Whether the world's post is still stored.
+async fn stored(world: &World) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM statuses WHERE id = $1)")
+        .bind(world.post.id)
+        .fetch_one(&world.pool)
+        .await
+        .expect("the status check reads")
+}
+
+/// A post a signed-in user was shown outlives the discovery prune.
+#[tokio::test]
+async fn a_shown_post_survives_the_discovery_prune() {
+    let world = world().await;
+    let _shown = read(&world, &format!("/api/v1/statuses/{}", world.post.id)).await;
+
+    prune_after_the_window(&world).await;
+
+    assert!(stored(&world).await, "the post stays");
+}
+
+/// A post a signed-in user searched up outlives the discovery prune.
+#[tokio::test]
+async fn a_searched_post_survives_the_discovery_prune() {
+    let world = world().await;
+    let query = encoded_uri();
+    let _found = read(
+        &world,
+        &format!("/api/v2/search?q={query}&resolve=true&type=statuses"),
+    )
+    .await;
+
+    prune_after_the_window(&world).await;
+
+    assert!(stored(&world).await, "the post stays");
 }

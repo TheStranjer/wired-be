@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::{error::AppResult, util::id::new_id};
+use crate::{error::AppResult, models::status::clear_discovery_only, util::id::new_id};
 
 /// [`insert`]: one status added to a filter; a repeat adds nothing.
 const INSERT_SQL: &str = "INSERT INTO custom_filter_statuses (id, filter_id, status_id)
@@ -52,7 +52,8 @@ pub struct FilterStatus {
 /// Adds `status_id` to the filter `filter_id`, minting the entry's id.
 ///
 /// The caller has checked that the filter exists and who owns it. `None`
-/// when the filter already holds that status.
+/// when the filter already holds that status. Naming a discovery-only post in
+/// a filter keeps it for good.
 ///
 /// # Errors
 ///
@@ -69,6 +70,7 @@ pub async fn insert(
         .bind(status_id)
         .fetch_optional(pool)
         .await?;
+    clear_discovery_only(pool, status_id).await?;
     Ok(row)
 }
 
