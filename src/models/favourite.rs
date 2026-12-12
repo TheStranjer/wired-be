@@ -50,6 +50,7 @@ use uuid::Uuid;
 use crate::{
     error::AppResult,
     models::{
+        affinity::{self, Engagement},
         status::{self, Counter, Status},
         user::User,
     },
@@ -154,7 +155,8 @@ pub struct FavouritePageEntry {
 /// `inserted_at` — steps nothing, and answers `None`, so the caller can
 /// tell a favourite from a restatement. Only the insert that happened
 /// bumps `statuses.favourites_count` (through
-/// [`status::bump_counter`], clamped at zero).
+/// [`status::bump_counter`], clamped at zero) and records the liker's
+/// [`affinity`] for the post.
 ///
 /// `base_url` is the instance origin, i.e. [`Config::base_url`], which the
 /// model layer is handed rather than reading configuration itself; the
@@ -210,6 +212,8 @@ pub async fn favourite_like(
         .await?;
     if created.is_some() {
         status::bump_counter(pool, status_id, Counter::Favourites, 1).await?;
+        let mut conn = pool.acquire().await?;
+        affinity::record_engagement(&mut conn, user_id, status_id, Engagement::Favourite).await?;
     }
     Ok(created)
 }

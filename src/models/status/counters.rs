@@ -9,7 +9,13 @@
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::{error::AppResult, models::post_rank};
+use crate::{
+    error::AppResult,
+    models::{
+        affinity::{self, Engagement, TAG_POINTS},
+        post_rank,
+    },
+};
 
 use super::{Counter, Status};
 
@@ -67,6 +73,9 @@ pub async fn bump_counter(pool: &PgPool, id: Uuid, counter: Counter, delta: i32)
 pub(super) async fn count_new_post(conn: &mut PgConnection, status: &Status) -> AppResult<()> {
     step_author(conn, status, 1).await?;
     bump_linked(conn, status, 1).await?;
+    if status.reblog_of_id.is_none() {
+        affinity::add_tag_points(conn, status.user_id, status.id, TAG_POINTS).await?;
+    }
     post_rank::refresh_conn(conn, status.id).await
 }
 
@@ -97,16 +106,22 @@ async fn step_author(conn: &mut PgConnection, status: &Status, delta: i32) -> Ap
 /// a row that (say) answers one status and quotes another steps both, and
 /// [`insert`](super::insert) and [`soft_delete`](super::soft_delete) ride this
 /// on the row in hand, so no
-/// counter is read before it is stepped.
+/// counter is read before it is stepped. A step up also records the author's
+/// [`affinity`] for each status linked to; a step down subtracts none.
 async fn bump_linked(conn: &mut PgConnection, status: &Status, delta: i32) -> AppResult<()> {
-    if let Some(parent_id) = status.in_reply_to_id {
-        step_counter(conn, parent_id, Counter::Replies, delta).await?;
-    }
-    if let Some(original_id) = status.reblog_of_id {
-        step_counter(conn, original_id, Counter::Reblogs, delta).await?;
-    }
-    if let Some(quoted_id) = status.quote_of_id {
-        step_counter(conn, quoted_id, Counter::Quotes, delta).await?;
+    let links = [
+        (status.in_reply_to_id, Counter::Replies, Engagement::Reply),
+        (status.reblog_of_id, Counter::Reblogs, Engagement::Reblog),
+        (status.quote_of_id, Counter::Quotes, Engagement::Quote),
+    ];
+    for (target, counter, kind) in links {
+        let Some(target_id) = target else {
+            continue;
+        };
+        step_counter(conn, target_id, counter, delta).await?;
+        if delta > 0 {
+            affinity::record_engagement(conn, status.user_id, target_id, kind).await?;
+        }
     }
     Ok(())
 }
