@@ -17,7 +17,7 @@ use crate::{
         status::{self, Status},
         user::User,
     },
-    services::ingest::{self, IngestDepth, IngestOutcome},
+    services::ingest::{self, IngestDepth, IngestOutcome, Provenance},
     state::AppState,
     util::{
         id::{object_ap_id, parse_id},
@@ -105,8 +105,27 @@ pub async fn resolve_quoted_status(
         backfill: limit,
         follow_quotes: false,
         history: false,
+        provenance: Provenance::Federated,
     };
     resolve_uri(state, uri, None, &budget, leaf).await
+}
+
+/// [`resolve_status`] for a Connected background fetch: a leaf with discovery provenance.
+///
+/// An object already stored answers as stored and keeps its flag; a new
+/// one is ingested without thread or quote backfill and marked
+/// discovery-only when nothing local is involved.
+///
+/// # Errors
+///
+/// The same [`FederationError`] arms as [`resolve_status`].
+pub async fn resolve_status_for_discovery(
+    state: &AppState,
+    uri: &str,
+) -> Result<Option<Status>, FederationError> {
+    let budget = FetchBudget::new(state.config.fetch.limits.max_fetches_per_activity);
+    let depth = IngestDepth::discovery(state.config.fetch.limits.thread_fetch_depth);
+    resolve_uri(state, uri, None, &budget, depth).await
 }
 
 /// [`resolve_status`] for the `Create` handler: the fetched object is

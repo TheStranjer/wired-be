@@ -93,6 +93,10 @@
 //! its `published` time, so it sorts among the posts of its own day and not
 //! above them.
 //!
+//! An [`IngestDepth::discovery()`] object (a Connected background fetch) is a
+//! leaf too, and a row it creates is marked `discovery_only` after step 8
+//! when nothing local is involved.
+//!
 //! [`federator.backfill`]: crate::federation::fetch_object::KIND_BACKFILL
 //! [`federator.quote_backfill`]: crate::federation::fetch_object::KIND_QUOTE_BACKFILL
 //! Database failures are [`FederationError::Transient`]: the dispatcher
@@ -116,7 +120,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use serde_json::{Value, json};
-use tracing::debug;
+use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::{
@@ -194,6 +198,15 @@ pub enum IngestOutcome {
     Ignored(&'static str),
 }
 
+/// Why an object is being ingested.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provenance {
+    /// A delivery, a user-triggered lookup or a thread, quote or outbox walk.
+    Federated,
+    /// A Connected background fetch (the trend puller): a candidate for discovery-only.
+    Discovery,
+}
+
 /// Where an ingestion sits in the fetch walks that led to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IngestDepth {
@@ -210,6 +223,10 @@ pub struct IngestDepth {
     /// fan-out or follow-up backfill, only its link card queued. Set for the
     /// posts an outbox backfill folds in.
     pub history: bool,
+    /// Why the object is being ingested; a new row of a
+    /// [`Provenance::Discovery`] ingest is marked discovery-only when nothing
+    /// local is involved.
+    pub provenance: Provenance,
 }
 
 impl IngestDepth {
@@ -220,6 +237,7 @@ impl IngestDepth {
             backfill,
             follow_quotes: true,
             history: false,
+            provenance: Provenance::Federated,
         }
     }
 
@@ -235,6 +253,18 @@ impl IngestDepth {
             backfill: i64::try_from(thread_fetch_depth).unwrap_or(i64::MAX),
             follow_quotes: false,
             history: true,
+            provenance: Provenance::Federated,
+        }
+    }
+
+    /// A leaf fetched for discovery: no thread or quote backfill, discovery provenance.
+    #[must_use]
+    pub fn discovery(thread_fetch_depth: usize) -> Self {
+        Self {
+            backfill: i64::try_from(thread_fetch_depth).unwrap_or(i64::MAX),
+            follow_quotes: false,
+            history: false,
+            provenance: Provenance::Discovery,
         }
     }
 }
@@ -398,6 +428,7 @@ async fn ingest_note_inner(
         Written::Raced => return raced_outcome(state, uri).await,
     };
     record_object_engagement(state, &row, author, object).await;
+    mark_discovered(state, row.id, depth.provenance).await;
     if depth.history {
         after_status_backfilled(state, &row).await;
         debug!(status = %row.id, "a remote note was ingested as history");
@@ -417,6 +448,20 @@ async fn ingest_note_inner(
         "a remote note was ingested"
     );
     Ok(IngestOutcome::Created(row))
+}
+
+/// Flags the just-created row `id` of a discovery ingest, unless anything local is involved.
+///
+/// Any other `provenance` writes nothing. A failed write is logged and
+/// swallowed: the post stays an ordinary, kept post, which is the safe side.
+async fn mark_discovered(state: &AppState, id: Uuid, provenance: Provenance) {
+    if provenance != Provenance::Discovery {
+        return;
+    }
+    match status::mark_discovery_only(&state.db, id).await {
+        Ok(marked) => debug!(status = %id, marked, "discovery provenance"),
+        Err(err) => warn!(%err, status = %id, "discovery flag not written"),
+    }
 }
 
 /// Step 11: a remote reply stored with an unresolved parent id gets the
