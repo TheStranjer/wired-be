@@ -29,4 +29,9 @@ pub(super) const ROWS: &[RouteSpec] = &[
         path: "/api/v1/wired/timelines/connected/weights",
         auth: AuthClass::User,
     },
+    RouteSpec {
+        method: "POST",
+        path: "/api/v1/wired/timelines/connected/show_less",
+        auth: AuthClass::User,
+    },
 ];
