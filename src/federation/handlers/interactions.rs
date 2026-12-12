@@ -292,6 +292,67 @@ mod tests {
         ActivityView::parse(&activity).expect("the fixture is a dispatchable activity")
     }
 
+    /// A discovery-only public post of the remote account `carol`.
+    async fn discovery_post(pool: &PgPool) -> Status {
+        let carol = insert(
+            pool,
+            &NewUser {
+                nickname: "carol@remote.example".to_owned(),
+                ap_id: "https://remote.example/users/carol".to_owned(),
+                local: Flag::new(false),
+                domain: Some("remote.example".to_owned()),
+                ..NewUser::default()
+            },
+        )
+        .await
+        .expect("the author fixture inserts");
+        let row = status::insert(
+            pool,
+            TEST_BASE_URL,
+            &status::NewStatus {
+                uri: Some("https://remote.example/objects/discovered".to_owned()),
+                user_id: carol.id,
+                ..status::NewStatus::default()
+            },
+        )
+        .await
+        .expect("the status fixture inserts");
+        let marked = status::mark_discovery_only(pool, row.id)
+            .await
+            .expect("the mark runs");
+        assert!(marked, "an untouched remote post is a discovery");
+        row
+    }
+
+    /// A boost delivered here keeps the boosted post.
+    #[tokio::test]
+    async fn an_inbound_announce_keeps_the_original() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let state = app_state(&pool);
+        let bob = signer(&pool).await;
+        let original = discovery_post(&pool).await;
+        let boost = view(
+            "Announce",
+            "keep-1",
+            BOB,
+            json!(original.uri),
+            json!({"to": ["https://www.w3.org/ns/activitystreams#Public"]}),
+        );
+
+        let outcome = handle_announce(state, boost, bob)
+            .await
+            .expect("the boost folds");
+
+        assert_eq!(outcome, Outcome::Handled, "the boost stands");
+        let flagged: bool = sqlx::query_scalar("SELECT discovery_only FROM statuses WHERE id = $1")
+            .bind(original.id)
+            .fetch_one(&pool)
+            .await
+            .expect("the flag reads");
+        assert!(!flagged, "kept");
+    }
+
     #[test]
     fn register_binds_the_three_interactions_and_their_withdrawals() {
         let mut handlers = Handlers::new();

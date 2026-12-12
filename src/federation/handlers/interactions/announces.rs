@@ -78,6 +78,10 @@ pub(super) async fn apply_announce(
             FederationError::transient("could not fold the remote interaction's boost", &err)
         })?;
     after_reblog_changed(&state, &reblog, true).await;
+    // The booster's followers here will see the original.
+    status::clear_discovery_only(&state.db, target.id)
+        .await
+        .map_err(|err| FederationError::transient("the discovery flag clear failed", &err))?;
     debug!(
         status = %target.id,
         actor = %signer.nickname,

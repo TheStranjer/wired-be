@@ -59,7 +59,13 @@ pub(super) async fn apply_update(
         .await
         .transient("the status uri read failed")?;
     match stored.filter(|row| row.user_id == signer.id && row.deleted_at.is_none()) {
-        Some(row) => fold_edit(&state, object, &signer, &row).await,
+        Some(row) => {
+            // An `Update` only arrives because the author has an audience here.
+            status::clear_discovery_only(&state.db, row.id)
+                .await
+                .transient("the discovery flag clear failed")?;
+            fold_edit(&state, object, &signer, &row).await
+        }
         None => ingest_the_rest(&state, &signer, object).await,
     }
 }
@@ -294,6 +300,8 @@ fn update_time(object: &Value, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     clamped_time(object.get("updated"), now)
 }
 
+#[cfg(test)]
+mod discovery_tests;
 #[cfg(test)]
 mod emoji_tests;
 #[cfg(test)]

@@ -108,6 +108,10 @@ pub(super) async fn show_status(
         }
         Err(err) => return Err(err),
     };
+    // A signed-in lookup keeps a discovered post; an anonymous one does not.
+    if viewer.is_some() {
+        status::clear_discovery_only(&state.db, row.id).await?;
+    }
     let rendered = render_status(&state, ViewerMode::User(viewer), &row).await?;
     Ok(Json(rendered.ok_or(AppError::NotFound)?))
 }

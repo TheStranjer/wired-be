@@ -102,6 +102,10 @@ pub(super) async fn get_status_context(
     auth.require_user_scope(READ_STATUSES)?;
     let viewer = auth.0.as_ref();
     let row = status_for_viewer_or_404(&state, viewer, &id).await?;
+    // Opening the thread while signed in keeps a discovered post.
+    if viewer.is_some() {
+        status::clear_discovery_only(&state.db, row.id).await?;
+    }
     let ancestor_rows = visible_ancestors(&state, viewer, row.id).await?;
     let descendant_rows = visible_descendants(&state, viewer, row.id).await?;
     let rendered_ancestors =
