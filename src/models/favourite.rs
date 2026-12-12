@@ -178,7 +178,9 @@ pub async fn favourite(
     user_id: Uuid,
     status_id: Uuid,
 ) -> AppResult<Option<Favourite>> {
-    favourite_like(pool, user_id, status_id, &new_activity_ap_id(base_url)).await
+    let created = favourite_like(pool, user_id, status_id, &new_activity_ap_id(base_url)).await?;
+    status::clear_discovery_only(pool, status_id).await?;
+    Ok(created)
 }
 
 /// Records `user_id`'s like of `status_id` standing for one `Like` activity

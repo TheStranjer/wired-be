@@ -86,6 +86,9 @@ pub async fn mark_discovery_only(pool: &PgPool, id: Uuid) -> AppResult<bool> {
 }
 
 #[cfg(test)]
+mod keep_tests;
+
+#[cfg(test)]
 mod tests {
     use chrono::{DateTime, Utc};
 

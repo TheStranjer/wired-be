@@ -7,7 +7,7 @@ use wired_be::{
     config::TEST_BASE_URL,
     models::{
         custom_emoji::{self, NewCustomEmoji},
-        status::Visibility,
+        status::{self, NewStatus, Visibility},
     },
 };
 
@@ -436,4 +436,35 @@ async fn a_status_this_route_may_not_answer_is_the_shared_four_zero_four() {
         stored(&pool).await.is_empty(),
         "an unreachable status took no reactions"
     );
+}
+
+/// Reacting over HTTP keeps a post stored for discovery out of the prune.
+#[tokio::test]
+async fn reacting_keeps_a_discovered_post() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let app = common::test_app(pool.clone());
+    let (_alice, token) = reader_and_writer(&pool, "alice").await;
+    let bob = common::create_remote_user(&pool, "bob", "remote.example").await;
+    let new = NewStatus {
+        uri: Some("https://remote.example/objects/found".to_owned()),
+        user_id: bob.id,
+        ..NewStatus::default()
+    };
+    let found = status::insert(&pool, TEST_BASE_URL, &new)
+        .await
+        .expect("the mirrored post inserts");
+    let marked = status::mark_discovery_only(&pool, found.id)
+        .await
+        .expect("the mark runs");
+    assert!(marked, "an untouched remote post is a discovery");
+
+    react_ok(&app, &token, &found.id, THUMB).await;
+
+    let flagged: bool = sqlx::query_scalar("SELECT discovery_only FROM statuses WHERE id = $1")
+        .bind(found.id)
+        .fetch_one(&pool)
+        .await
+        .expect("the flag reads");
+    assert!(!flagged, "the reaction keeps the post");
 }

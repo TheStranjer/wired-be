@@ -7,7 +7,10 @@ use std::sync::LazyLock;
 use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
-use crate::error::{AppError, AppResult};
+use crate::{
+    error::{AppError, AppResult},
+    models::status::clear_discovery_only,
+};
 
 use super::{POLL_COLUMNS, Poll};
 
@@ -159,6 +162,7 @@ pub async fn cast_vote(
         .execute(&mut *tx)
         .await
         .map(drop)?;
+    clear_discovery_only(&mut *tx, stand.status_id).await?;
     tx.commit().await?;
     Ok(true)
 }

@@ -132,7 +132,7 @@ use crate::{
         custom_emoji::{self, CustomEmoji},
         emoji_reaction::{self, EmojiReaction as ReactionRow, NewReaction, ReactorGroup},
         mute,
-        status::Status as StatusRow,
+        status::{Status as StatusRow, clear_discovery_only},
         user::{self, User},
     },
     oauth::scopes::{READ_STATUSES, WRITE_STATUSES},
@@ -246,6 +246,7 @@ async fn react(
         accepted.domain.as_deref(),
     )
     .await?;
+    clear_discovery_only(&state.db, stored.status_id).await?;
     debug!(
         status = %row.id,
         user = %auth.0.id,

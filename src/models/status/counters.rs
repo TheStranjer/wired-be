@@ -17,7 +17,7 @@ use crate::{
     },
 };
 
-use super::{Counter, Status};
+use super::{Counter, Status, clear_discovery_only};
 
 /// The author's denormalised post count and newest-post time, moved by one
 /// status: `last_status_at` only ever moves forward, so importing an old
@@ -73,6 +73,7 @@ pub async fn bump_counter(pool: &PgPool, id: Uuid, counter: Counter, delta: i32)
 pub(super) async fn count_new_post(conn: &mut PgConnection, status: &Status) -> AppResult<()> {
     step_author(conn, status, 1).await?;
     bump_linked(conn, status, 1).await?;
+    keep_linked(conn, status).await?;
     if status.reblog_of_id.is_none() {
         affinity::add_tag_points(conn, status.user_id, status.id, TAG_POINTS).await?;
     }
@@ -122,6 +123,24 @@ async fn bump_linked(conn: &mut PgConnection, status: &Status, delta: i32) -> Ap
         if delta > 0 {
             affinity::record_engagement(conn, status.user_id, target_id, kind).await?;
         }
+    }
+    Ok(())
+}
+
+/// Keeps the posts a local `status` links to out of the discovery prune.
+///
+/// A remote status keeps nothing.
+async fn keep_linked(conn: &mut PgConnection, status: &Status) -> AppResult<()> {
+    if !status.local {
+        return Ok(());
+    }
+    let links = [
+        status.in_reply_to_id,
+        status.reblog_of_id,
+        status.quote_of_id,
+    ];
+    for target_id in links.into_iter().flatten() {
+        clear_discovery_only(&mut *conn, target_id).await?;
     }
     Ok(())
 }

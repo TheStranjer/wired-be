@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     error::{AppError, AppResult},
-    models::user::User,
+    models::{status::clear_discovery_only_for_author, user::User},
     util::id::{new_activity_ap_id, new_id},
 };
 
@@ -86,15 +86,19 @@ pub async fn follow(
     let state = initial_state(target);
     // A remote follower's own `Follow` id is recorded by the federation layer.
     let ap_id = follower.local.get().then(|| new_activity_ap_id(base_url));
-    match get(pool, follower.id, target.id).await? {
+    let follow = match get(pool, follower.id, target.id).await? {
         // Already open: this follow changes nothing, so the stored row is
         // the answer and no counter moves.
-        Some(follow) if follow.state != FollowState::Rejected => Ok(follow),
+        Some(follow) if follow.state != FollowState::Rejected => follow,
         // A rejected request is revived at the state of this follow.
-        Some(previous) => reopen(pool, previous.id, state, ap_id).await,
+        Some(previous) => reopen(pool, previous.id, state, ap_id).await?,
         // Nothing yet.
-        None => insert_follow(pool, follower.id, target.id, state, ap_id).await,
+        None => insert_follow(pool, follower.id, target.id, state, ap_id).await?,
+    };
+    if follower.local.get() {
+        clear_discovery_only_for_author(pool, target.id).await?;
     }
+    Ok(follow)
 }
 
 /// Writes the first relationship of a pair and returns it, stepping the
