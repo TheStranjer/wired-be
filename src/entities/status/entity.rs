@@ -17,7 +17,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
-    PlainText, PleromaMetadata, QuoteApproval, StatusApplication, StatusSource,
+    PlainText, PleromaMetadata, QuoteApproval, StatusApplication, StatusSource, StatusWired,
     pleroma::{BlockViewer, pleroma_block},
     source::QuoteSlot,
 };
@@ -49,7 +49,8 @@ use crate::{
 /// `application`, `reblog`, `in_reply_to_id`, `in_reply_to_account_id`,
 /// `language`, `card`, `poll`, `edited_at`, `quote`, `quote_id` and the
 /// `pleroma` nulls) render JSON `null` rather than disappearing, as
-/// Pleroma's renderer sends them.
+/// Pleroma's renderer sends them. The one exception is [`wired`](Self::wired),
+/// which is left out unless a Wired surface filled it.
 #[derive(Debug, Serialize)]
 pub struct Status {
     /// The status id as the hyphenated lowercase `UUIDv7` string
@@ -178,6 +179,9 @@ pub struct Status {
     pub filtered: Vec<FilterResult>,
     /// Pleroma's extension block (see [`PleromaMetadata`]).
     pub pleroma: PleromaMetadata,
+    /// Wired-only data; present only on Wired surfaces such as the Connected feed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wired: Option<StatusWired>,
 }
 
 impl Status {
@@ -276,6 +280,7 @@ impl Status {
                     parent_visible,
                 },
             ),
+            wired: None,
         }
     }
 }

@@ -2,6 +2,7 @@
 //! (`docs/ARCHITECTURE.md` decision 17).
 
 mod show_less;
+mod timeline;
 mod weights;
 
 use axum::{
@@ -16,6 +17,10 @@ use crate::state::AppState;
 /// Paths are relative to `/api/v1`.
 pub(super) fn router() -> Router<AppState> {
     Router::new()
+        .route(
+            "/wired/timelines/connected",
+            get(timeline::connected_timeline),
+        )
         .route(
             "/wired/timelines/connected/weights",
             get(weights::get_weights).put(weights::put_weights),

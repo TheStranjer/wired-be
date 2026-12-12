@@ -134,6 +134,7 @@ impl From<AppError> for JsonFailure {
             | AppError::NotImplemented
             | AppError::RouteNotFound
             | AppError::Gone
+            | AppError::GoneMessage(_)
             | AppError::Conflict(_)
             | AppError::PayloadTooLarge(_)
             | AppError::UnsupportedMediaType(_)

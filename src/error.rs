@@ -82,6 +82,8 @@ pub enum AppError {
     /// The resource is permanently gone: a deactivated local account's
     /// `ActivityPub` actor (410), so federation stops retrying it.
     Gone,
+    /// 410 with a specific message (an expired Connected snapshot).
+    GoneMessage(String),
     /// The request conflicts with existing state, e.g. a duplicate (409).
     Conflict(String),
     /// The request body, or one part of it, is larger than the endpoint
@@ -159,7 +161,7 @@ impl AppError {
             | Self::NotFoundMessage(_)
             | Self::NotImplemented
             | Self::RouteNotFound => StatusCode::NOT_FOUND,
-            Self::Gone => StatusCode::GONE,
+            Self::Gone | Self::GoneMessage(_) => StatusCode::GONE,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -190,6 +192,7 @@ impl AppError {
             | Self::ServiceUnavailable(detail)
             | Self::Unprocessable(detail)
             | Self::InternalMessage(detail)
+            | Self::GoneMessage(detail)
             | Self::NotFoundMessage(detail) => detail,
             Self::NotFound => NOT_FOUND_MESSAGE,
             Self::NotImplemented => NOT_IMPLEMENTED_MESSAGE,
@@ -234,6 +237,7 @@ impl fmt::Display for AppError {
             | Self::InternalMessage(detail)
             | Self::Internal(detail)
             | Self::BadGateway(detail)
+            | Self::GoneMessage(detail)
             | Self::NotFoundMessage(detail) => f.write_str(detail),
             Self::NotFound => f.write_str(NOT_FOUND_MESSAGE),
             Self::NotImplemented => f.write_str(NOT_IMPLEMENTED_MESSAGE),
@@ -258,6 +262,7 @@ impl Error for AppError {
             | Self::NotImplemented
             | Self::RouteNotFound
             | Self::Gone
+            | Self::GoneMessage(_)
             | Self::Conflict(_)
             | Self::PayloadTooLarge(_)
             | Self::UnsupportedMediaType(_)
@@ -396,6 +401,10 @@ mod tests {
             (AppError::NotImplemented, NOT_IMPLEMENTED_MESSAGE),
             (AppError::RouteNotFound, ROUTE_NOT_FOUND_MESSAGE),
             (AppError::Gone, GONE_MESSAGE),
+            (
+                AppError::GoneMessage("snapshot expired".to_owned()),
+                "snapshot expired",
+            ),
             (AppError::Conflict("taken".to_owned()), "taken"),
             (AppError::PayloadTooLarge("too big".to_owned()), "too big"),
             (
@@ -500,6 +509,17 @@ mod tests {
                 "WWW-Authenticate belongs to 401 only, not to {status}"
             );
         }
+    }
+
+    /// The message-carrying 410 answers, displays and sources like a client error.
+    #[tokio::test]
+    async fn gone_message_is_a_410_with_its_text() {
+        let error = AppError::GoneMessage("snapshot expired".to_owned());
+        assert_eq!(error.to_string(), "snapshot expired", "display is the text");
+        assert!(error.source().is_none(), "a plain error has no source");
+        let (status, _, body) = render(error).await;
+        assert_eq!(status, StatusCode::GONE, "410 status");
+        assert_eq!(body, json_body("snapshot expired"), "410 body");
     }
 
     #[tokio::test]
