@@ -32,6 +32,8 @@
 //! - `federator.featured_tags` ([`federation::featured_tags::KIND_SYNC`])
 //! - `actors.refresh_counts` ([`federation::remote_counts::KIND_REFRESH`])
 //! - `actors.refresh_counts_sweep` ([`federation::remote_counts::KIND_SWEEP`])
+//! - `connected.refresh` ([`jobs::connected_refresh::KIND_REFRESH`]), which
+//!   lives in `src/jobs/` but re-reads `ActivityPub` objects
 //!
 //! # Remote history
 //!
@@ -74,7 +76,7 @@ use crate::{
     config::Config,
     error::AppResult,
     federation,
-    jobs::{HandlerFn, QUEUE_FEDERATOR_INCOMING, QUEUE_FEDERATOR_OUTGOING},
+    jobs::{self, HandlerFn, QUEUE_FEDERATOR_INCOMING, QUEUE_FEDERATOR_OUTGOING},
     models::{
         activitypub_actor::{self, ActivityPubActorWrite, ActorStatus},
         user::{
@@ -151,6 +153,10 @@ const ACTIVITYPUB_JOB_HANDLERS: &[(&str, HandlerFn)] = &[
     (
         federation::remote_counts::KIND_SWEEP,
         federation::remote_counts::handle_sweep,
+    ),
+    (
+        jobs::connected_refresh::KIND_REFRESH,
+        jobs::connected_refresh::handle_refresh,
     ),
 ];
 

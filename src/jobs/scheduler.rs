@@ -132,7 +132,11 @@ pub struct PeriodicJob {
 /// window. The daily sweep of remote accounts' stale counts
 /// ([`actors.refresh_counts_sweep`](crate::federation::remote_counts::KIND_SWEEP))
 /// shares it too: it only queues the per-account refresh jobs, and the
-/// period decides how stale a followed account's counts can grow.
+/// period decides how stale a followed account's counts can grow. The
+/// Connected feed's engagement refresh
+/// ([`connected.refresh`](super::connected_refresh::KIND_REFRESH)) runs every
+/// five minutes on [`QUEUE_CONNECTED`](super::QUEUE_CONNECTED), so it never
+/// takes a slot of the main worker.
 #[must_use]
 pub fn periodic_jobs() -> Vec<PeriodicJob> {
     vec![
@@ -198,6 +202,11 @@ pub fn periodic_jobs() -> Vec<PeriodicJob> {
             kind: crate::federation::remote_counts::KIND_SWEEP,
             queue: super::QUEUE_BACKGROUND,
             every: Duration::from_hours(24),
+        },
+        PeriodicJob {
+            kind: super::connected_refresh::KIND_REFRESH,
+            queue: super::QUEUE_CONNECTED,
+            every: Duration::from_secs(300),
         },
     ]
 }

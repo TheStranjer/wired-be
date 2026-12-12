@@ -43,6 +43,11 @@ pub struct PostRankBase {
     pub peer_domain: Option<String>,
     /// When the row was last recomputed.
     pub updated_at: DateTime<Utc>,
+    /// When the engagement refresh may re-read this remote post next.
+    ///
+    /// `None` until the first re-read; written by
+    /// [`connected_refresh`](crate::jobs::connected_refresh) only.
+    pub next_refresh_at: Option<DateTime<Utc>>,
 }
 
 /// How long a post stays rankable.

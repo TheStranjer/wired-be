@@ -325,10 +325,11 @@ One process runs four cooperating tasks (`wired_be::serve`):
 - the **periodic scheduler** ([`src/jobs/scheduler.rs`](src/jobs/scheduler.rs)):
   a ten-second tick that enqueues the recurring jobs — status expiry, the
   scheduled-status fires, the daily maintenance, token, jobs-table and
-  backup sweeps, the media sweep, the host probes and the
-  received-activity prune — as ordinary queue rows. Each period is one row
-  deduplicated by a unique key, so any number of schedulers agree and the
-  work runs once per period wherever a worker picks it up;
+  backup sweeps, the media sweep, the host probes, the received-activity
+  prune and the Connected feed's five-minute re-read of remote posts'
+  engagement (on the `connected` queue) — as ordinary queue rows. Each period
+  is one row deduplicated by a unique key, so any number of schedulers agree
+  and the work runs once per period wherever a worker picks it up;
 - the streaming `NOTIFY` listener, mirroring other processes' events onto
   this instance's WebSocket hub.
 
