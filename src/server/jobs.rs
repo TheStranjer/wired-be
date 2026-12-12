@@ -87,6 +87,10 @@ const JOB_HANDLERS: &[(&str, HandlerFn)] = &[
         jobs::connected_crawl::KIND_SEED,
         jobs::connected_crawl::handle_seed,
     ),
+    (
+        jobs::connected_prune::KIND_PRUNE,
+        jobs::connected_prune::handle_prune,
+    ),
 ];
 
 /// The [`JobRegistry`] the [`serve`](super::serve) worker runs: every job
