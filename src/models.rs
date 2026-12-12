@@ -69,6 +69,7 @@ pub mod oauth_token;
 pub mod password_reset;
 pub mod pinned_status;
 pub mod poll;
+pub mod post_rank;
 pub mod quote_authorization;
 pub mod quote_request;
 pub mod relationship;

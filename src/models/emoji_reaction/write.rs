@@ -7,6 +7,7 @@ use uuid::Uuid;
 use super::{EmojiReaction, NewReaction};
 use crate::{
     error::AppResult,
+    models::post_rank,
     util::{
         emoji::canonical,
         id::{new_activity_ap_id, new_id},
@@ -86,6 +87,7 @@ pub async fn react_in_domain(
         .bind(domain)
         .fetch_one(pool)
         .await?;
+    post_rank::refresh(pool, reaction.status_id).await?;
     Ok(row)
 }
 

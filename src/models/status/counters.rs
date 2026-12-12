@@ -3,12 +3,13 @@
 //! zero, one literal statement per counter. [`insert`](super::insert) and
 //! [`soft_delete`](super::soft_delete) move the linked counters with the
 //! rows they write; [`bump_counter`] is left to the counters no status row
-//! links to.
+//! links to. Every step here also recomputes the
+//! [`post_rank`](crate::models::post_rank) row of the status it moves.
 
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::error::AppResult;
+use crate::{error::AppResult, models::post_rank};
 
 use super::{Counter, Status};
 
@@ -65,14 +66,16 @@ pub async fn bump_counter(pool: &PgPool, id: Uuid, counter: Counter, delta: i32)
 /// status.
 pub(super) async fn count_new_post(conn: &mut PgConnection, status: &Status) -> AppResult<()> {
     step_author(conn, status, 1).await?;
-    bump_linked(conn, status, 1).await
+    bump_linked(conn, status, 1).await?;
+    post_rank::refresh_conn(conn, status.id).await
 }
 
 /// Steps the counters the deleted `status` had fed back down on `conn`: its
 /// author's `statuses_count` and whatever it counted on another status.
 pub(super) async fn uncount_deleted(conn: &mut PgConnection, status: &Status) -> AppResult<()> {
     step_author(conn, status, -1).await?;
-    bump_linked(conn, status, -1).await
+    bump_linked(conn, status, -1).await?;
+    post_rank::refresh_conn(conn, status.id).await
 }
 
 /// Adds `delta` to the post count of `status`'s author and offers its
@@ -123,7 +126,7 @@ pub(super) async fn step_counter(
         .execute(&mut *conn)
         .await
         .map(drop)?;
-    Ok(())
+    post_rank::refresh_conn(conn, id).await
 }
 
 /// The statement that steps one counter, picked by which [`Counter`] it is:

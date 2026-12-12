@@ -5,7 +5,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::EmojiReaction;
-use crate::{error::AppResult, util::emoji::canonical};
+use crate::{error::AppResult, models::post_rank, util::emoji::canonical};
 
 /// [`unreact_in_domain`]: one account's one emoji on one status; a pair that
 /// never reacted (or already withdrew) deletes nothing, so withdrawal is
@@ -61,6 +61,9 @@ pub async fn unreact_in_domain(
         .bind(domain)
         .fetch_optional(pool)
         .await?;
+    if removed.is_some() {
+        post_rank::refresh(pool, status_id).await?;
+    }
     Ok(removed)
 }
 
