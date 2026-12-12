@@ -5,7 +5,8 @@
 //! permits of their own ([`fetch`]). The posts a viewer's feed may hold come
 //! from [`candidates`]; their order is decided by the pure ranking in
 //! [`score`], and [`timeline`] stores it for paging. The peer graph is walked by
-//! [`connected_crawl`](crate::jobs::connected_crawl).
+//! [`connected_crawl`](crate::jobs::connected_crawl), and its trending posts
+//! are pulled by [`connected_pull`](crate::jobs::connected_pull).
 
 pub mod candidates;
 pub mod fetch;
