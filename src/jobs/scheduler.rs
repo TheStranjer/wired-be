@@ -11,7 +11,8 @@
 //! daily deleted-local-status purge, the six-hourly orphaned-local-media
 //! sweep, the six-hourly unreachable-host `nodeinfo` probe, the daily
 //! received-activity-ledger prune, the daily backup-expiry purge, the daily
-//! remote-account count refresh sweep, the five-minute Connected peer crawl
+//! remote-account count refresh sweep, the five-minute Connected peer crawl,
+//! the fifteen-minute Connected trend pull
 //! and the daily Connected frontier seed; later tickets
 //! append one line per entry), and [`run`] ticks every
 //! ten seconds, enqueueing each registry job with the
@@ -140,11 +141,13 @@ pub struct PeriodicJob {
 /// ([`connected.crawl`](super::connected_crawl::KIND_CRAWL)) and the
 /// engagement refresh
 /// ([`connected.refresh`](super::connected_refresh::KIND_REFRESH)) every five
-/// minutes, and the daily frontier seed
+/// minutes, the trend pull
+/// ([`connected.pull_trends`](super::connected_pull::KIND_PULL)) every
+/// fifteen, and the daily frontier seed
 /// ([`connected.seed_peers`](super::connected_crawl::KIND_SEED)).
 #[must_use]
 pub fn periodic_jobs() -> Vec<PeriodicJob> {
-    vec![
+    let mut jobs = vec![
         PeriodicJob {
             kind: crate::streaming::hub::KIND_CLEANUP,
             queue: super::QUEUE_BACKGROUND,
@@ -208,6 +211,14 @@ pub fn periodic_jobs() -> Vec<PeriodicJob> {
             queue: super::QUEUE_BACKGROUND,
             every: Duration::from_hours(24),
         },
+    ];
+    jobs.extend(connected_jobs());
+    jobs
+}
+
+/// The Connected feed's share of [`periodic_jobs`].
+const fn connected_jobs() -> [PeriodicJob; 4] {
+    [
         PeriodicJob {
             kind: super::connected_crawl::KIND_CRAWL,
             queue: super::QUEUE_CONNECTED,
@@ -222,6 +233,11 @@ pub fn periodic_jobs() -> Vec<PeriodicJob> {
             kind: super::connected_refresh::KIND_REFRESH,
             queue: super::QUEUE_CONNECTED,
             every: Duration::from_secs(300),
+        },
+        PeriodicJob {
+            kind: super::connected_pull::KIND_PULL,
+            queue: super::QUEUE_CONNECTED,
+            every: Duration::from_mins(15),
         },
     ]
 }

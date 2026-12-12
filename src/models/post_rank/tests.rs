@@ -358,3 +358,39 @@ async fn refresh_keeps_the_peer_boost() {
         "the peer is kept"
     );
 }
+
+/// A weaker peer boost changes nothing; a stronger one takes the value and the name.
+#[tokio::test]
+async fn set_peer_boost_keeps_the_strongest() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = local_user(&pool, "alice").await;
+    let status = post(&pool, &alice).await;
+
+    set_peer_boost(&pool, status.id, 0.5, "a.example")
+        .await
+        .expect("the first boost is written");
+    set_peer_boost(&pool, status.id, 0.3, "b.example")
+        .await
+        .expect("the weaker boost is written");
+
+    let kept = ranked(&pool, status.id).await;
+    assert_close(kept.peer_boost, 0.5);
+    assert_eq!(
+        kept.peer_domain.as_deref(),
+        Some("a.example"),
+        "the stronger peer keeps the name"
+    );
+
+    set_peer_boost(&pool, status.id, 0.9, "b.example")
+        .await
+        .expect("the stronger boost is written");
+
+    let raised = ranked(&pool, status.id).await;
+    assert_close(raised.peer_boost, 0.9);
+    assert_eq!(
+        raised.peer_domain.as_deref(),
+        Some("b.example"),
+        "the stronger peer takes the name"
+    );
+}
