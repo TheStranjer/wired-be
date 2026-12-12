@@ -1,0 +1,18 @@
+//! The Wired Connected feed's routes, under `/api/v1/wired/timelines/connected`
+//! (`docs/ARCHITECTURE.md` decision 17).
+
+mod weights;
+
+use axum::{Router, routing::get};
+
+use crate::state::AppState;
+
+/// The Connected feed's routes, mounted with the `ActivityPub`-backed ones.
+///
+/// Paths are relative to `/api/v1`.
+pub(super) fn router() -> Router<AppState> {
+    Router::new().route(
+        "/wired/timelines/connected/weights",
+        get(weights::get_weights).put(weights::put_weights),
+    )
+}

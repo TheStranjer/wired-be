@@ -19,4 +19,14 @@ pub(super) const ROWS: &[RouteSpec] = &[
         path: "/api/v1/wired/protocols/:protocol/claim",
         auth: AuthClass::User,
     },
+    RouteSpec {
+        method: "GET",
+        path: "/api/v1/wired/timelines/connected/weights",
+        auth: AuthClass::User,
+    },
+    RouteSpec {
+        method: "PUT",
+        path: "/api/v1/wired/timelines/connected/weights",
+        auth: AuthClass::User,
+    },
 ];
