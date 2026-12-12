@@ -30,8 +30,10 @@
 //! fields in `text`, the audience rules in `addressing`, the `tag` array
 //! in `tags`, the media in `attachments` and the `Question`'s poll in
 //! `polls`; the data shapes live in `types`, and [`parse_note`] stitches
-//! their parts together here. The root keeps the shared constants and
-//! re-exports the whole outside-facing surface.
+//! their parts together here. The engagement totals a document states are
+//! read apart from the note, by [`parse_engagement`] in `engagement`. The
+//! root keeps the shared constants and re-exports the whole outside-facing
+//! surface.
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -44,6 +46,7 @@ use crate::{
 
 pub mod addressing;
 pub mod attachments;
+mod engagement;
 mod envelope;
 mod polls;
 mod quote_policy;
@@ -54,6 +57,7 @@ mod text;
 mod timed;
 mod types;
 
+pub use engagement::{ParsedEngagement, parse_engagement, total_items};
 pub use types::{
     ParseError, ParsedAttachment, ParsedNote, ParsedPoll, ParsedPollOption, RemoteEmoji,
 };
