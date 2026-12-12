@@ -664,6 +664,9 @@ mod tag_display_names;
 /// Tags over HTTP (`/api/v1/tags/{name}`, `/api/v1/followed_tags`, trends).
 mod tags;
 
+/// The ranked trends (`/api/v1/trends`, `…/trends/tags`, `…/trends/statuses`).
+mod trends;
+
 /// Thread mutes over HTTP (`/api/v1/statuses/{id}/mute` and its `…/unmute`
 /// twin) and the `muted` / `pleroma.thread_muted` entity flags.
 mod thread_mutes;
