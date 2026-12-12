@@ -171,6 +171,12 @@ cite these decisions by number.
     `wired:peer_crawl` says this backend has the Connected feed's peer crawl
     settings: admin config group `:wired`, key `:peer_crawl`.
 
+    `wired:connected_timeline` says `GET /api/v1/wired/timelines/connected`
+    serves the ranked Connected feed. It ranks once, keeps the order for 15
+    minutes and pages inside that snapshot (the `Link` header's `page` and
+    `offset`; only `next`). Only there does a status carry
+    `wired.connected.reasons`.
+
 18. **Protocols are adapters**: wired-be speaks more than one wire protocol,
     and each one plugs in through one trait. Core never names a protocol.
     `docs/ADDING_A_PROTOCOL.md` is the ordered playbook for adding one; this

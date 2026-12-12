@@ -4,7 +4,7 @@
 //! aside while the process is busy ([`load`]) and fetch from peers under
 //! permits of their own ([`fetch`]). The posts a viewer's feed may hold come
 //! from [`candidates`]; their order is decided by the pure ranking in
-//! [`score`].
+//! [`score`], and [`timeline`] stores it for paging.
 
 pub mod candidates;
 pub mod fetch;
@@ -13,3 +13,4 @@ pub mod peer_fetch;
 pub mod peer_hosts;
 pub mod peer_priority;
 pub mod score;
+pub mod timeline;

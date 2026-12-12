@@ -14,7 +14,7 @@ pub(super) const BASE: &str = "https://test.example";
 /// The feature list Pleroma 2.10.2 advertises with its shipped defaults,
 /// spelled out here (as in `tests/nodeinfo.rs`) so the shared builder is
 /// checked against the ticket, not echoed by it.
-pub(super) const EXPECTED_FEATURES: [&str; 28] = [
+pub(super) const EXPECTED_FEATURES: [&str; 29] = [
     "pleroma_api",
     "mastodon_api",
     "mastodon_api_grouped_notifications",
@@ -43,6 +43,7 @@ pub(super) const EXPECTED_FEATURES: [&str; 28] = [
     "wired:protocols",
     "wired:scrobble_source",
     "wired:peer_crawl",
+    "wired:connected_timeline",
 ];
 
 /// The sorted top-level keys of the instance document — the ticket's key

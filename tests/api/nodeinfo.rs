@@ -82,7 +82,7 @@ const METADATA_KEYS: [&str; 17] = [
 
 /// The feature list Pleroma 2.10.2 advertises with its shipped defaults,
 /// spelled out here so the shared builder is checked, not echoed.
-const EXPECTED_FEATURES: [&str; 28] = [
+const EXPECTED_FEATURES: [&str; 29] = [
     "pleroma_api",
     "mastodon_api",
     "mastodon_api_grouped_notifications",
@@ -111,6 +111,7 @@ const EXPECTED_FEATURES: [&str; 28] = [
     "wired:protocols",
     "wired:scrobble_source",
     "wired:peer_crawl",
+    "wired:connected_timeline",
 ];
 
 /// The sorted object keys of `value`, for key-set assertions.

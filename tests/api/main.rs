@@ -187,6 +187,10 @@ mod collections;
 /// post.
 mod connected_show_less;
 
+/// `GET /api/v1/wired/timelines/connected`: the ranked feed and its snapshot
+/// paging.
+mod connected_timeline;
+
 /// `GET`/`PUT /api/v1/wired/timelines/connected/weights`: the caller's
 /// Connected feed weights.
 mod connected_weights;
