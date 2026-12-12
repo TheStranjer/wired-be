@@ -10,9 +10,12 @@ use crate::{
     models::{
         bookmark,
         emoji_reaction::{self, NewReaction},
-        favourite, follow,
+        favourite,
+        filter::{self, NewFilter},
+        follow,
         notification::{self, NewNotification, TYPE_MENTION},
         poll::{self, PollParams},
+        report::{self, Category, NewReport},
         status::{NewStatus, Status, Visibility, create_reblog, insert},
         user::{Flag, NewUser, User, insert as insert_user},
     },
@@ -104,6 +107,53 @@ async fn a_bookmark_keeps_the_post() {
         .await
         .expect("the bookmark writes");
 
+    assert!(!flag(&pool, row.id).await, "kept");
+}
+
+/// A local report citing the post keeps it.
+#[tokio::test]
+async fn a_report_keeps_the_cited_post() {
+    let db = test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = user(&pool, "alice").await;
+    let bob = remote_user(&pool, "bob").await;
+    let row = discovery_post_by(&pool, &bob).await;
+    let filing = NewReport {
+        comment: String::new(),
+        category: Category::Spam,
+        forwarded: false,
+        rule_ids: Vec::new(),
+        status_ids: vec![row.id],
+    };
+
+    let _report = report::create(&pool, BASE, &alice, &bob, &filing)
+        .await
+        .expect("the report files");
+
+    assert!(!flag(&pool, row.id).await, "kept");
+}
+
+/// Adding the post to a local filter keeps it.
+#[tokio::test]
+async fn a_filter_entry_keeps_the_post() {
+    let db = test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = user(&pool, "alice").await;
+    let row = discovery_post(&pool).await;
+    let new = NewFilter {
+        title: "hidden".to_owned(),
+        context: vec!["home".to_owned()],
+        ..NewFilter::default()
+    };
+    let mine = filter::create(&pool, alice.id, &new, &[])
+        .await
+        .expect("the filter writes");
+
+    let entry = filter::status::insert(&pool, mine.id, row.id)
+        .await
+        .expect("the entry writes");
+
+    assert!(entry.is_some(), "the entry is new");
     assert!(!flag(&pool, row.id).await, "kept");
 }
 

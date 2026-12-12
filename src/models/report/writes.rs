@@ -31,8 +31,13 @@ const INSERT_SQL: &str = "INSERT INTO reports (
 /// status cited twice in one request one row (the pair is the table's key).
 /// Only statuses authored by the report's target (`$3`) are attached: an id
 /// that names another account's status, or no status at all, is dropped, so
-/// no caller can pull a bystander's posts into the moderation record.
-const ATTACH_STATUSES_SQL: &str = "INSERT INTO report_statuses (report_id, status_id)
+/// no caller can pull a bystander's posts into the moderation record. A cited
+/// discovery-only post loses that flag, so no prune takes it from the record.
+const ATTACH_STATUSES_SQL: &str = "WITH kept AS (
+    UPDATE statuses SET discovery_only = false
+     WHERE id = ANY($2::uuid[]) AND user_id = $3 AND discovery_only
+)
+INSERT INTO report_statuses (report_id, status_id)
      SELECT $1::uuid, s.id FROM statuses s
      WHERE s.id = ANY($2::uuid[]) AND s.user_id = $3
 ON CONFLICT (report_id, status_id) DO NOTHING";
