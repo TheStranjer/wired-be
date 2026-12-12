@@ -17,7 +17,7 @@ use crate::{
         notifications, oauth_tokens, password_reset, pleroma_account_settings, pleroma_accounts,
         pleroma_bookmark_folders, pleroma_settings, polls, preferences, push, remote_interaction,
         reports, scheduled_statuses, scrobbles, search, statuses, streaming, tags, timelines,
-        wired,
+        trends, wired,
     },
     state::AppState,
 };
@@ -107,6 +107,7 @@ pub fn activitypub_router(state: &AppState) -> Router<AppState> {
         .merge(search::router(state))
         .merge(statuses::router(state))
         .merge(tags::router())
+        .merge(trends::router())
         .merge(timelines::router())
         .merge(connected::router())
         .merge(federation_status::router())

@@ -1,5 +1,5 @@
 //! Tags over HTTP: showing one hashtag, following and unfollowing it, the
-//! followed list, and the empty trends stubs (`docs/ARCHITECTURE.md`
+//! followed list, and the empty trending-links stub (`docs/ARCHITECTURE.md`
 //! decision 1).
 //!
 //! The reference is Pleroma's `TagController`
@@ -43,10 +43,10 @@
 //!   and is idempotent, a tenth-plus tag is the 422 limit, and an unfeature
 //!   of an unknown tag is the same 404 as `unfollow`. Every full Tag a
 //!   viewer asks for carries `featuring`.
-//! - `GET /api/v1/trends`, `/api/v1/trends/tags`, `/api/v1/trends/statuses`
-//!   and `/api/v1/trends/links` answer the empty array: Pleroma computes no
-//!   trends, and the ticket keeps it that way. The routes exist so clients
-//!   probing them get `[]` instead of a routing 404.
+//! - `GET /api/v1/trends/links` alone stays empty: no trending links are
+//!   computed, and the route exists so clients probing it get `[]` instead of
+//!   a routing 404. Trending tags and statuses are ranked by the `trends`
+//!   module, which renders its tags with `render_tag`.
 //!
 //! Followed tags do *not* pull statuses into the Home timeline (Mastodon
 //! does; Pleroma does not, and the ticket says do not).
@@ -88,8 +88,8 @@ const INVALID_HASHTAG: &str = "Invalid hashtag";
 const FEATURE_LIMIT: &str =
     "Validation failed: You have already featured the maximum number of hashtags";
 
-/// The `/api/v1/tags`, `/api/v1/followed_tags` and `/api/v1/trends` router,
-/// merged into [`crate::api::v1`].
+/// The `/api/v1/tags`, `/api/v1/followed_tags` and `/api/v1/trends/links`
+/// router, merged into [`crate::api::v1`].
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/tags/{name}", get(show_tag))
@@ -98,9 +98,6 @@ pub fn router() -> Router<AppState> {
         .route("/tags/{name}/feature", post(feature_tag))
         .route("/tags/{name}/unfeature", post(unfeature_tag))
         .route("/followed_tags", get(list_followed_tags))
-        .route("/trends", get(empty_array))
-        .route("/trends/tags", get(empty_array))
-        .route("/trends/statuses", get(empty_array))
         .route("/trends/links", get(empty_array))
 }
 
@@ -315,9 +312,8 @@ async fn list_followed_tags(
     Ok((headers, Json(tags)))
 }
 
-/// The trends endpoints' shared answer: `[]`, no authentication, no
-/// parameters — Pleroma computes no trending tags, statuses or links, and
-/// the ticket keeps all four routes empty.
+/// The trending-links answer: `[]`, no authentication, no parameters — no
+/// trending links are computed.
 async fn empty_array() -> AppResult<Json<Vec<Value>>> {
     Ok(Json(Vec::new()))
 }

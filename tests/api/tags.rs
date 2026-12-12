@@ -1,5 +1,5 @@
 //! Tags over HTTP (`/api/v1/tags/{name}`, its `follow`/`unfollow`,
-//! `/api/v1/followed_tags` and the `/api/v1/trends` stubs, WBE-116).
+//! `/api/v1/followed_tags` and the `/api/v1/trends/links` stub, WBE-116).
 //!
 //! The tests pin what the ticket promises. `GET /api/v1/tags/{name}` answers
 //! the full Tag: the seven-day `history` newest first, counts as strings, the
@@ -12,7 +12,7 @@
 //! `GET /api/v1/followed_tags` lists the caller's follows newest-first with a
 //! `Link` header keyed on the `hashtag_follows.position` ordinal (default
 //! page 20, `limit=0` every follow, no header for an empty page), and the
-//! four trends routes answer `[]` to anyone. Every gated route runs the
+//! trending links answer `[]` to anyone. Every gated route runs the
 //! `AuthUser` + `read:follows`/`write:follows` pipeline.
 
 #![cfg(test)]
@@ -730,28 +730,21 @@ async fn show_gates_a_presented_token_behind_read() {
     );
 }
 
-/// The four trends routes answer `[]` — to anyone, without a token, and
-/// without a tag row behind the answer.
+/// The trending links answer `[]` — to anyone, with or without a token.
 #[tokio::test]
-async fn trends_answer_empty_arrays() {
+async fn trend_links_answer_an_empty_array() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let bearer = user_and_token(&pool, "alice", "read").await;
     let app = common::test_app(pool);
 
-    for path in [
-        "/api/v1/trends",
-        "/api/v1/trends/tags",
-        "/api/v1/trends/statuses",
-        "/api/v1/trends/links",
-    ] {
-        let anonymous = common::TestRequest::get(path).send(&app).await;
-        common::assert_answer(&anonymous, StatusCode::OK, path);
-        assert_eq!(anonymous.text(), "[]", "{path} is empty");
-        let authed = get(&app, &bearer, path).await;
-        common::assert_answer(&authed, StatusCode::OK, &format!("{path} with a token"));
-        assert_eq!(authed.text(), "[]", "still empty");
-    }
+    let path = "/api/v1/trends/links";
+    let anonymous = common::TestRequest::get(path).send(&app).await;
+    common::assert_answer(&anonymous, StatusCode::OK, path);
+    assert_eq!(anonymous.text(), "[]", "{path} is empty");
+    let authed = get(&app, &bearer, path).await;
+    common::assert_answer(&authed, StatusCode::OK, "the links with a token");
+    assert_eq!(authed.text(), "[]", "still empty");
 }
 
 /// The default page is 20 follows and an over-cap request falls to the cap.
