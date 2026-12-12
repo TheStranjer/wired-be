@@ -70,8 +70,15 @@ pub const QUEUE_MAILER: &str = "mailer";
 pub const QUEUE_SCHEDULED: &str = "scheduled";
 /// Queue for slow background maintenance (pruning, housekeeping).
 pub const QUEUE_BACKGROUND: &str = "background";
-/// Default `JOB_QUEUES` value: every queue above, comma-separated, claim
-/// priority in list order.
+/// Queue for the Connected feed's background work.
+///
+/// Drained only by the dedicated one-slot worker that
+/// [`crate::serve`] starts; it is deliberately absent from
+/// [`DEFAULT_JOB_QUEUES`], so the main worker never claims these jobs and
+/// they never hold one of its slots.
+pub const QUEUE_CONNECTED: &str = "connected";
+/// Default `JOB_QUEUES` value: every queue above but [`QUEUE_CONNECTED`],
+/// comma-separated, claim priority in list order.
 pub const DEFAULT_JOB_QUEUES: &str =
     "default,federator_incoming,federator_outgoing,mailer,scheduled,background";
 
