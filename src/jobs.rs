@@ -21,6 +21,7 @@
 
 pub mod backups;
 pub mod connected_crawl;
+pub mod connected_prune;
 pub mod connected_pull;
 pub mod connected_refresh;
 pub mod deletion;

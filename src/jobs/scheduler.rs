@@ -12,9 +12,9 @@
 //! sweep, the six-hourly unreachable-host `nodeinfo` probe, the daily
 //! received-activity-ledger prune, the daily backup-expiry purge, the daily
 //! remote-account count refresh sweep, the five-minute Connected peer crawl,
-//! the fifteen-minute Connected trend pull
-//! and the daily Connected frontier seed; later tickets
-//! append one line per entry), and [`run`] ticks every
+//! the fifteen-minute Connected trend pull, the daily Connected frontier seed
+//! and the hourly Connected prune; later tickets append one line per entry),
+//! and [`run`] ticks every
 //! ten seconds, enqueueing each registry job with the
 //! `unique_key` `periodic:<kind>:<bucket>` — where [`bucket`] is
 //! `floor(unix_secs / every_secs)`. Every app instance derives the same key
@@ -59,6 +59,35 @@ pub struct PeriodicJob {
     /// Period between runs; the job enqueues once per [`bucket`] of this length.
     pub every: Duration,
 }
+
+/// The Connected feed's recurring jobs, all on the low-priority lane.
+const CONNECTED_JOBS: [PeriodicJob; 5] = [
+    PeriodicJob {
+        kind: super::connected_crawl::KIND_CRAWL,
+        queue: super::QUEUE_CONNECTED,
+        every: Duration::from_secs(300),
+    },
+    PeriodicJob {
+        kind: super::connected_crawl::KIND_SEED,
+        queue: super::QUEUE_CONNECTED,
+        every: Duration::from_hours(24),
+    },
+    PeriodicJob {
+        kind: super::connected_refresh::KIND_REFRESH,
+        queue: super::QUEUE_CONNECTED,
+        every: Duration::from_secs(300),
+    },
+    PeriodicJob {
+        kind: super::connected_pull::KIND_PULL,
+        queue: super::QUEUE_CONNECTED,
+        every: Duration::from_mins(15),
+    },
+    PeriodicJob {
+        kind: super::connected_prune::KIND_PRUNE,
+        queue: super::QUEUE_CONNECTED,
+        every: Duration::from_hours(1),
+    },
+];
 
 /// Every recurring job this instance schedules.
 ///
@@ -143,8 +172,10 @@ pub struct PeriodicJob {
 /// ([`connected.refresh`](super::connected_refresh::KIND_REFRESH)) every five
 /// minutes, the trend pull
 /// ([`connected.pull_trends`](super::connected_pull::KIND_PULL)) every
-/// fifteen, and the daily frontier seed
-/// ([`connected.seed_peers`](super::connected_crawl::KIND_SEED)).
+/// fifteen, the daily frontier seed
+/// ([`connected.seed_peers`](super::connected_crawl::KIND_SEED)) and the hourly
+/// prune of the feed's expired rows
+/// ([`connected.prune`](super::connected_prune::KIND_PRUNE)).
 #[must_use]
 pub fn periodic_jobs() -> Vec<PeriodicJob> {
     let mut jobs = vec![
@@ -212,34 +243,8 @@ pub fn periodic_jobs() -> Vec<PeriodicJob> {
             every: Duration::from_hours(24),
         },
     ];
-    jobs.extend(connected_jobs());
+    jobs.extend(CONNECTED_JOBS);
     jobs
-}
-
-/// The Connected feed's share of [`periodic_jobs`].
-const fn connected_jobs() -> [PeriodicJob; 4] {
-    [
-        PeriodicJob {
-            kind: super::connected_crawl::KIND_CRAWL,
-            queue: super::QUEUE_CONNECTED,
-            every: Duration::from_secs(300),
-        },
-        PeriodicJob {
-            kind: super::connected_crawl::KIND_SEED,
-            queue: super::QUEUE_CONNECTED,
-            every: Duration::from_hours(24),
-        },
-        PeriodicJob {
-            kind: super::connected_refresh::KIND_REFRESH,
-            queue: super::QUEUE_CONNECTED,
-            every: Duration::from_secs(300),
-        },
-        PeriodicJob {
-            kind: super::connected_pull::KIND_PULL,
-            queue: super::QUEUE_CONNECTED,
-            every: Duration::from_mins(15),
-        },
-    ]
 }
 
 /// The period index of `now` for a job that runs every `every`:
