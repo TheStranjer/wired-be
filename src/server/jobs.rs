@@ -83,6 +83,10 @@ const JOB_HANDLERS: &[(&str, HandlerFn)] = &[
     (jobs::rich_media::KIND_FETCH, jobs::rich_media::handle_fetch),
     (jobs::polls::KIND_END_NOTIFY, jobs::polls::handle_end_notify),
     (mailer::KIND_SEND, mailer::handle),
+    (
+        jobs::connected_crawl::KIND_SEED,
+        jobs::connected_crawl::handle_seed,
+    ),
 ];
 
 /// The [`JobRegistry`] the [`serve`](super::serve) worker runs: every job
@@ -132,7 +136,7 @@ mod tests {
     }
 
     /// The kinds `ActivityPub` owns, which only its adapter registers.
-    const ACTIVITYPUB_KINDS: [&str; 13] = [
+    const ACTIVITYPUB_KINDS: [&str; 14] = [
         crate::federation::delivery::KIND_DELIVER,
         crate::federation::dispatch::KIND_INCOMING,
         crate::federation::forwarded::KIND_INCOMING_FORWARDED,
@@ -146,6 +150,7 @@ mod tests {
         crate::federation::featured_tags::KIND_SYNC,
         crate::federation::remote_counts::KIND_REFRESH,
         crate::federation::remote_counts::KIND_SWEEP,
+        jobs::connected_crawl::KIND_CRAWL,
     ];
 
     #[test]

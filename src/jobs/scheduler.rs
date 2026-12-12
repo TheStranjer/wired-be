@@ -10,8 +10,9 @@
 //! OAuth/MFA/password-reset token sweep, the daily jobs-table prune, the
 //! daily deleted-local-status purge, the six-hourly orphaned-local-media
 //! sweep, the six-hourly unreachable-host `nodeinfo` probe, the daily
-//! received-activity-ledger prune, the daily backup-expiry purge and the daily
-//! remote-account count refresh sweep; later tickets
+//! received-activity-ledger prune, the daily backup-expiry purge, the daily
+//! remote-account count refresh sweep, the five-minute Connected peer crawl
+//! and the daily Connected frontier seed; later tickets
 //! append one line per entry), and [`run`] ticks every
 //! ten seconds, enqueueing each registry job with the
 //! `unique_key` `periodic:<kind>:<bucket>` — where [`bucket`] is
@@ -132,7 +133,12 @@ pub struct PeriodicJob {
 /// window. The daily sweep of remote accounts' stale counts
 /// ([`actors.refresh_counts_sweep`](crate::federation::remote_counts::KIND_SWEEP))
 /// shares it too: it only queues the per-account refresh jobs, and the
-/// period decides how stale a followed account's counts can grow.
+/// period decides how stale a followed account's counts can grow. The
+/// Connected feed's two jobs run on
+/// [`QUEUE_CONNECTED`](super::QUEUE_CONNECTED) instead: the peer crawl
+/// ([`connected.crawl`](super::connected_crawl::KIND_CRAWL)) every five
+/// minutes and the daily frontier seed
+/// ([`connected.seed_peers`](super::connected_crawl::KIND_SEED)).
 #[must_use]
 pub fn periodic_jobs() -> Vec<PeriodicJob> {
     vec![
@@ -197,6 +203,16 @@ pub fn periodic_jobs() -> Vec<PeriodicJob> {
         PeriodicJob {
             kind: crate::federation::remote_counts::KIND_SWEEP,
             queue: super::QUEUE_BACKGROUND,
+            every: Duration::from_hours(24),
+        },
+        PeriodicJob {
+            kind: super::connected_crawl::KIND_CRAWL,
+            queue: super::QUEUE_CONNECTED,
+            every: Duration::from_secs(300),
+        },
+        PeriodicJob {
+            kind: super::connected_crawl::KIND_SEED,
+            queue: super::QUEUE_CONNECTED,
             every: Duration::from_hours(24),
         },
     ]
