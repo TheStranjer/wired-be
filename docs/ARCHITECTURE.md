@@ -168,6 +168,9 @@ cite these decisions by number.
     Pleroma's own. It federates as the standard `generator` of the `Listen`'s
     `Audio`: `{"type": "Application", "name": ...}`.
 
+    `wired:peer_crawl` says this backend has the Connected feed's peer crawl
+    settings: admin config group `:wired`, key `:peer_crawl`.
+
 18. **Protocols are adapters**: wired-be speaks more than one wire protocol,
     and each one plugs in through one trait. Core never names a protocol.
     `docs/ADDING_A_PROTOCOL.md` is the ordered playbook for adding one; this

@@ -4,8 +4,8 @@
 use super::*;
 use crate::services::config_registry::types::ValueKind;
 
-/// The registry holds exactly the nine `:pleroma` keys a runtime consumer
-/// reads, in order, and each one resolves through [`find`].
+/// The registry holds exactly the nine `:pleroma` keys and the one `:wired`
+/// key a runtime consumer reads, in order, each resolving through [`find`].
 #[test]
 fn the_registry_carries_the_whitelisted_keys() {
     let keys: Vec<&str> = entries().iter().map(|entry| entry.key).collect();
@@ -21,14 +21,17 @@ fn the_registry_carries_the_whitelisted_keys() {
             KEY_MRF_HASHTAG,
             KEY_OAUTH_TOKEN_TTL_SECS,
             KEY_FRONTEND_CONFIGURATIONS,
+            KEY_PEER_CRAWL,
         ],
         "the whitelist, in the GET order"
     );
-    assert_eq!(entries().len(), 9, "nine whitelisted entries");
+    assert_eq!(entries().len(), 10, "ten whitelisted entries");
+    let (last, others) = entries().split_last().expect("the registry is not empty");
     assert!(
-        entries().iter().all(|entry| entry.group == GROUP_PLEROMA),
-        "every entry lives in :pleroma"
+        others.iter().all(|entry| entry.group == GROUP_PLEROMA),
+        "all but the last live in :pleroma"
     );
+    assert_eq!(last.group, GROUP_WIRED, "the last is Wired's own");
     for entry in entries() {
         let found = find(entry.group, entry.key).expect("every registered pair resolves");
         assert_eq!(found.key, entry.key, "{} resolves to itself", entry.key);
@@ -204,11 +207,12 @@ fn descriptions_document_every_whitelisted_key() {
     let keys: Vec<&str> = objects
         .iter()
         .map(|object| {
-            assert_eq!(
-                object["group"],
-                json!(":pleroma"),
-                "every entry is :pleroma"
-            );
+            let group = if object["key"] == json!(KEY_PEER_CRAWL) {
+                GROUP_WIRED
+            } else {
+                GROUP_PLEROMA
+            };
+            assert_eq!(object["group"], json!(group), "the entry's group");
             assert!(
                 object["description"]
                     .as_str()
@@ -230,8 +234,9 @@ fn descriptions_document_every_whitelisted_key() {
             KEY_MRF_HASHTAG,
             KEY_OAUTH_TOKEN_TTL_SECS,
             KEY_FRONTEND_CONFIGURATIONS,
+            KEY_PEER_CRAWL,
         ],
-        "the whitelist's order, its nine keys"
+        "the whitelist's order, its ten keys"
     );
     assert!(
         !keys.contains(&":media_proxy") && !keys.contains(&":restrict_unauthenticated"),
@@ -328,8 +333,8 @@ fn children_follow_the_subkeys_and_the_policies() {
 /// in the payload, at every nesting depth.
 #[test]
 fn every_type_is_a_ticket_spelling() {
-    const VOCABULARY: [&str; 7] = [
-        "string", "boolean", "integer", "[:atom]", "keyword", "map", "group",
+    const VOCABULARY: [&str; 8] = [
+        "string", "boolean", "integer", "float", "[:atom]", "keyword", "map", "group",
     ];
     let rendered = serde_json::to_value(descriptions()).expect("the payload serializes");
     let Value::Array(objects) = &rendered else {

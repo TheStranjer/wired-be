@@ -23,6 +23,8 @@ pub enum ValueKind {
     Boolean,
     /// Whole number (Pleroma's `:integer`).
     Integer,
+    /// Floating point number (Pleroma's `:float`).
+    Float,
     /// A list of names — Pleroma's `{:list, :atom}`, spelled `[:atom]`.
     #[serde(rename = "[:atom]")]
     AtomList,
@@ -46,6 +48,8 @@ pub enum Suggestion {
     Count(i64),
     /// A boolean example.
     Flag(bool),
+    /// A fractional number example.
+    Fraction(f64),
 }
 
 /// The description of one subkey or parameter — a `children` element of
@@ -116,8 +120,8 @@ pub struct EntryDescription {
 /// `children`) the admin API's `GET /config/descriptions` answers with.
 #[derive(Debug)]
 pub struct RegistryEntry {
-    /// The configuration group, [`GROUP_PLEROMA`](super::GROUP_PLEROMA) for
-    /// every entry.
+    /// The configuration group: [`GROUP_PLEROMA`](super::GROUP_PLEROMA) for
+    /// Pleroma's keys, [`GROUP_WIRED`](super::GROUP_WIRED) for Wired's own.
     pub group: &'static str,
     /// The configuration key, colon-spelled as the admin API names it.
     pub key: &'static str,

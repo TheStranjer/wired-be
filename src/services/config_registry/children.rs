@@ -240,6 +240,46 @@ pub(super) const OAUTH_TOKEN_TTL_CHILDREN: [ChildDescription; 3] = [
     ),
 ];
 
+/// The children of `:wired` `:peer_crawl`.
+pub(super) const PEER_CRAWL_CHILDREN: [ChildDescription; 6] = [
+    hinted(
+        "enabled",
+        ValueKind::Boolean,
+        "Whether this instance crawls peers, pulls their trends and refreshes remote posts' engagement for the Connected feed.",
+        &[Suggestion::Flag(true)],
+    ),
+    hinted(
+        "hourly_budget",
+        ValueKind::Integer,
+        "Peer instances polled per hour (NodeInfo and peer lists).",
+        &[Suggestion::Count(120)],
+    ),
+    hinted(
+        "frontier_cap",
+        ValueKind::Integer,
+        "Most peer instances remembered for crawling.",
+        &[Suggestion::Count(5000)],
+    ),
+    hinted(
+        "trend_fetch_top_n",
+        ValueKind::Integer,
+        "Trending posts taken from each peer's trends per pull.",
+        &[Suggestion::Count(10)],
+    ),
+    hinted(
+        "refresh_hourly_budget",
+        ValueKind::Integer,
+        "Remote posts re-read per hour to keep their engagement counts current.",
+        &[Suggestion::Count(300)],
+    ),
+    hinted(
+        "refresh_sample_ratio",
+        ValueKind::Float,
+        "Share of each refresh batch picked at random among less successful posts, to catch late risers.",
+        &[Suggestion::Fraction(0.1)],
+    ),
+];
+
 /// The `:frontend_configurations` children: the frontends Pleroma's docs
 /// name; any other frontend name is accepted too, each holding one object.
 pub(super) const FRONTEND_CONFIGURATIONS_CHILDREN: [ChildDescription; 2] = [

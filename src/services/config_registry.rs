@@ -12,7 +12,7 @@
 //! (`config/config.exs`) — the list `Pleroma.Web.AdminAPI.ConfigController`
 //! gates every `POST /api/pleroma/admin/config` entry against — with the
 //! registry itself spelled out here because wired-be whitelists exactly
-//! these nine keys, all in group `:pleroma`:
+//! these ten keys, nine in group `:pleroma` and Wired's own in `:wired`:
 //!
 //! - `:instance` — the instance's public identity and registration gates,
 //!   whitelist-subkeyed to `name`, `description`, `email`,
@@ -27,7 +27,9 @@
 //!   Pleroma has one global `[:oauth2, :token_expires_in]`);
 //! - `:frontend_configurations` — one arbitrary settings object per
 //!   frontend, keyed by frontend name (`soapbox_fe`, `pleroma_fe`, …); a
-//!   write replaces each named subkey's whole object.
+//!   write replaces each named subkey's whole object;
+//! - `:wired` `:peer_crawl` — the Connected feed's peer crawl budgets and
+//!   switches (Wired's own key).
 //!
 //! A key is whitelisted only while a runtime consumer reads its stored
 //! row. `:media_proxy` and `:restrict_unauthenticated` are deliberately
@@ -38,10 +40,15 @@
 //!
 //! [`runtime_config`]: crate::services::runtime_config
 
-/// The configuration group every registered entry belongs to
-/// (Pleroma's `:pleroma` app group, colon-spelled the way the admin API
-/// names it on the wire).
+/// The configuration group of the entries Pleroma also has.
+///
+/// Pleroma's `:pleroma` app group, colon-spelled the way the admin API
+/// names it on the wire.
 pub const GROUP_PLEROMA: &str = ":pleroma";
+/// The configuration group of Wired's own settings.
+pub const GROUP_WIRED: &str = ":wired";
+/// The Connected feed's peer crawl budgets and switches.
+pub const KEY_PEER_CRAWL: &str = ":peer_crawl";
 /// The instance identity and registration keys.
 pub const KEY_INSTANCE: &str = ":instance";
 /// The moderation pipeline's enabled policies.
