@@ -27,6 +27,7 @@ mod connected_embed_common;
 pub mod connected_embed_images;
 pub mod connected_embed_text;
 pub mod connected_mode_cleanup;
+pub mod connected_profiles;
 pub mod connected_prune;
 pub mod connected_pull;
 pub mod connected_refresh;

@@ -37,7 +37,7 @@ const MAX_ATTEMPTS: i32 = 3;
 
 /// Empties every ranking table; no other table has a foreign key into them.
 const CLEAR_RANKING_SQL: &str = "TRUNCATE post_rank_base, viewer_author_affinity,
-    viewer_tag_affinity, connected_snapshots, connected_show_less";
+    viewer_tag_affinity, connected_snapshots, connected_show_less, viewer_interest_profiles";
 
 /// What the cleanup was enqueued for.
 #[derive(Debug, Deserialize, Serialize)]
