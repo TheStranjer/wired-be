@@ -67,8 +67,12 @@ as `{"soapbox_fe": {...}}` (no colon), falling back to the `instance_settings` r
 The admin config answers spell every keyword key, and each `db` entry, with
 Pleroma's leading colon (`{"tuple": [":name", "Wired"]}`, `"db": [":name"]`);
 requests may send keys with or without it, and the store keeps them without.
-Wired's own `:wired/:peer_crawl` key holds the Connected feed's peer crawl
-settings: `enabled` (default `true`), `hourly_budget` (peer polls per hour,
+Wired's own `:wired/:connected` key sets the Connected feed's `mode`: `off`
+(no Connected feed or trends), `passive` (default: rank what federation
+delivers, with no crawl, pull, refresh or discovery prune) or `crawl` (passive
+plus the peer crawl); any other subkey or value is a 422.
+`:wired/:peer_crawl` holds the crawl's budgets:
+`hourly_budget` (peer polls per hour,
 `120`, 0 to 10000), `frontier_cap` (known peers kept, `5000`, 0 to 100000),
 `trend_fetch_top_n` (trending posts taken per peer, `10`, 0 to 40),
 `refresh_hourly_budget` (remote post re-reads per hour, `300`, 0 to 10000) and

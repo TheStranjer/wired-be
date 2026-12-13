@@ -237,6 +237,15 @@ async fn prune_after_the_window(world: &World) {
     .expect("the discovery back-dates")
     .rows_affected();
     assert_eq!(aged, 1, "one post is back-dated");
+    let crawling = sqlx::query(
+        "INSERT INTO config_entries (group_name, key, value)
+         VALUES (':wired', ':connected', '{\"mode\":\"crawl\"}')",
+    )
+    .execute(&world.pool)
+    .await
+    .expect("the mode writes")
+    .rows_affected();
+    assert_eq!(crawling, 1, "the instance crawls, so it prunes");
     let state = common::test_app_state(world.pool.clone(), common::test_config());
     let _pruned = prune_discovery(&state).await.expect("the prune runs");
 }

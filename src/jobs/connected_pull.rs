@@ -29,7 +29,7 @@ use crate::{
             load::should_yield,
             peer_fetch::{host_bar, origin_for},
         },
-        runtime_config::peer_crawl_settings,
+        runtime_config::{connected_settings, peer_crawl_settings},
     },
     state::AppState,
     util::url::http_host,
@@ -103,8 +103,8 @@ pub fn handle_pull(state: AppState, _attempt: AttemptInfo, _args: Value) -> Hand
 
 /// One run; answers how many posts got a boost. `base_override` sends peer requests to a test origin.
 ///
-/// Pulls nothing while the peer crawl is disabled or takes no trending posts,
-/// and stops as soon as the process is busy or no background permit is free.
+/// Pulls nothing outside crawl mode or while it takes no trending posts, and
+/// stops as soon as the process is busy or no background permit is free.
 ///
 /// # Errors
 ///
@@ -113,7 +113,8 @@ pub fn handle_pull(state: AppState, _attempt: AttemptInfo, _args: Value) -> Hand
 /// be read is skipped, not an error.
 pub async fn pull(state: &AppState, base_override: Option<&str>) -> AppResult<u32> {
     let settings = peer_crawl_settings(&state.db).await?;
-    if !settings.enabled || settings.trend_fetch_top_n == 0 {
+    let mode = connected_settings(&state.db).await?.mode;
+    if !mode.crawls() || settings.trend_fetch_top_n == 0 {
         return Ok(0);
     }
     let mut run = Run {

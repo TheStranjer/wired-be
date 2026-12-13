@@ -144,10 +144,14 @@ pub fn handle_seed(state: AppState, _attempt: AttemptInfo, _args: Value) -> Hand
     Box::pin(async move { seed(&state).await.job_retry("connected peer seed") })
 }
 
-/// Seeds the frontier from the known hosts, unless the crawl is disabled.
+/// Seeds the frontier from the known hosts, in crawl mode only.
 async fn seed(state: &AppState) -> AppResult<()> {
-    let settings = runtime_config::peer_crawl_settings(&state.db).await?;
-    if settings.enabled {
+    if runtime_config::connected_settings(&state.db)
+        .await?
+        .mode
+        .crawls()
+    {
+        let settings = runtime_config::peer_crawl_settings(&state.db).await?;
         let added = crawl_peer::seed(&state.db, settings.frontier_cap).await?;
         debug!(added, "connected frontier seeded");
     }
@@ -157,7 +161,8 @@ async fn seed(state: &AppState) -> AppResult<()> {
 /// One crawl run; `base_override` sends every request to a test origin.
 ///
 /// Visits this run's share of the hourly budget, exploration picks first, and
-/// stops early under load or when no background permit is free.
+/// stops early under load or when no background permit is free. Outside crawl
+/// mode it visits nobody.
 ///
 /// # Errors
 ///
@@ -167,7 +172,8 @@ async fn seed(state: &AppState) -> AppResult<()> {
 pub async fn crawl(state: &AppState, base_override: Option<&str>) -> AppResult<CrawlReport> {
     let settings = runtime_config::peer_crawl_settings(&state.db).await?;
     let per_run = settings.hourly_budget.div_euclid(RUNS_PER_HOUR);
-    if !settings.enabled || per_run <= 0 {
+    let mode = runtime_config::connected_settings(&state.db).await?.mode;
+    if !mode.crawls() || per_run <= 0 {
         return Ok(CrawlReport::default());
     }
     let hosts = pick_hosts(&state.db, per_run).await?;

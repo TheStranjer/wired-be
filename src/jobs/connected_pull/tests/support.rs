@@ -23,10 +23,11 @@ use crate::{
         job::{NewJob, enqueue_batch},
     },
     services::{
-        config_registry::{GROUP_WIRED, KEY_PEER_CRAWL},
+        config_registry::{GROUP_WIRED, KEY_CONNECTED, KEY_PEER_CRAWL},
         runtime_config,
     },
     state::AppState,
+    test_db::TestDb,
     test_server::{bind, origin, spawn},
 };
 
@@ -183,6 +184,20 @@ pub(super) async fn configure(pool: &PgPool, value: &Value) {
     runtime_config::write(pool, GROUP_WIRED, KEY_PEER_CRAWL, value)
         .await
         .expect("the setting is stored");
+}
+
+/// Stores `mode` as the `:connected` mode.
+pub(super) async fn set_mode(pool: &PgPool, mode: &str) {
+    runtime_config::write(pool, GROUP_WIRED, KEY_CONNECTED, &json!({"mode": mode}))
+        .await
+        .expect("the mode is stored");
+}
+
+/// The pool of `db`, with the instance in crawl mode.
+pub(super) async fn crawling_pool(db: &TestDb) -> PgPool {
+    let pool = db.pool().clone();
+    set_mode(&pool, "crawl").await;
+    pool
 }
 
 /// Runs one pull against `mock`.

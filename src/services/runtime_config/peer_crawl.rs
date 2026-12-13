@@ -1,6 +1,5 @@
-//! The `:wired` `:peer_crawl` entry: the budgets and switches the Connected
-//! feed's peer crawl reads at run time, and the check an admin's write must
-//! pass.
+//! The `:wired` `:peer_crawl` entry: the budgets the Connected feed's peer
+//! crawl reads at run time, and the check an admin's write must pass.
 
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -15,8 +14,6 @@ use crate::{
 /// The peer crawl settings in force.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PeerCrawlSettings {
-    /// Whether the peer crawl and engagement refresh run.
-    pub enabled: bool,
     /// Peer instances polled per hour.
     pub hourly_budget: i64,
     /// Most peer instances remembered for crawling.
@@ -32,7 +29,6 @@ pub struct PeerCrawlSettings {
 impl PeerCrawlSettings {
     /// What applies while nothing is stored.
     pub const DEFAULT: Self = Self {
-        enabled: true,
         hourly_budget: 120,
         frontier_cap: 5000,
         trend_fetch_top_n: 10,
@@ -44,7 +40,6 @@ impl PeerCrawlSettings {
     fn overlaid(fields: &Map<String, Value>) -> Self {
         let default = Self::DEFAULT;
         Self {
-            enabled: field(fields, "enabled", Value::as_bool).unwrap_or(default.enabled),
             hourly_budget: field(fields, "hourly_budget", Value::as_i64)
                 .unwrap_or(default.hourly_budget),
             frontier_cap: field(fields, "frontier_cap", Value::as_i64)
@@ -97,8 +92,6 @@ pub async fn peer_crawl_settings(db: &PgPool) -> AppResult<PeerCrawlSettings> {
 /// What one `:peer_crawl` subkey accepts.
 #[derive(Clone, Copy, Debug)]
 enum Rule {
-    /// A boolean.
-    Switch,
     /// An integer from zero to the carried maximum.
     Count(i64),
     /// A number from zero to one.
@@ -109,7 +102,6 @@ impl Rule {
     /// The rule of the subkey `name`, `None` for an unknown one.
     fn of(name: &str) -> Option<Self> {
         match name {
-            "enabled" => Some(Self::Switch),
             "hourly_budget" | "refresh_hourly_budget" => Some(Self::Count(10_000)),
             "frontier_cap" => Some(Self::Count(100_000)),
             "trend_fetch_top_n" => Some(Self::Count(40)),
@@ -121,7 +113,6 @@ impl Rule {
     /// Whether `value` has the type and range the rule asks for.
     fn accepts(self, value: &Value) -> bool {
         match self {
-            Self::Switch => value.is_boolean(),
             Self::Count(max) => value
                 .as_i64()
                 .is_some_and(|count| (0..=max).contains(&count)),
@@ -134,7 +125,6 @@ impl Rule {
     /// The refusal of a value the rule does not accept for `name`.
     fn refusal(self, name: &str) -> String {
         match self {
-            Self::Switch => format!("{name} must be a boolean"),
             Self::Count(max) => format!("{name} must be an integer between 0 and {max}"),
             Self::Ratio => format!("{name} must be a number between 0.0 and 1.0"),
         }
@@ -219,7 +209,6 @@ mod tests {
         );
 
         let every = read_back(&json!({
-            "enabled": false,
             "hourly_budget": 1,
             "frontier_cap": 2,
             "trend_fetch_top_n": 3,
@@ -230,7 +219,6 @@ mod tests {
         assert_eq!(
             every,
             PeerCrawlSettings {
-                enabled: false,
                 hourly_budget: 1,
                 frontier_cap: 2,
                 trend_fetch_top_n: 3,
@@ -241,11 +229,17 @@ mod tests {
         );
     }
 
+    /// A leftover `enabled` value no longer changes anything.
+    #[tokio::test]
+    async fn a_stored_enabled_is_ignored() {
+        let settings = read_back(&json!({"enabled": false})).await;
+        assert_eq!(settings, PeerCrawlSettings::DEFAULT, "no such switch");
+    }
+
     /// A stored field of the wrong type leaves its default standing.
     #[tokio::test]
     async fn ill_typed_stored_fields_keep_defaults() {
         let settings = read_back(&json!({
-            "enabled": "no",
             "hourly_budget": 1.5,
             "frontier_cap": "many",
             "trend_fetch_top_n": null,
@@ -284,7 +278,7 @@ mod tests {
     /// A value that is no keyword list is refused.
     #[test]
     fn non_keyword_values_are_refused() {
-        for value in [json!(1), json!("on"), json!(null), json!(["enabled"])] {
+        for value in [json!(1), json!("on"), json!(null), json!(["hourly_budget"])] {
             assert_eq!(
                 refusal(&value),
                 ":peer_crawl takes a keyword list",
@@ -293,7 +287,7 @@ mod tests {
         }
     }
 
-    /// A subkey outside the six is refused by name.
+    /// A subkey outside the five is refused by name.
     #[test]
     fn unknown_subkeys_are_refused() {
         assert_eq!(
@@ -334,13 +328,13 @@ mod tests {
         }
     }
 
-    /// `enabled` takes a boolean only.
+    /// `enabled` is no longer a setting.
     #[test]
-    fn a_non_boolean_enabled_is_refused() {
+    fn enabled_is_an_unknown_subkey() {
         assert_eq!(
-            refusal(&json!({"enabled": "true"})),
-            "enabled must be a boolean",
-            "a string is no switch"
+            refusal(&json!({"enabled": false})),
+            "unknown :peer_crawl setting enabled",
+            "the mode moved to :connected"
         );
     }
 

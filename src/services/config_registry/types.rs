@@ -46,8 +46,6 @@ pub enum Suggestion {
     Text(&'static str),
     /// A number example.
     Count(i64),
-    /// A boolean example.
-    Flag(bool),
     /// A fractional number example.
     Fraction(f64),
 }

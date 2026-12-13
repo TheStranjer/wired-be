@@ -40,7 +40,7 @@ use crate::{
             load::should_yield,
             peer_fetch::host_bar,
         },
-        runtime_config::peer_crawl_settings,
+        runtime_config::{connected_settings, peer_crawl_settings},
     },
     state::AppState,
     util::url::http_host,
@@ -193,15 +193,15 @@ struct RefreshOneArgs {
 
 /// The registry handler for [`KIND_REFRESH_ONE`]: args `{"status_id": "<uuid>"}`.
 ///
-/// Does nothing while the peer crawl is disabled. Every outcome of the re-read
-/// is success: a busy or skipped post waits for the periodic pass.
+/// Does nothing outside crawl mode. Every outcome of the re-read is success: a
+/// busy or skipped post waits for the periodic pass.
 pub fn handle_refresh_one(state: AppState, _attempt: AttemptInfo, args: Value) -> HandlerFuture {
     Box::pin(async move {
         let RefreshOneArgs { status_id } = parse_args(&args, KIND_REFRESH_ONE)?;
-        let settings = peer_crawl_settings(&state.db)
+        let settings = connected_settings(&state.db)
             .await
             .job_retry("connected single refresh")?;
-        if !settings.enabled {
+        if !settings.mode.crawls() {
             return Ok(());
         }
         refresh_one(&state, status_id, &mut HashSet::new())
@@ -213,8 +213,8 @@ pub fn handle_refresh_one(state: AppState, _attempt: AttemptInfo, args: Value) -
 
 /// One run over the due remote posts of the rank window.
 ///
-/// Reads nothing while the peer crawl is disabled or its hourly budget is
-/// under one post per run, and stops as soon as the process is busy.
+/// Reads nothing outside crawl mode or while the hourly budget is under one
+/// post per run, and stops as soon as the process is busy.
 ///
 /// # Errors
 ///
@@ -224,7 +224,8 @@ pub async fn refresh(state: &AppState) -> AppResult<RefreshReport> {
     let settings = peer_crawl_settings(&state.db).await?;
     let per_run = settings.refresh_hourly_budget.div_euclid(RUNS_PER_HOUR);
     let mut report = RefreshReport::default();
-    if !settings.enabled || per_run <= 0 {
+    let mode = connected_settings(&state.db).await?.mode;
+    if !mode.crawls() || per_run <= 0 {
         return Ok(report);
     }
     let batch = select_batch(&state.db, per_run, settings.refresh_sample_ratio).await?;

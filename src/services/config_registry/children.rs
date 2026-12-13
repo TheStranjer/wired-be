@@ -240,14 +240,16 @@ pub(super) const OAUTH_TOKEN_TTL_CHILDREN: [ChildDescription; 3] = [
     ),
 ];
 
+/// The children of `:wired` `:connected`.
+pub(super) const CONNECTED_CHILDREN: [ChildDescription; 1] = [hinted(
+    "mode",
+    ValueKind::String,
+    "off: no Connected feed or trends. passive: rank what federation delivers. crawl: also crawl peers and pull their trends.",
+    &[Suggestion::Text("passive")],
+)];
+
 /// The children of `:wired` `:peer_crawl`.
-pub(super) const PEER_CRAWL_CHILDREN: [ChildDescription; 6] = [
-    hinted(
-        "enabled",
-        ValueKind::Boolean,
-        "Whether this instance crawls peers, pulls their trends and refreshes remote posts' engagement for the Connected feed.",
-        &[Suggestion::Flag(true)],
-    ),
+pub(super) const PEER_CRAWL_CHILDREN: [ChildDescription; 5] = [
     hinted(
         "hourly_budget",
         ValueKind::Integer,

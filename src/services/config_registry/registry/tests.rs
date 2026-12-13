@@ -4,8 +4,8 @@
 use super::*;
 use crate::services::config_registry::types::ValueKind;
 
-/// The registry holds exactly the nine `:pleroma` keys and the one `:wired`
-/// key a runtime consumer reads, in order, each resolving through [`find`].
+/// The registry holds exactly the nine `:pleroma` keys and the two `:wired`
+/// keys a runtime consumer reads, in order, each resolving through [`find`].
 #[test]
 fn the_registry_carries_the_whitelisted_keys() {
     let keys: Vec<&str> = entries().iter().map(|entry| entry.key).collect();
@@ -21,17 +21,23 @@ fn the_registry_carries_the_whitelisted_keys() {
             KEY_MRF_HASHTAG,
             KEY_OAUTH_TOKEN_TTL_SECS,
             KEY_FRONTEND_CONFIGURATIONS,
+            KEY_CONNECTED,
             KEY_PEER_CRAWL,
         ],
         "the whitelist, in the GET order"
     );
-    assert_eq!(entries().len(), 10, "ten whitelisted entries");
-    let (last, others) = entries().split_last().expect("the registry is not empty");
+    assert_eq!(entries().len(), 11, "eleven whitelisted entries");
+    let (pleroma, wired) = entries()
+        .split_at_checked(9)
+        .expect("the registry has nine :pleroma entries");
     assert!(
-        others.iter().all(|entry| entry.group == GROUP_PLEROMA),
-        "all but the last live in :pleroma"
+        pleroma.iter().all(|entry| entry.group == GROUP_PLEROMA),
+        "the first nine live in :pleroma"
     );
-    assert_eq!(last.group, GROUP_WIRED, "the last is Wired's own");
+    assert!(
+        wired.iter().all(|entry| entry.group == GROUP_WIRED),
+        "the last two are Wired's own"
+    );
     for entry in entries() {
         let found = find(entry.group, entry.key).expect("every registered pair resolves");
         assert_eq!(found.key, entry.key, "{} resolves to itself", entry.key);
@@ -207,7 +213,9 @@ fn descriptions_document_every_whitelisted_key() {
     let keys: Vec<&str> = objects
         .iter()
         .map(|object| {
-            let group = if object["key"] == json!(KEY_PEER_CRAWL) {
+            let group = if object["key"] == json!(KEY_PEER_CRAWL)
+                || object["key"] == json!(KEY_CONNECTED)
+            {
                 GROUP_WIRED
             } else {
                 GROUP_PLEROMA
@@ -234,9 +242,21 @@ fn descriptions_document_every_whitelisted_key() {
             KEY_MRF_HASHTAG,
             KEY_OAUTH_TOKEN_TTL_SECS,
             KEY_FRONTEND_CONFIGURATIONS,
+            KEY_CONNECTED,
             KEY_PEER_CRAWL,
         ],
-        "the whitelist's order, its ten keys"
+        "the whitelist's order, its eleven keys"
+    );
+    let connected = &objects[9];
+    assert_eq!(
+        connected["children"],
+        json!([{
+            "key": "mode",
+            "type": "string",
+            "description": "off: no Connected feed or trends. passive: rank what federation delivers. crawl: also crawl peers and pull their trends.",
+            "suggestions": ["passive"],
+        }]),
+        "the :connected child"
     );
     assert!(
         !keys.contains(&":media_proxy") && !keys.contains(&":restrict_unauthenticated"),

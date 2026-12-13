@@ -4,13 +4,14 @@
 use serde_json::{Map, Value, json};
 
 use super::{
-    GROUP_PLEROMA, GROUP_WIRED, INSTANCE_LIMIT, KEY_FRONTEND_CONFIGURATIONS, KEY_INSTANCE, KEY_MRF,
-    KEY_MRF_HASHTAG, KEY_MRF_HELLTHREAD, KEY_MRF_KEYWORD, KEY_MRF_OBJECT_AGE, KEY_MRF_SIMPLE,
-    KEY_OAUTH_TOKEN_TTL_SECS, KEY_PEER_CRAWL,
+    GROUP_PLEROMA, GROUP_WIRED, INSTANCE_LIMIT, KEY_CONNECTED, KEY_FRONTEND_CONFIGURATIONS,
+    KEY_INSTANCE, KEY_MRF, KEY_MRF_HASHTAG, KEY_MRF_HELLTHREAD, KEY_MRF_KEYWORD,
+    KEY_MRF_OBJECT_AGE, KEY_MRF_SIMPLE, KEY_OAUTH_TOKEN_TTL_SECS, KEY_PEER_CRAWL,
     children::{
-        FRONTEND_CONFIGURATIONS_CHILDREN, INSTANCE_CHILDREN, MRF_CHILDREN, MRF_HASHTAG_CHILDREN,
-        MRF_HELLTHREAD_CHILDREN, MRF_KEYWORD_CHILDREN, MRF_OBJECT_AGE_CHILDREN,
-        MRF_SIMPLE_CHILDREN, OAUTH_TOKEN_TTL_CHILDREN, PEER_CRAWL_CHILDREN,
+        CONNECTED_CHILDREN, FRONTEND_CONFIGURATIONS_CHILDREN, INSTANCE_CHILDREN, MRF_CHILDREN,
+        MRF_HASHTAG_CHILDREN, MRF_HELLTHREAD_CHILDREN, MRF_KEYWORD_CHILDREN,
+        MRF_OBJECT_AGE_CHILDREN, MRF_SIMPLE_CHILDREN, OAUTH_TOKEN_TTL_CHILDREN,
+        PEER_CRAWL_CHILDREN,
     },
     types::{EntryDescription, RegistryEntry, ValueKind},
 };
@@ -60,9 +61,9 @@ pub fn requires_restart(group: &str, key: &str) -> bool {
     find(group, key).is_some_and(|entry| entry.requires_restart)
 }
 
-/// The whole registry: the ten entries the admin API may change, each one
+/// The whole registry: the eleven entries the admin API may change, each one
 /// read at runtime.
-static REGISTRY: [RegistryEntry; 10] = [
+static REGISTRY: [RegistryEntry; 11] = [
     RegistryEntry {
         group: GROUP_PLEROMA,
         key: KEY_INSTANCE,
@@ -165,12 +166,21 @@ static REGISTRY: [RegistryEntry; 10] = [
     },
     RegistryEntry {
         group: GROUP_WIRED,
+        key: KEY_CONNECTED,
+        kind: ValueKind::Group,
+        description: "Connected feed: whether it runs, and whether it crawls peers",
+        children: &CONNECTED_CHILDREN,
+        subkeys: &["mode"],
+        requires_restart: false,
+        defaults: connected_defaults,
+    },
+    RegistryEntry {
+        group: GROUP_WIRED,
         key: KEY_PEER_CRAWL,
         kind: ValueKind::Group,
-        description: "Connected feed peer crawl: budgets and switches",
+        description: "Connected feed peer crawl budgets",
         children: &PEER_CRAWL_CHILDREN,
         subkeys: &[
-            "enabled",
             "hourly_budget",
             "frontier_cap",
             "trend_fetch_top_n",
@@ -214,10 +224,14 @@ fn token_ttl_defaults(config: &Config) -> Value {
     json!({ "admin": ttls.admin, "bot": ttls.bot, "user": ttls.user })
 }
 
+/// The `:connected` fallback: passive.
+fn connected_defaults(_config: &Config) -> Value {
+    json!({ "mode": "passive" })
+}
+
 /// The `:peer_crawl` fallback: fixed values, no environment variable.
 fn peer_crawl_defaults(_config: &Config) -> Value {
     json!({
-        "enabled": true,
         "hourly_budget": 120,
         "frontier_cap": 5000,
         "trend_fetch_top_n": 10,
