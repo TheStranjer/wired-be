@@ -20,6 +20,7 @@
 //! is the producer side: it enqueues the recurring, cron-like jobs.
 
 pub mod backups;
+pub mod connected_backfill;
 pub mod connected_crawl;
 pub mod connected_discovery_prune;
 pub mod connected_prune;
