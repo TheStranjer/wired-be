@@ -1,5 +1,18 @@
-//! Post embeddings: what the embedding models are fed.
+//! Post embeddings: what the embedding models are fed and what runs them.
 //!
-//! The vectors themselves are stored by [`crate::models::status_embedding`].
+//! An embedding is a vector saying what a post is about, so that Connected
+//! can rank candidates by how close they are to what the reader engaged
+//! with. [`post_text`] composes what the text model reads and [`text`] runs
+//! it; [`fingerprint`] names the model that made a vector. The vectors
+//! themselves are stored by [`crate::models::status_embedding`].
+//!
+//! Models are loaded from directories the admin provides and are never
+//! downloaded. Loading reads the whole weights file into memory, because
+//! memory-mapping it needs `unsafe`.
 
+pub mod error;
+pub mod fingerprint;
 pub mod post_text;
+#[cfg(test)]
+pub mod test_support;
+pub mod text;

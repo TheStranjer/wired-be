@@ -51,6 +51,12 @@ blurhash = "0.2.3"
 # incremental read buffer. `reqwest` re-exports it, but the wrapper names
 # the types directly.
 bytes = "1.12.1"
+# Tensors on the CPU for the embedding models (`src/services/embeddings/`).
+candle-core = "0.11.1"
+# Loads model weights from safetensors (`src/services/embeddings/text.rs`).
+candle-nn = "0.11.1"
+# BERT and SigLIP model definitions (`src/services/embeddings/`).
+candle-transformers = "0.11.1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde"] }
 dotenvy = "0.15.7"
 # Concurrent remote mention lookups (`src/services/mentions.rs`):
@@ -155,6 +161,9 @@ subtle = "2.6.1"
 # file cannot outlive it. (The upload tests already used this as a
 # dev-dependency; the build side needs it in the library.)
 tempfile = "3.27.0"
+# The text model's tokenizer, without C code (`src/services/embeddings/text.rs`):
+# `fancy-regex` in place of the default `onig` and `esaxx_fast`.
+tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-regex"] }
 tokio = { version = "1.53.2", features = ["full"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["trace", "cors", "timeout", "limit", "request-id", "compression-gzip"] }
