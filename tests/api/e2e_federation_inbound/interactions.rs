@@ -2,7 +2,6 @@
 
 use axum::http::StatusCode;
 use serde_json::json;
-use wired_be::models::custom_emoji;
 
 use super::support::{
     AS_PUBLIC, BOB, REACTIONS, STATUSES, activity, carries_uri, deliver, get, list, local, merge,
@@ -264,9 +263,6 @@ async fn a_remote_custom_reaction_is_named_for_its_instance_and_can_be_joined() 
     .await
     .expect("the emoji table reads");
     assert_eq!(remembered, 0, "a reaction never files an emoji row");
-    custom_emoji::upsert_remote(&pool, "misskeycat", Some(domain.as_str()), &image)
-        .await
-        .expect("a remote post would have taught the emoji");
 
     let path = format!("{REACTIONS}/{id}/reactions");
     let reactions = list(&app, Some(&alice_token), &path).await;

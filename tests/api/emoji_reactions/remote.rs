@@ -3,6 +3,7 @@
 use axum::http::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
+use uuid::Uuid;
 use wired_be::models::{
     custom_emoji::{self, NewCustomEmoji},
     emoji_reaction::{self, NewReaction},
@@ -204,4 +205,152 @@ async fn a_remote_and_a_local_reactor_of_one_remote_emoji_share_an_entry() {
     assert_eq!(local, json!([]), "the plain shortcode is the local emoji");
     let bare = listed(&app, Some(&token), &status_id, Some("misskeycat")).await;
     assert_eq!(bare, json!([]), "and so is the bare one");
+}
+
+/// Stores a reaction with `:misskeycat:` of [`DOMAIN`] on `status_id` by a
+/// remote user `dave`, as an inbound `EmojiReact` would, without teaching the
+/// instance the emoji; answers dave's id.
+async fn remote_reaction(pool: &PgPool, status_id: Uuid) -> Uuid {
+    let dave = common::create_remote_user(pool, "dave", DOMAIN).await;
+    let mirrored = emoji_reaction::react_in_domain(
+        pool,
+        &NewReaction {
+            user_id: dave.id,
+            status_id,
+            emoji: ":misskeycat:",
+            url: Some(URL),
+        },
+        "https://misskey.test/activities/react-1",
+        Some(DOMAIN),
+    )
+    .await
+    .expect("the mirrored reaction stores");
+    assert_eq!(mirrored.emoji_domain.as_deref(), Some(DOMAIN), "its origin");
+    dave.id
+}
+
+/// How many `custom_emojis` rows the fixture emoji `misskeycat` has.
+async fn misskeycat_rows(pool: &PgPool) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM custom_emojis WHERE shortcode = 'misskeycat'",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("the emoji table reads")
+}
+
+#[tokio::test]
+async fn a_remote_emoji_reacted_on_the_status_joins_without_an_emoji_row() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let app = common::test_app(pool.clone());
+    let (alice, token) = reader_and_writer(&pool, "alice").await;
+    let status_id = public_post(&pool, "bob").await;
+    let dave = remote_reaction(&pool, status_id).await;
+
+    react_ok(&app, &token, &status_id, NAME).await;
+    assert_eq!(
+        field(&app, Some(&token), &status_id).await,
+        json!([summary(NAME, 2, true, &json!(URL), &[&dave, &alice.id])]),
+        "the join lands in the remote reactor's entry, with its image"
+    );
+    assert_eq!(
+        misskeycat_rows(&pool).await,
+        0,
+        "joining a reaction files no emoji row"
+    );
+
+    react_ok(&app, &token, &status_id, ":misskeycat@misskey.test:").await;
+    assert_eq!(
+        field(&app, Some(&token), &status_id).await,
+        json!([summary(NAME, 2, true, &json!(URL), &[&dave, &alice.id])]),
+        "the coloned spelling is the same reaction, not a second entry"
+    );
+
+    withdraw_ok(&app, &token, &status_id.to_string(), NAME).await;
+    assert_eq!(
+        field(&app, Some(&token), &status_id).await,
+        json!([summary(NAME, 1, false, &json!(URL), &[&dave])]),
+        "withdrawing leaves the remote reactor alone"
+    );
+    assert_eq!(misskeycat_rows(&pool).await, 0, "and still no emoji row");
+}
+
+#[tokio::test]
+async fn a_remote_emoji_seen_only_on_another_status_is_refused() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let app = common::test_app(pool.clone());
+    let (_alice, token) = reader_and_writer(&pool, "alice").await;
+    let reacted_on = public_post(&pool, "bob").await;
+    let other = public_post(&pool, "carol").await;
+    let dave = remote_reaction(&pool, reacted_on).await;
+
+    let other_text = other.to_string();
+    refused(
+        &put(&app, &token, &other_text, NAME).await,
+        StatusCode::BAD_REQUEST,
+        INVALID,
+        "an emoji the post does not show",
+    );
+    assert!(
+        stored(&pool)
+            .await
+            .iter()
+            .all(|(_, status, _)| *status != other_text),
+        "nothing was stored on the other post"
+    );
+    assert_eq!(
+        misskeycat_rows(&pool).await,
+        0,
+        "and no emoji row was filed"
+    );
+    assert_eq!(
+        field(&app, Some(&token), &reacted_on).await,
+        json!([summary(NAME, 1, false, &json!(URL), &[&dave])]),
+        "the reacted-to post keeps its one reaction"
+    );
+}
+
+#[tokio::test]
+async fn a_retired_remote_emoji_is_refused_even_when_reacted() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let app = common::test_app(pool.clone());
+    let (alice, token) = reader_and_writer(&pool, "alice").await;
+    let status_id = public_post(&pool, "bob").await;
+    remote_emoji(&pool, "misskeycat").await;
+    let retired =
+        sqlx::query("UPDATE custom_emojis SET disabled = true WHERE shortcode = 'misskeycat'")
+            .execute(&pool)
+            .await
+            .expect("the fixture retires the emoji")
+            .rows_affected();
+    assert_eq!(retired, 1, "the emoji was there to retire");
+    let dave = remote_reaction(&pool, status_id).await;
+
+    refused(
+        &put(&app, &token, &status_id.to_string(), NAME).await,
+        StatusCode::BAD_REQUEST,
+        INVALID,
+        "a retired emoji, though the post carries it",
+    );
+    let alice_id = alice.id.to_string();
+    assert!(
+        stored(&pool)
+            .await
+            .iter()
+            .all(|(user, _, _)| *user != alice_id),
+        "the refusal stored nothing for alice"
+    );
+    let left: Vec<String> = stored(&pool)
+        .await
+        .into_iter()
+        .map(|(user, _, _)| user)
+        .collect();
+    assert_eq!(
+        left,
+        vec![dave.to_string()],
+        "only dave's reaction is there"
+    );
 }
