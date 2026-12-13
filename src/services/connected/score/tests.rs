@@ -56,16 +56,20 @@ fn alike_image_pool() -> Vec<Candidate> {
         .collect()
 }
 
-/// The content signals of posts with `similarities`.
-fn signals_of(similarities: &[Option<f64>]) -> Vec<f64> {
-    let pool: Vec<Candidate> = (1..)
+/// Outside posts numbered from 1 with these text `similarities`.
+fn pool_of(similarities: &[Option<f64>]) -> Vec<Candidate> {
+    (1..)
         .zip(similarities)
         .map(|(n, &text_similarity)| Candidate {
             text_similarity,
             ..candidate(n, n)
         })
-        .collect();
-    normalized_similarity(&pool, |c| c.text_similarity)
+        .collect()
+}
+
+/// The text z-values of posts with `similarities`.
+fn signals_of(similarities: &[Option<f64>]) -> Vec<f64> {
+    similarity_z(&pool_of(similarities), |c| c.text_similarity)
 }
 
 /// Ranks `candidates` at [`now`] with the default weights and no tight limit.
@@ -446,17 +450,106 @@ fn content_signals_need_a_spread_of_values() {
     }
 }
 
-/// Only a similarity above the pool's mean is a signal.
+/// A similarity is signed by its side of the pool's mean.
 #[test]
-fn content_signals_measure_against_the_pool() {
+fn similarity_z_measures_against_the_pool() {
     let signals = signals_of(&[Some(0.9), Some(0.7), None]);
 
     let &[close, far, unknown] = signals.as_slice() else {
         panic!("one signal per candidate: {signals:?}");
     };
     assert!((close - 0.5).abs() < 1e-9, "one deviation above: {close}");
-    assert!(far.abs() < 1e-9, "below the mean: {far}");
+    assert!((far + 0.5).abs() < 1e-9, "one deviation below: {far}");
     assert!(unknown.abs() < 1e-9, "no similarity: {unknown}");
+}
+
+/// Far outliers are clamped to -1.
+#[test]
+fn similarity_z_is_clamped() {
+    let mut similarities = vec![Some(0.9); 20];
+    similarities.push(Some(0.1));
+
+    let signals = signals_of(&similarities);
+
+    let &outlier = signals.last().expect("one signal per candidate");
+    assert!((outlier + 1.0).abs() < 1e-9, "floored: {outlier}");
+}
+
+/// The score counts no below-average likeness, though the feature keeps it.
+#[test]
+fn the_score_signal_stays_clamped_at_zero() {
+    let pool = pool_of(&[Some(0.9), Some(0.7)]);
+
+    let all = scored(&pool, &Weights::DEFAULT, now());
+
+    let far = all
+        .iter()
+        .find(|entry| entry.candidate.status_id == Uuid::from_u128(2))
+        .expect("the far post");
+    let &[_, _, _, _, text_feature, ..] = &far.features;
+    assert!(far.signals.content.abs() < 1e-9, "no score signal");
+    assert!((text_feature + 0.5).abs() < 1e-9, "signed: {text_feature}");
+}
+
+/// Placed posts carry their features and whether they explored.
+#[test]
+fn rank_fills_features_and_the_exploration_flag() {
+    let followed = Candidate {
+        likes: 3,
+        posted_at: now() - TimeDelta::hours(12),
+        reach: Reach::Followed,
+        author_affinity: 5.0,
+        ..candidate(1, 1)
+    };
+    let outsider = Candidate {
+        likes: 3,
+        ..candidate(2, 2)
+    };
+    let weights = Weights {
+        exploration: 1.0,
+        ..Weights::DEFAULT
+    };
+
+    let ranked = rank(&[followed, outsider], &weights, now(), 2);
+
+    let [explored, other] = ranked.as_slice() else {
+        panic!("two posts: {ranked:?}");
+    };
+    assert!(explored.is_exploration, "the outsider explores");
+    assert!(!other.is_exploration, "the followed post does not");
+    let velocity = decay(12.0) / decay(0.0);
+    let expected = [0.5, 0.0, velocity, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.25];
+    assert!(
+        other
+            .features
+            .iter()
+            .zip(expected)
+            .all(|(actual, wanted)| (actual - wanted).abs() < 1e-9),
+        "the followed post's features: {:?}",
+        other.features
+    );
+}
+
+/// A repeated author's post keeps its score from before the diversity discount.
+#[test]
+fn rank_reports_the_score_before_diversity() {
+    let pool: Vec<Candidate> = (1..=2)
+        .map(|n| Candidate {
+            reach: Reach::Followed,
+            author_affinity: 10.0,
+            ..candidate(n, 100)
+        })
+        .collect();
+
+    let ranked = rank_default(&pool);
+
+    assert_eq!(ranked.len(), 2, "both placed");
+    assert!(
+        ranked
+            .iter()
+            .all(|post| (post.score - Weights::DEFAULT.affinity).abs() < 1e-9),
+        "undiscounted: {ranked:?}"
+    );
 }
 
 /// An image above the pool's usual lifts a post and becomes a reason.
@@ -502,19 +595,19 @@ fn text_and_image_similarity_give_one_similar_reason() {
 
 /// The image picker is measured against the pool's images alone.
 #[test]
-fn normalized_similarity_reads_the_picked_field() {
+fn similarity_z_reads_the_picked_field() {
     let mut pool = alike_image_pool();
     pool.push(Candidate {
         text_similarity: Some(0.99),
         ..candidate(4, 4)
     });
 
-    let signals = normalized_similarity(&pool, |c| c.image_similarity);
+    let signals = similarity_z(&pool, |c| c.image_similarity);
 
     let &[far, middle, close, text_only] = signals.as_slice() else {
         panic!("one signal per candidate: {signals:?}");
     };
-    assert!(far.abs() < 1e-9, "below the mean: {far}");
+    assert!(far < -0.5, "below the mean: {far}");
     assert!(middle.abs() < 1e-9, "at the mean: {middle}");
     assert!(close > 0.5, "above the mean: {close}");
     assert!(text_only.abs() < 1e-9, "no image similarity: {text_only}");

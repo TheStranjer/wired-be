@@ -1,0 +1,46 @@
+# Connected feature vector
+
+The ranking's signals for a post, frozen when the post was ranked, in a fixed
+order. Small models learn from them whether the reader engaged. The server's
+trainer and the Android app's on-device model both rely on the order and the
+formulas below, so they are a contract.
+
+**Schema version: 1** (`SCHEMA_VERSION` in
+`src/services/connected/features.rs`).
+
+| i | name | value |
+|---|---|---|
+| 0 | `affinity` | `clamp(author_affinity / 10, -1, 1)` |
+| 1 | `social_proof` | `clamp(social_proof / 5, -1, 1)` |
+| 2 | `velocity` | the ranking's velocity signal, 0..1 |
+| 3 | `tag_affinity` | `clamp(tag_affinity / 10, -1, 1)` |
+| 4 | `text_similarity` | per-ranking z-score of the cosine / 2, clamped -1..1; 0 when unknown |
+| 5 | `image_similarity` | same, for image vectors |
+| 6 | `followed` | 1 if the viewer follows the author, else 0 |
+| 7 | `two_hop` | 1 if reach is two-hop, else 0 |
+| 8 | `new_author` | 1 if the author is new, else 0 |
+| 9 | `age` | `min(age_hours / 48, 1)` |
+
+The z-score is taken over the posts of one ranking that have a similarity. It is
+0 for all of them when fewer than two have one or they are all but equal. The
+score itself only counts the part above 0.
+
+## Who uses it
+
+The vectors are for two of the Connected consents:
+
+- `learning`: the models are trained on the server.
+- `device`: the model runs on the phone, which receives the same vectors.
+
+## Where it is kept
+
+`connected_snapshots.details` holds one `{"f": [...], "x": bool, "s": number}`
+per post of a snapshot, parallel to `status_ids`: `f` is the vector, `x`
+whether the post filled an exploration slot and `s` its score before author
+diversity. It is NULL in snapshots written before the column existed, which
+read back as zeros.
+
+## Versioning
+
+A change of order, formula or count bumps `SCHEMA_VERSION`. Models trained on
+another version are not used.

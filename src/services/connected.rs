@@ -5,12 +5,14 @@
 //! permits of their own ([`fetch`]). The posts a viewer's feed may hold come
 //! from [`candidates`], with their likeness to the viewer's interests from
 //! [`similarity`]; their order is decided by the pure ranking in
-//! [`score`], and [`timeline`] stores it for paging. The peer graph is walked by
+//! [`score`], and [`timeline`] stores it for paging, with each placed post's
+//! [`features`]. The peer graph is walked by
 //! [`connected_crawl`](crate::jobs::connected_crawl), and its trending posts
 //! are pulled by [`connected_pull`](crate::jobs::connected_pull). What an
 //! admin's change of the mode queues is in [`mode_change`].
 
 pub mod candidates;
+pub mod features;
 pub mod fetch;
 pub mod load;
 pub mod mode_change;

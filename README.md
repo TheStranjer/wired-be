@@ -288,6 +288,9 @@ MRF policy chain below), serves the Mastodon and Pleroma client APIs to
 apps, and the admin APIs to staff — the feature families are enumerated
 under [API coverage](#api-coverage).
 
+The feature vector kept with each Connected ranking, which models are trained
+on, is specified in [`docs/CONNECTED_FEATURES.md`](docs/CONNECTED_FEATURES.md).
+
 The module layout (the binding decisions it follows are numbered in
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)):
 

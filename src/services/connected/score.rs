@@ -10,6 +10,7 @@ use std::{cmp::Ordering, collections::HashMap};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use super::features::{FeatureInputs, Features, features_of};
 use crate::{entities::status::Reason, models::connected_weights::Weights};
 
 /// The score multiplier of a new author the viewer does not follow.
@@ -81,13 +82,19 @@ pub struct Candidate {
     pub image_similarity: Option<f64>,
 }
 
-/// A placed post and its reasons.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A placed post, its reasons and what it was ranked with.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Ranked {
     /// The post.
     pub status_id: Uuid,
     /// Why it is in the feed, strongest first.
     pub reasons: Vec<Reason>,
+    /// The signals it was ranked with.
+    pub features: Features,
+    /// Whether it filled an exploration slot.
+    pub is_exploration: bool,
+    /// Its weighted score, before author diversity.
+    pub score: f64,
 }
 
 /// The signals of one candidate that depend on the rest of the pool.
@@ -110,6 +117,8 @@ struct Scored<'a> {
     score: f64,
     /// The signals the score and the reasons were computed from.
     signals: Signals,
+    /// The feature vector of the post in this ranking.
+    features: Features,
 }
 
 /// Places up to `limit` of `candidates` for a viewer with `weights` at `now`.
@@ -144,6 +153,9 @@ pub fn rank(
         ranked.push(Ranked {
             status_id: chosen.candidate.status_id,
             reasons: reasons(chosen.candidate, &chosen.signals, explored.is_some()),
+            features: chosen.features,
+            is_exploration: explored.is_some(),
+            score: chosen.score,
         });
     }
     ranked
@@ -160,28 +172,36 @@ fn scored<'a>(
         .map(|c| engagement(c, weights.replies) * decay(age_hours(c.posted_at, now)))
         .collect();
     let max_raw = raw.iter().copied().fold(0.0, f64::max);
-    let content_by_candidate = normalized_similarity(candidates, |c| c.text_similarity);
-    let visual_by_candidate = normalized_similarity(candidates, |c| c.image_similarity);
+    let text_by_candidate = similarity_z(candidates, |c| c.text_similarity);
+    let image_by_candidate = similarity_z(candidates, |c| c.image_similarity);
     let mut all: Vec<Scored<'a>> = candidates
         .iter()
         .zip(raw)
-        .zip(content_by_candidate)
-        .zip(visual_by_candidate)
-        .map(|(((candidate, own_raw), content), visual)| {
+        .zip(text_by_candidate)
+        .zip(image_by_candidate)
+        .map(|(((candidate, own_raw), text_z), image_z)| {
             let relative = if max_raw > 0.0 {
                 own_raw / max_raw
             } else {
                 0.0
             };
+            // The score only rewards likeness above the pool's usual.
             let signals = Signals {
                 velocity: relative.max(candidate.peer_boost),
-                content,
-                visual,
+                content: text_z.max(0.0),
+                visual: image_z.max(0.0),
+            };
+            let inputs = FeatureInputs {
+                velocity: signals.velocity,
+                text_z,
+                image_z,
+                age_hours: age_hours(candidate.posted_at, now),
             };
             Scored {
                 candidate,
                 score: score_of(candidate, &signals, weights),
                 signals,
+                features: features_of(candidate, &inputs),
             }
         })
         .collect();
@@ -194,16 +214,13 @@ fn scored<'a>(
     all
 }
 
-/// Each candidate's signal from the similarity `pick` reads, in the candidates' order.
+/// Half the z-score of the similarity `pick` reads, per candidate in order.
 ///
 /// The models' cosines are bunched, so each is measured against the pool: two
-/// deviations above the mean make a full signal, and a post at or below the
-/// mean, or without a similarity, has none. So does every post when fewer than
-/// two have a similarity or they are all but equal.
-fn normalized_similarity(
-    candidates: &[Candidate],
-    pick: fn(&Candidate) -> Option<f64>,
-) -> Vec<f64> {
+/// deviations above the mean make 1.0, two below make -1.0. A post without a
+/// similarity gets 0.0, and so does every post when fewer than two have one or
+/// they are all but equal.
+fn similarity_z(candidates: &[Candidate], pick: fn(&Candidate) -> Option<f64>) -> Vec<f64> {
     let known = || candidates.iter().filter_map(pick);
     let (sum, count) = known().fold((0.0_f64, 0.0_f64), |(sum, n), v| (sum + v, n + 1.0));
     if count < 2.0 {
@@ -219,7 +236,7 @@ fn normalized_similarity(
         .iter()
         .map(|c| {
             pick(c).map_or(0.0, |similarity| {
-                ((similarity - mean) / deviation / 2.0).clamp(0.0, 1.0)
+                ((similarity - mean) / deviation / 2.0).clamp(-1.0, 1.0)
             })
         })
         .collect()
@@ -377,7 +394,7 @@ pub fn engagement(c: &Candidate, replies_weight: f64) -> f64 {
 }
 
 /// `value / scale` clamped to -1.0..=1.0.
-const fn normalized(value: f64, scale: f64) -> f64 {
+pub(super) const fn normalized(value: f64, scale: f64) -> f64 {
     (value / scale).clamp(-1.0, 1.0)
 }
 
