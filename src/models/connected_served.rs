@@ -2,7 +2,8 @@
 //! opted in to learning.
 //!
 //! Each row is one training example: a post, its reader and the features it
-//! was ranked on. A row is kept [`SERVED_TTL_DAYS`], goes with its reader or
+//! was ranked on. Impression reports add how long it was looked at and what
+//! was opened. A row is kept [`SERVED_TTL_DAYS`], goes with its reader or
 //! post, and goes when the reader leaves the learning tier.
 
 use sqlx::PgPool;
@@ -10,11 +11,33 @@ use uuid::Uuid;
 
 use crate::{
     error::AppResult,
+    models::connected_mode,
     services::connected::{features::SCHEMA_VERSION, score::Ranked},
 };
 
 /// How many days a row is kept.
 pub const SERVED_TTL_DAYS: i32 = 30;
+
+/// The most dwell time a row holds, in milliseconds: one hour.
+pub const MAX_DWELL_MS: i32 = 3_600_000;
+
+/// What a reader did with one served post, as an app reports it.
+#[derive(Clone, Copy, Debug)]
+pub struct Impression {
+    /// The post that was on screen.
+    pub status_id: Uuid,
+    /// How long it was on screen, in milliseconds.
+    pub dwell_ms: i32,
+    /// Whether its thread, media, profile and link were opened, in that order.
+    pub opened: [bool; 4],
+}
+
+/// [`report`]: one impression, added to a row served in the last 48 hours.
+const REPORT_SQL: &str = "UPDATE connected_served SET \
+     dwell_ms = LEAST(COALESCE(dwell_ms, 0) + $3, $4), \
+     opened_thread = opened_thread OR $5, opened_media = opened_media OR $6, \
+     opened_profile = opened_profile OR $7, opened_link = opened_link OR $8 \
+     WHERE user_id = $1 AND status_id = $2 AND served_at > now() - interval '48 hours'";
 
 /// [`record_page`]: one served post, unless it was served before.
 const INSERT_SQL: &str = "INSERT INTO connected_served \
@@ -59,6 +82,46 @@ pub async fn record_page(pool: &PgPool, user_id: Uuid, page: &[Ranked]) -> AppRe
     }
     tx.commit().await?;
     Ok(recorded)
+}
+
+/// Adds `impressions` to the rows served to `user_id`, answering how many matched.
+///
+/// An impression of a post not served to the reader in the last 48 hours is
+/// ignored. Dwell time accumulates up to [`MAX_DWELL_MS`] and an opened flag
+/// stays set. All of them are one transaction, and while the Connected mode is
+/// off none is applied.
+///
+/// # Errors
+///
+/// Any database failure arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn report(pool: &PgPool, user_id: Uuid, impressions: &[Impression]) -> AppResult<u64> {
+    // Rows are taken in id order, as in `record_page`, so writers cannot deadlock.
+    let mut ordered: Vec<&Impression> = impressions.iter().collect();
+    ordered.sort_unstable_by_key(|impression| impression.status_id);
+    let mut tx = pool.begin().await?;
+    if !connected_mode::is_on(&mut tx).await? {
+        return Ok(0);
+    }
+    let mut accepted = 0_u64;
+    for impression in ordered {
+        let [thread, media, profile, link] = impression.opened;
+        let updated = sqlx::query(REPORT_SQL)
+            .bind(user_id)
+            .bind(impression.status_id)
+            .bind(impression.dwell_ms)
+            .bind(MAX_DWELL_MS)
+            .bind(thread)
+            .bind(media)
+            .bind(profile)
+            .bind(link)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        accepted = accepted.saturating_add(updated);
+    }
+    tx.commit().await?;
+    Ok(accepted)
 }
 
 /// Deletes every row logged for `user_id`, answering how many went.

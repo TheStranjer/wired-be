@@ -3,6 +3,7 @@
 //! (`docs/ARCHITECTURE.md` decision 17).
 
 mod admin_status;
+mod impressions;
 mod preferences;
 mod show_less;
 mod timeline;
@@ -35,6 +36,10 @@ pub(super) fn router() -> Router<AppState> {
         .route(
             "/wired/timelines/connected/show_less",
             post(show_less::show_less),
+        )
+        .route(
+            "/wired/timelines/connected/impressions",
+            post(impressions::report),
         )
         .route("/wired/admin/connected", get(admin_status::show))
 }
