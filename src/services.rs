@@ -26,6 +26,9 @@
 //! and the expiration jobs, so an expiring post leaves exactly what a
 //! hand-deleted one leaves.
 //!
+//! [`embeddings`] prepares what the embedding models read: the one text per
+//! post composed from everything the post says.
+//!
 //! [`notify`] is the write side of the notification inbox: the ten tellings
 //! the action hooks and the poll-end sweep land — follow, follow request,
 //! mention, reblog, favourite, poll vote, poll closing, status edit,
@@ -123,6 +126,7 @@ pub mod config_registry;
 pub mod connected;
 pub mod create_status;
 pub mod delete_status;
+pub mod embeddings;
 pub mod emoji_packs;
 pub mod federation_out;
 pub mod filter;
