@@ -4,7 +4,9 @@
 //! can rank candidates by how close they are to what the reader engaged
 //! with. [`post_text`] composes what the text model reads and [`text`] runs
 //! it; [`fingerprint`] names the model that made a vector. The vectors
-//! themselves are stored by [`crate::models::status_embedding`].
+//! themselves are stored by [`crate::models::status_embedding`], filled by the
+//! [`connected.embed_text`](crate::jobs::connected_embed_text) job, and
+//! [`memory`] tells what a run of it cost.
 //!
 //! Models are loaded from directories the admin provides and are never
 //! downloaded. Loading reads the whole weights file into memory, because
@@ -12,6 +14,7 @@
 
 pub mod error;
 pub mod fingerprint;
+pub mod memory;
 pub mod post_text;
 #[cfg(test)]
 pub mod test_support;

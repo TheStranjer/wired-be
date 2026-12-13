@@ -96,6 +96,10 @@ const JOB_HANDLERS: &[(&str, HandlerFn)] = &[
         jobs::connected_discovery_prune::handle_discovery_prune,
     ),
     (
+        jobs::connected_embed_text::KIND_EMBED_TEXT,
+        jobs::connected_embed_text::handle_embed_text,
+    ),
+    (
         jobs::connected_backfill::KIND_BACKFILL,
         jobs::connected_backfill::handle_backfill,
     ),
