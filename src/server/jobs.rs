@@ -99,6 +99,10 @@ const JOB_HANDLERS: &[(&str, HandlerFn)] = &[
         jobs::connected_backfill::KIND_BACKFILL,
         jobs::connected_backfill::handle_backfill,
     ),
+    (
+        jobs::connected_mode_cleanup::KIND_MODE_CLEANUP,
+        jobs::connected_mode_cleanup::handle_mode_cleanup,
+    ),
 ];
 
 /// The [`JobRegistry`] the [`serve`](super::serve) worker runs: every job
