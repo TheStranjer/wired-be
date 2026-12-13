@@ -24,10 +24,10 @@
 //!   same queue once a day from the
 //!   [`periodic_jobs`](super::scheduler::periodic_jobs) registry, sweeps
 //!   every request older than
-//!   [`backup_validity_days`](crate::config::Config::backup_validity_days)
+//!   [`backup_validity_days`](crate::config::BackupSettings::validity_days)
 //!   out of storage and out of the table — processed rows losing their
 //!   file with their row, abandoned requests losing just the row. With
-//!   [`backup_purge`](crate::config::Config::backup_purge) off the pass
+//!   [`backup_purge`](crate::config::BackupSettings::purge) off the pass
 //!   logs and deletes nothing.
 //!
 //! The archive itself holds exactly four entries, in this order:

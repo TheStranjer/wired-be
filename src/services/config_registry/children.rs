@@ -241,12 +241,26 @@ pub(super) const OAUTH_TOKEN_TTL_CHILDREN: [ChildDescription; 3] = [
 ];
 
 /// The children of `:wired` `:connected`.
-pub(super) const CONNECTED_CHILDREN: [ChildDescription; 1] = [hinted(
-    "mode",
-    ValueKind::String,
-    "off: no Connected feed or trends. passive: rank what federation delivers. crawl: also crawl peers and pull their trends.",
-    &[Suggestion::Text("passive")],
-)];
+pub(super) const CONNECTED_CHILDREN: [ChildDescription; 3] = [
+    hinted(
+        "mode",
+        ValueKind::String,
+        "off: no Connected feed or trends. passive: rank what federation delivers. crawl: also crawl peers and pull their trends.",
+        &[Suggestion::Text("passive")],
+    ),
+    hinted(
+        "text_embeddings",
+        ValueKind::Boolean,
+        "Rank Connected by what posts say, using the text model in WIRED_TEXT_MODEL_DIR.",
+        &[Suggestion::Flag(false)],
+    ),
+    hinted(
+        "image_embeddings",
+        ValueKind::Boolean,
+        "Rank Connected by what post images show, using the image model in WIRED_IMAGE_MODEL_DIR.",
+        &[Suggestion::Flag(false)],
+    ),
+];
 
 /// The children of `:wired` `:peer_crawl`.
 pub(super) const PEER_CRAWL_CHILDREN: [ChildDescription; 5] = [

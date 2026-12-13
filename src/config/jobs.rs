@@ -58,13 +58,29 @@ where
     Ok((job_concurrency, job_queues, purge_deleted_statuses_days))
 }
 
+/// The user-backup settings, from the `BACKUP_*` variables.
+///
+/// They share one [`Config`] field because the [`Config`] literals have an
+/// 80-line budget (AGENTS.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackupSettings {
+    /// Age in days a finished user backup archive stays downloadable, from
+    /// `BACKUP_VALIDITY_DAYS`.
+    pub validity_days: usize,
+    /// Minimum number of days between two backups of one user, from
+    /// `BACKUP_LIMIT_DAYS`.
+    pub limit_days: usize,
+    /// Whether the backup purge sweep runs at all, from `BACKUP_PURGE`: while
+    /// off the sweep never deletes anything, whatever
+    /// [`validity_days`](Self::validity_days) says.
+    pub purge: Toggle,
+}
+
 /// Reads the three settings that shape the user-backup feature: the age in
 /// days a finished backup archive stays downloadable
 /// ([`BACKUP_VALIDITY_DAYS_VAR`]), the minimum number of days between two
 /// backups of one user ([`BACKUP_LIMIT_DAYS_VAR`]) and whether the backup
-/// purge sweep runs at all ([`BACKUP_PURGE_VAR`]). Grouped because each is a
-/// plain default-or-parse and [`Config::from_lookup`] has a size budget
-/// (AGENTS.md); the tuple comes back in field order.
+/// purge sweep runs at all ([`BACKUP_PURGE_VAR`]).
 ///
 /// # Errors
 ///
@@ -72,7 +88,7 @@ where
 /// holds a value that is not a whole number, and
 /// [`ConfigError::InvalidBoolean`] when `BACKUP_PURGE` holds a value that is
 /// neither spelling.
-fn backup_settings<F>(lookup: &F) -> Result<(usize, usize, Toggle), ConfigError>
+fn backup_settings<F>(lookup: &F) -> Result<BackupSettings, ConfigError>
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -83,13 +99,17 @@ where
     )?;
     let limit_days = number(lookup, BACKUP_LIMIT_DAYS_VAR, DEFAULT_BACKUP_LIMIT_DAYS)?;
     let purge = boolean(lookup, BACKUP_PURGE_VAR, DEFAULT_BACKUP_PURGE)?.into();
-    Ok((validity_days, limit_days, purge))
+    Ok(BackupSettings {
+        validity_days,
+        limit_days,
+        purge,
+    })
 }
 
 /// The reader groups that share no theme — [`upload_settings`],
 /// [`misc_toggles`], [`job_worker`], [`backup_settings`] and
 /// [`fetch_settings`] — flattened into one named bundle so
-/// [`Config::from_lookup`] binds all thirteen of their fields with a single
+/// [`Config::from_lookup`] binds all eleven of their fields with a single
 /// `let` and stays inside Clippy's line budget, the same move [`Groups`]
 /// spells for the wording and signup trios. The field names mirror the
 /// [`Config`] fields they hang on.
@@ -113,13 +133,8 @@ pub(crate) struct RestSettings {
     pub(crate) job_queues: Vec<String>,
     /// The deleted-status purge age (`PURGE_DELETED_STATUSES_DAYS`).
     pub(crate) purge_deleted_statuses_days: usize,
-    /// The days a backup archive stays downloadable (`BACKUP_VALIDITY_DAYS`).
-    pub(crate) backup_validity_days: usize,
-    /// The minimum days between two backups of one user
-    /// (`BACKUP_LIMIT_DAYS`).
-    pub(crate) backup_limit_days: usize,
-    /// Whether the backup purge sweep runs at all (`BACKUP_PURGE`).
-    pub(crate) backup_purge: Toggle,
+    /// The user-backup settings (`BACKUP_*`).
+    pub(crate) backups: BackupSettings,
     /// The settings that govern how this instance fetches and is fetched by
     /// peers, from [`fetch_settings`].
     pub(crate) fetch: FetchSettings,
@@ -138,7 +153,7 @@ where
     let (upload_limits, avatar_limit_bytes, banner_limit_bytes) = upload_settings(lookup)?;
     let (captcha_enabled, healthcheck_enabled) = misc_toggles(lookup)?;
     let (job_concurrency, job_queues, purge_deleted_statuses_days) = job_worker(lookup)?;
-    let (backup_validity_days, backup_limit_days, backup_purge) = backup_settings(lookup)?;
+    let backups = backup_settings(lookup)?;
     let fetch = fetch_settings(lookup)?;
     Ok(RestSettings {
         upload_limits,
@@ -149,9 +164,7 @@ where
         job_concurrency,
         job_queues,
         purge_deleted_statuses_days,
-        backup_validity_days,
-        backup_limit_days,
-        backup_purge,
+        backups,
         fetch,
     })
 }
@@ -252,15 +265,15 @@ mod tests {
     fn backup_settings_default_and_read_their_variables() {
         let defaults = config_with(&[]);
         assert_eq!(
-            defaults.backup_validity_days, 30,
+            defaults.backups.validity_days, 30,
             "default BACKUP_VALIDITY_DAYS is thirty days"
         );
         assert_eq!(
-            defaults.backup_limit_days, 7,
+            defaults.backups.limit_days, 7,
             "default BACKUP_LIMIT_DAYS is seven days"
         );
         assert!(
-            defaults.backup_purge.get(),
+            defaults.backups.purge.get(),
             "the backup purge sweep runs by default"
         );
         let config = config_with(&[
@@ -269,12 +282,12 @@ mod tests {
             (BACKUP_PURGE_VAR, "false"),
         ]);
         assert_eq!(
-            config.backup_validity_days, 10,
+            config.backups.validity_days, 10,
             "custom BACKUP_VALIDITY_DAYS"
         );
-        assert_eq!(config.backup_limit_days, 2, "custom BACKUP_LIMIT_DAYS");
+        assert_eq!(config.backups.limit_days, 2, "custom BACKUP_LIMIT_DAYS");
         assert!(
-            !config.backup_purge.get(),
+            !config.backups.purge.get(),
             "`BACKUP_PURGE=false` stops the sweep"
         );
         let blank = config_with(&[
@@ -284,9 +297,9 @@ mod tests {
         ]);
         assert_eq!(
             (
-                blank.backup_validity_days,
-                blank.backup_limit_days,
-                blank.backup_purge.get(),
+                blank.backups.validity_days,
+                blank.backups.limit_days,
+                blank.backups.purge.get(),
             ),
             (30, 7, true),
             "an empty value applies the default"
@@ -315,16 +328,10 @@ mod tests {
         );
         let debug = format!("{config:?}");
         assert!(
-            debug.contains("backup_validity_days: 10"),
-            "the archive validity window is visible in Debug output: {debug}"
-        );
-        assert!(
-            debug.contains("backup_limit_days: 2"),
-            "the per-user backup interval is visible in Debug output: {debug}"
-        );
-        assert!(
-            debug.contains("backup_purge: Toggle(false)"),
-            "the purge switch is visible in Debug output: {debug}"
+            debug.contains(
+                "backups: BackupSettings { validity_days: 10, limit_days: 2, purge: Toggle(false) }"
+            ),
+            "all three backup settings are visible in Debug output: {debug}"
         );
     }
 

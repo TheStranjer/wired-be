@@ -1,5 +1,5 @@
-//! The `:wired/:connected` admin-config key over HTTP: the mode an admin
-//! reads back, the 422 of an unknown one and the refusals of everyone else.
+//! The `:wired/:connected` admin-config key over HTTP: the mode and switches an
+//! admin reads back, the 422 of bad ones and the refusals of everyone else.
 
 use axum::{Router, http::StatusCode};
 use serde_json::{Value, json};
@@ -17,8 +17,17 @@ fn mode_item(mode: &str) -> Value {
     }])
 }
 
-/// The effective mode `GET /config` answers for `token`.
-async fn effective_mode(app: &Router, token: &str) -> Value {
+/// One `:connected` upsert of the `text_embeddings` switch.
+fn switch_item(value: &Value) -> Value {
+    json!([{
+        "group": ":wired",
+        "key": ":connected",
+        "value": [{"tuple": [":text_embeddings", value]}],
+    }])
+}
+
+/// The effective `subkey` value `GET /config` answers for `token`.
+async fn effective(app: &Router, token: &str, subkey: &str) -> Value {
     let view = TestRequest::get(CONFIG)
         .bearer(token)
         .send(app)
@@ -30,8 +39,8 @@ async fn effective_mode(app: &Router, token: &str) -> Value {
         .iter()
         .find(|entry| entry["key"] == json!(":connected"))
         .expect("the key answers");
-    tuple_value(&entry["value"], ":mode")
-        .expect("the mode answers")
+    tuple_value(&entry["value"], subkey)
+        .expect("the subkey answers")
         .clone()
 }
 
@@ -43,7 +52,7 @@ async fn an_admin_can_store_the_mode() {
     let app = common::test_app(pool.clone());
     let token = config_admin(&pool, "modestore").await;
     assert_eq!(
-        effective_mode(&app, &token).await,
+        effective(&app, &token, ":mode").await,
         json!("passive"),
         "the default"
     );
@@ -52,7 +61,7 @@ async fn an_admin_can_store_the_mode() {
     common::assert_answer(&posted, StatusCode::OK, "the write");
 
     assert_eq!(
-        effective_mode(&app, &token).await,
+        effective(&app, &token, ":mode").await,
         json!("crawl"),
         "the row wins"
     );
@@ -79,6 +88,52 @@ async fn an_unknown_mode_is_422() {
         .send(&app)
         .await;
     assert_eq!(rows.json_value()["configs"], json!([]), "nothing written");
+}
+
+/// The embedding switches are off until an admin stores one, which reads back.
+#[tokio::test]
+async fn an_admin_can_switch_text_embeddings_on() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let app = common::test_app(pool.clone());
+    let token = config_admin(&pool, "embedstore").await;
+    assert_eq!(
+        effective(&app, &token, ":text_embeddings").await,
+        json!(false),
+        "the default"
+    );
+
+    let posted = post_configs(&app, &token, switch_item(&json!(true))).await;
+    common::assert_answer(&posted, StatusCode::OK, "the write");
+
+    assert_eq!(
+        effective(&app, &token, ":text_embeddings").await,
+        json!(true),
+        "the row wins"
+    );
+    assert_eq!(
+        effective(&app, &token, ":image_embeddings").await,
+        json!(false),
+        "the other switch stays off"
+    );
+}
+
+/// A switch that is not a boolean is a 422.
+#[tokio::test]
+async fn a_non_boolean_switch_is_422() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let app = common::test_app(pool.clone());
+    let token = config_admin(&pool, "embedbad").await;
+
+    let refused = post_configs(&app, &token, switch_item(&json!("yes"))).await;
+
+    common::assert_answer(&refused, StatusCode::UNPROCESSABLE_ENTITY, "not a boolean");
+    common::assert_error(
+        &refused,
+        "text_embeddings must be a boolean",
+        "the switch is named",
+    );
 }
 
 /// Nobody signed in, and a moderator holding the write scope, are refused.

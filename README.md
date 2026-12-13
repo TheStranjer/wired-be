@@ -70,10 +70,13 @@ requests may send keys with or without it, and the store keeps them without.
 Wired's own `:wired/:connected` key sets the Connected feed's `mode`: `off`
 (no Connected feed or trends), `passive` (default: rank what federation
 delivers, with no crawl, pull, refresh or discovery prune) or `crawl` (passive
-plus the peer crawl); any other subkey or value is a 422. The advertised
-features follow it: `wired:connected_settings` always,
-`wired:connected_timeline` and `wired:trends` unless `off`, and
-`wired:peer_crawl` only in `crawl`.
+plus the peer crawl). The advertised features follow it:
+`wired:connected_settings` always, `wired:connected_timeline` and
+`wired:trends` unless `off`, and `wired:peer_crawl` only in `crawl`. The key's
+boolean subkeys `text_embeddings` and `image_embeddings` (default `false`)
+switch on the embedding models that rank Connected by what posts say and by
+what their images show (see `WIRED_TEXT_MODEL_DIR` and
+`WIRED_IMAGE_MODEL_DIR`); any other subkey or value is a 422.
 `:wired/:peer_crawl` holds the crawl's budgets:
 `hourly_budget` (peer polls per hour,
 `120`, 0 to 10000), `frontier_cap` (known peers kept, `5000`, 0 to 100000),
@@ -160,6 +163,8 @@ below.
 | `FFMPEG_PATH` | no | `ffmpeg` | The `ffmpeg` program a video upload's preview frame is rendered with (looked up on `PATH` unless it is a path); `off` never runs it. Without a working `ffmpeg` a video has no generated preview and `preview_url` is `null`, unless the client sends a `thumbnail` part |
 | `FAVICON_PATH` | no | unset | Path of the image file `GET /favicon.ico` serves as the instance icon (ICO, PNG, GIF, JPEG, WebP or SVG, up to 1 MiB; the type comes from its first bytes). Read once at startup; an unreadable or unrecognised file stops startup. Unset serves a generated placeholder PNG |
 | `EMOJI_DIR` | no | `./emoji` | Directory emoji packs are stored in (one subdirectory per pack, with a `pack.json` and its images; served by `GET /emoji/{pack}/{file}`) |
+| `WIRED_TEXT_MODEL_DIR` | no | unset | Absolute path of the text embedding model's directory, holding `config.json`, `tokenizer.json` and `model.safetensors` (a relative path stops startup). Nothing is downloaded: put the files there yourself. An embedding batch needs roughly 0.5–1 GB of free RAM while it runs. Unset or blank disables text embeddings |
+| `WIRED_IMAGE_MODEL_DIR` | no | unset | Absolute path of the image embedding model's directory, holding `model.safetensors` (SigLIP base patch16 224 weights, keys under `vision_model.`; a relative path stops startup). Nothing is downloaded: put the file there yourself. An embedding batch needs about 0.5–1 GB of free RAM while it runs. Unset or blank disables image embeddings |
 | `MEDIA_BASE_URL` | no | `{BASE_URL}/media` | Public prefix of uploaded files' URLs, served by `GET /media/{key}` (no trailing slash) |
 | `JOB_CONCURRENCY` | no | `10` | Job handlers a single worker runs at the same time |
 | `JOB_QUEUES` | no | `default,federator_incoming,federator_outgoing,mailer,scheduled,background` | Comma-separated job queue names, in claim priority order |

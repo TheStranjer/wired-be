@@ -20,10 +20,10 @@ use crate::{
 /// one daily sweep of the backups past their validity window — the
 /// stored file goes first, then the row.
 ///
-/// With [`backup_purge`](crate::config::Config::backup_purge) off the
+/// With [`backup_purge`](crate::config::BackupSettings::purge) off the
 /// pass deletes nothing and reports so in the log; the window itself
 /// comes from
-/// [`backup_validity_days`](crate::config::Config::backup_validity_days),
+/// [`backup_validity_days`](crate::config::BackupSettings::validity_days),
 /// read at the sweep's `Utc::now()`. A row with no `storage_key` never
 /// had (or lost) its file, and an already-absent file answers the
 /// uploader's `NotFound` — both are tolerated, not failures: the row is
@@ -32,14 +32,14 @@ use crate::{
 /// database pointer to bytes it cannot name any more. A database failure
 /// retries the whole pass; every step is idempotent.
 ///
-/// [`backup_purge`]: crate::config::Config::backup_purge
+/// [`backup_purge`]: crate::config::BackupSettings::purge
 pub fn handle_purge(state: AppState, _attempt: AttemptInfo, _args: Value) -> HandlerFuture {
     Box::pin(async move {
-        if !state.config.backup_purge.get() {
+        if !state.config.backups.purge.get() {
             info!(purged = 0, "backup purge disabled");
             return Ok(());
         }
-        let rows = backup::expired(&state.db, Utc::now(), state.config.backup_validity_days)
+        let rows = backup::expired(&state.db, Utc::now(), state.config.backups.validity_days)
             .await
             .map_err(|err| retry("backup purge read", &err))?;
         let mut purged = 0_usize;

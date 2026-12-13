@@ -10,7 +10,8 @@
 //! [`frontend`], [`integrations`]); the readers take it group by group
 //! ([`instance`], [`local_domain`], [`fetch`], [`federation`], [`jobs`], [`mail`], [`auth`],
 //! [`registration`], [`limits`], [`wording`], [`uploads`], [`urls`],
-//! [`exposure`], [`media`], [`protocols`], [`token_ttl`]) on the shared primitives of [`parse`],
+//! [`exposure`], [`media`], [`mod@embeddings`], [`protocols`], [`token_ttl`]) on the shared
+//! primitives of [`parse`],
 //! reported as [`ConfigError`] from [`error`] and rendered redacted by
 //! [`debug`]. Everything the rest of the crate imports is re-exported
 //! here, so the `crate::config::…` paths outside this module keep
@@ -23,6 +24,7 @@ use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 use crate::jobs::DEFAULT_JOB_QUEUES;
 
 use self::{
+    embeddings::embeddings,
     exposure::{Groups, groups, translation_settings, vapid_settings},
     federation::{
         accept_unsolicited_public, federation_enabled, mrf_settings, rate_limit_settings,
@@ -43,6 +45,7 @@ use self::{mail::default_mail_from, parse::comma_list};
 pub mod auth;
 pub mod debug;
 pub mod defaults;
+pub mod embeddings;
 pub mod error;
 pub mod exposure;
 pub mod federation;
@@ -71,10 +74,12 @@ pub mod test_support;
 
 pub use self::{
     defaults::*,
+    embeddings::EmbeddingsConfig,
     error::*,
     federation_types::*,
     frontend::*,
     integrations::*,
+    jobs::BackupSettings,
     model::*,
     protocols::EnabledProtocols,
     token_ttl::{TokenTier, TokenTtls, ttl_secs_valid},
@@ -168,9 +173,7 @@ impl Config {
             job_concurrency: rest.job_concurrency,
             job_queues: rest.job_queues,
             purge_deleted_statuses_days: rest.purge_deleted_statuses_days,
-            backup_validity_days: rest.backup_validity_days,
-            backup_limit_days: rest.backup_limit_days,
-            backup_purge: rest.backup_purge,
+            backups: rest.backups,
             streaming_ping_interval_secs: streaming_heartbeat(lookup)?,
             smtp_host: mail.host,
             smtp_port: mail.port,
@@ -192,6 +195,7 @@ impl Config {
             mrf: mrf_settings(lookup)?,
             rate_limit: rate_limit_settings(lookup)?,
             protocols: enabled_protocols(lookup)?,
+            embeddings: embeddings(lookup)?,
         })
     }
 
@@ -364,9 +368,7 @@ impl Config {
             job_concurrency: DEFAULT_JOB_CONCURRENCY,
             job_queues: comma_list(DEFAULT_JOB_QUEUES),
             purge_deleted_statuses_days: DEFAULT_PURGE_DELETED_STATUSES_DAYS,
-            backup_validity_days: DEFAULT_BACKUP_VALIDITY_DAYS,
-            backup_limit_days: DEFAULT_BACKUP_LIMIT_DAYS,
-            backup_purge: Toggle::new(DEFAULT_BACKUP_PURGE),
+            backups: test_backups(),
             streaming_ping_interval_secs: DEFAULT_STREAMING_PING_INTERVAL_SECS,
             smtp_host: None,
             smtp_port: DEFAULT_SMTP_PORT,
@@ -388,6 +390,7 @@ impl Config {
             mrf: MrfSettings::test_defaults(),
             rate_limit: test_rate_limit(),
             protocols: EnabledProtocols::activitypub_only(),
+            embeddings: EmbeddingsConfig::default(),
         }
     }
 }

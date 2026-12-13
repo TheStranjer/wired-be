@@ -103,6 +103,10 @@ pub const FFMPEG_PATH_VAR: &str = "FFMPEG_PATH";
 pub const FAVICON_PATH_VAR: &str = "FAVICON_PATH";
 /// Environment variable holding the directory emoji packs are stored in.
 pub const EMOJI_DIR_VAR: &str = "EMOJI_DIR";
+/// Environment variable holding the directory of the text embedding model.
+pub const WIRED_TEXT_MODEL_DIR_VAR: &str = "WIRED_TEXT_MODEL_DIR";
+/// Environment variable holding the directory of the image embedding model.
+pub const WIRED_IMAGE_MODEL_DIR_VAR: &str = "WIRED_IMAGE_MODEL_DIR";
 /// Environment variable holding the directory the instance documents
 /// (static HTML pages like the terms of service) are stored in, each
 /// written as `<name>.html` (see [`crate::api::admin::apps_docs`]).

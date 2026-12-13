@@ -136,7 +136,7 @@ async fn the_purge_stands_down_when_the_config_says() {
     let dir = tempfile::TempDir::new().expect("a temp uploads dir");
     let mut config = Config::for_tests();
     config.uploads_dir = dir.path().to_path_buf();
-    config.backup_purge = Toggle::new(false);
+    config.backups.purge = Toggle::new(false);
     let state = state_with_config(&pool, config);
     let alice = user(&pool, "alice").await;
 

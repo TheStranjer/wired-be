@@ -411,7 +411,7 @@ async fn a_zero_limit_permits_back_to_back_requests() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let mut config = common::test_config();
-    config.backup_limit_days = 0;
+    config.backups.limit_days = 0;
     let app = common::test_app_with_config(pool.clone(), config);
     let (alice, token) = backup_owner(&pool, "alice").await;
 

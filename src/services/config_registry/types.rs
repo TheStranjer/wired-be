@@ -48,6 +48,8 @@ pub enum Suggestion {
     Count(i64),
     /// A fractional number example.
     Fraction(f64),
+    /// A boolean example.
+    Flag(bool),
 }
 
 /// The description of one subkey or parameter — a `children` element of
