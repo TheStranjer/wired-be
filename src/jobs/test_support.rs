@@ -15,9 +15,9 @@ use sqlx::PgPool;
 use tokio::time::{Instant, sleep};
 use uuid::Uuid;
 
-use super::{AttemptInfo, HandlerFuture, JobError, JobRegistry, Worker};
+use super::{AttemptInfo, HandlerFuture, JobError, JobRegistry, QUEUE_DEFAULT, Worker};
 use crate::{
-    models::job::{Job, NewJob},
+    models::job::{Job, NewJob, enqueue},
     state::AppState,
     test_support::app_state,
 };
@@ -55,6 +55,35 @@ pub(super) fn test_job(kind: &'static str) -> NewJob<'static> {
         run_at: None,
         max_attempts: None,
         unique_key: None,
+    }
+}
+
+/// Stores `value` as the `:connected` entry.
+pub(super) async fn store_connected_settings(pool: &PgPool, value: Value) {
+    sqlx::query(
+        "INSERT INTO config_entries (group_name, key, value)
+         VALUES (':wired', ':connected', $1)",
+    )
+    .bind(value)
+    .execute(pool)
+    .await
+    .map(drop)
+    .expect("the settings store");
+}
+
+/// Queues a hundred due jobs on another queue, which makes Connected work yield.
+pub(super) async fn make_busy(pool: &PgPool) {
+    for _ in 0..100 {
+        let queued = enqueue(
+            pool,
+            NewJob {
+                queue: QUEUE_DEFAULT,
+                ..test_job("test")
+            },
+        )
+        .await
+        .expect("the job inserts");
+        assert!(queued.is_some(), "every job is new");
     }
 }
 

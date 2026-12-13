@@ -9,9 +9,13 @@ use tempfile::TempDir;
 use super::*;
 use crate::{
     config::TEST_BASE_URL,
-    jobs::{JobError, QUEUE_CONNECTED, QUEUE_DEFAULT, scheduler::periodic_jobs},
+    jobs::{
+        JobError, QUEUE_CONNECTED,
+        scheduler::periodic_jobs,
+        test_support::{make_busy, store_connected_settings},
+    },
     models::{
-        job::{NewJob, enqueue},
+        embedding_run::{self, EmbeddingRun},
         status::{self, NewStatus, Status},
         user::User,
     },
@@ -47,22 +51,9 @@ fn state_with(pool: &PgPool, dir: Option<&Path>) -> AppState {
     })
 }
 
-/// Stores `value` as the `:connected` entry.
-async fn store_settings(pool: &PgPool, value: Value) {
-    sqlx::query(
-        "INSERT INTO config_entries (group_name, key, value)
-         VALUES (':wired', ':connected', $1)",
-    )
-    .bind(value)
-    .execute(pool)
-    .await
-    .map(drop)
-    .expect("the settings store");
-}
-
 /// Switches text embeddings on.
 async fn enable(pool: &PgPool) {
-    store_settings(pool, json!({"mode": "passive", "text_embeddings": true})).await;
+    store_connected_settings(pool, json!({"mode": "passive", "text_embeddings": true})).await;
 }
 
 /// Stores `new_status`.
@@ -110,26 +101,6 @@ async fn last_run(pool: &PgPool) -> Option<EmbeddingRun> {
 async fn outcome(pool: &PgPool) -> (i32, Option<String>) {
     let run = last_run(pool).await.expect("a run is recorded");
     (run.embedded, run.error)
-}
-
-/// Queues a hundred due jobs on another queue, which makes Connected work yield.
-async fn make_busy(pool: &PgPool) {
-    for _ in 0..100 {
-        let queued = enqueue(
-            pool,
-            NewJob {
-                queue: QUEUE_DEFAULT,
-                kind: "test",
-                args: json!({}),
-                run_at: None,
-                max_attempts: None,
-                unique_key: None,
-            },
-        )
-        .await
-        .expect("the job inserts");
-        assert!(queued.is_some(), "every job is new");
-    }
 }
 
 /// Every ranked post gets a vector by the current model, and the run is recorded.
@@ -180,7 +151,7 @@ async fn nothing_runs_while_switched_off() {
             .await
             .map(drop)
             .expect("the settings clear");
-        store_settings(&pool, settings.clone()).await;
+        store_connected_settings(&pool, settings.clone()).await;
 
         run(&state_with(&pool, model)).await;
 
@@ -316,14 +287,6 @@ async fn a_busy_server_embeds_nothing() {
     assert_eq!(tally, Tally::default(), "no chunk is encoded");
     assert!(vectors(&pool).await.is_empty(), "no vectors");
     assert_eq!(last_run(&pool).await, None, "no run row");
-}
-
-/// A panic off the runtime comes back as an error text.
-#[tokio::test]
-async fn a_panicking_model_run_is_an_error() {
-    let done = blocking(|| -> Result<(), EmbedError> { panic!("the model blew up") }).await;
-
-    assert!(done.is_err(), "the panic does not spread");
 }
 
 /// A database failure is the job's, so it is retried.

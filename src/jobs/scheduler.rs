@@ -63,7 +63,7 @@ pub struct PeriodicJob {
 }
 
 /// The Connected feed's recurring jobs, all on the low-priority lane.
-const CONNECTED_JOBS: [PeriodicJob; 7] = [
+const CONNECTED_JOBS: [PeriodicJob; 8] = [
     PeriodicJob {
         kind: super::connected_crawl::KIND_CRAWL,
         queue: super::QUEUE_CONNECTED,
@@ -98,6 +98,11 @@ const CONNECTED_JOBS: [PeriodicJob; 7] = [
         kind: super::connected_embed_text::KIND_EMBED_TEXT,
         queue: super::QUEUE_CONNECTED,
         every: Duration::from_secs(300),
+    },
+    PeriodicJob {
+        kind: super::connected_embed_images::KIND_EMBED_IMAGES,
+        queue: super::QUEUE_CONNECTED,
+        every: Duration::from_mins(10),
     },
 ];
 
@@ -190,8 +195,11 @@ const CONNECTED_JOBS: [PeriodicJob; 7] = [
 /// ([`connected.prune`](super::connected_prune::KIND_PRUNE)), the hourly
 /// prune of untouched discovery posts
 /// ([`connected.discovery_prune`](super::connected_discovery_prune::KIND_DISCOVERY_PRUNE))
-/// and, every five minutes, the text vectors of ranked and engaged posts
-/// ([`connected.embed_text`](super::connected_embed_text::KIND_EMBED_TEXT)).
+/// and the vectors of ranked and engaged posts: of their text every five
+/// minutes
+/// ([`connected.embed_text`](super::connected_embed_text::KIND_EMBED_TEXT))
+/// and of their pictures every ten
+/// ([`connected.embed_images`](super::connected_embed_images::KIND_EMBED_IMAGES)).
 #[must_use]
 pub fn periodic_jobs() -> Vec<PeriodicJob> {
     let mut jobs = vec![

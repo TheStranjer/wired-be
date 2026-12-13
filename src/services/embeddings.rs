@@ -5,9 +5,10 @@
 //! with. [`post_text`] composes what the text model reads and [`text`] runs
 //! it, and [`image`] runs a vision model over a post's pictures;
 //! [`fingerprint`] names the model that made a vector. The vectors themselves
-//! are stored by [`crate::models::status_embedding`], the text ones filled by
-//! the [`connected.embed_text`](crate::jobs::connected_embed_text) job, and
-//! [`memory`] tells what a run of it cost.
+//! are stored by [`crate::models::status_embedding`], filled by the
+//! [`connected.embed_text`](crate::jobs::connected_embed_text) and
+//! [`connected.embed_images`](crate::jobs::connected_embed_images) jobs, and
+//! [`memory`] tells what a run of them cost.
 //!
 //! Models are loaded from directories the admin provides and are never
 //! downloaded. Loading reads the whole weights file into memory, because
