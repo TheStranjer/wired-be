@@ -100,6 +100,10 @@ const JOB_HANDLERS: &[(&str, HandlerFn)] = &[
         jobs::connected_embed_text::handle_embed_text,
     ),
     (
+        jobs::connected_profiles::KIND_PROFILES,
+        jobs::connected_profiles::handle_profiles,
+    ),
+    (
         jobs::connected_backfill::KIND_BACKFILL,
         jobs::connected_backfill::handle_backfill,
     ),

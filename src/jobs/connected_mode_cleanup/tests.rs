@@ -16,8 +16,9 @@ use crate::{
     util::id::new_id,
 };
 
-/// The five ranking tables, each with its row count query.
-const RANKING_COUNTS: [&str; 5] = [
+/// The six ranking tables, each with its row count query.
+const RANKING_COUNTS: [&str; 6] = [
+    "SELECT count(*) FROM viewer_interest_profiles",
     "SELECT count(*) FROM post_rank_base",
     "SELECT count(*) FROM viewer_author_affinity",
     "SELECT count(*) FROM viewer_tag_affinity",
@@ -62,7 +63,7 @@ async fn discovery_post(pool: &PgPool) -> Uuid {
     id
 }
 
-/// Puts a row in each of the five ranking tables.
+/// Puts a row in each of the six ranking tables.
 async fn seed_ranking(pool: &PgPool) {
     let viewer = local_user(pool, "viewer").await;
     let post = remote_post(pool).await;
@@ -74,6 +75,8 @@ async fn seed_ranking(pool: &PgPool) {
         "INSERT INTO connected_snapshots (token, user_id, status_ids, reasons)
          VALUES (gen_random_uuid(), $1, ARRAY[$2]::uuid[], '{}')",
         "INSERT INTO connected_show_less (viewer_id, status_id) VALUES ($1, $2)",
+        "INSERT INTO viewer_interest_profiles (user_id, kind, model, vector, samples)
+         SELECT $1, 'text', 'model', '{1}', 5 FROM statuses WHERE id = $2",
     ] {
         let inserted = sqlx::query(sql)
             .bind(viewer.id)

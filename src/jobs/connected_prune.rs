@@ -20,8 +20,10 @@ pub const PRUNE_BATCH: i64 = 5000;
 /// Each prune in the order it runs, as its name and its delete of up to `$1` rows.
 ///
 /// A show-less row older than 48 hours names a post that has left the rank
-/// window, so dropping it cannot bring the post back.
-const PRUNES: [(&str, &str); 5] = [
+/// window, so dropping it cannot bring the post back. The embeddings go after
+/// the rank rows, so a post that just left the window loses its vector in the
+/// same run unless a local user engaged with it in the last 30 days.
+const PRUNES: [(&str, &str); 6] = [
     (
         "rank",
         "DELETE FROM post_rank_base WHERE status_id IN (
@@ -51,6 +53,23 @@ const PRUNES: [(&str, &str); 5] = [
         "DELETE FROM viewer_tag_affinity WHERE (viewer_id, hashtag_id, day) IN (
     SELECT viewer_id, hashtag_id, day FROM viewer_tag_affinity
      WHERE day <= current_date - 90 LIMIT $1)",
+    ),
+    (
+        "embeddings",
+        "WITH stale AS (
+    SELECT e.status_id, e.kind FROM status_embeddings e
+     WHERE NOT EXISTS (SELECT 1 FROM post_rank_base r WHERE r.status_id = e.status_id)
+       AND NOT EXISTS (SELECT 1 FROM favourites f JOIN users u ON u.id = f.user_id
+            WHERE f.status_id = e.status_id AND u.domain IS NULL
+              AND f.inserted_at > now() - interval '30 days')
+       AND NOT EXISTS (SELECT 1 FROM statuses s JOIN users u ON u.id = s.user_id
+            WHERE s.reblog_of_id = e.status_id AND u.domain IS NULL
+              AND s.inserted_at > now() - interval '30 days')
+       AND NOT EXISTS (SELECT 1 FROM statuses s JOIN users u ON u.id = s.user_id
+            WHERE s.in_reply_to_id = e.status_id AND u.domain IS NULL
+              AND s.inserted_at > now() - interval '30 days')
+     LIMIT $1)
+DELETE FROM status_embeddings WHERE (status_id, kind) IN (SELECT status_id, kind FROM stale)",
     ),
 ];
 

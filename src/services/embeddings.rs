@@ -6,7 +6,9 @@
 //! it; [`fingerprint`] names the model that made a vector. The vectors
 //! themselves are stored by [`crate::models::status_embedding`], filled by the
 //! [`connected.embed_text`](crate::jobs::connected_embed_text) job, and
-//! [`memory`] tells what a run of it cost.
+//! [`memory`] tells what a run of it cost. [`vector`] is the arithmetic the
+//! [`connected.profiles`](crate::jobs::connected_profiles) job averages them
+//! with.
 //!
 //! Models are loaded from directories the admin provides and are never
 //! downloaded. Loading reads the whole weights file into memory, because
@@ -19,3 +21,4 @@ pub mod post_text;
 #[cfg(test)]
 pub mod test_support;
 pub mod text;
+pub mod vector;
