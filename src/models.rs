@@ -84,6 +84,7 @@ pub mod scheduled_status;
 pub mod scrobble;
 pub mod status;
 pub mod status_edit;
+pub mod status_embedding;
 pub mod status_search;
 pub mod status_visibility;
 pub mod suggestion;
