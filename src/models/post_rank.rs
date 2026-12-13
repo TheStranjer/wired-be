@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::error::AppResult;
+use crate::{error::AppResult, models::connected_mode};
 
 /// One row of `post_rank_base`: the memoized, decay-free rank inputs of one post.
 #[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
@@ -95,13 +95,16 @@ const PEER_BOOST_SQL: &str = "UPDATE post_rank_base
 
 /// Recomputes the row of status `id` on `conn`: upserts it while the status is eligible, deletes it otherwise.
 ///
-/// An unknown id has no row afterwards either.
+/// An unknown id has no row afterwards either. Does nothing while the Connected mode is off.
 ///
 /// # Errors
 ///
 /// Any database failure (connection, encoding) arrives as
 /// [`AppError::Database`](crate::error::AppError).
 pub async fn refresh_conn(conn: &mut PgConnection, id: Uuid) -> AppResult<()> {
+    if !connected_mode::is_on(conn).await? {
+        return Ok(());
+    }
     let upserted = sqlx::query(UPSERT_SQL)
         .bind(id)
         .execute(&mut *conn)
@@ -119,6 +122,8 @@ pub async fn refresh_conn(conn: &mut PgConnection, id: Uuid) -> AppResult<()> {
 
 /// [`refresh_conn`] on a pooled connection.
 ///
+/// Does nothing while the Connected mode is off.
+///
 /// # Errors
 ///
 /// Those of [`refresh_conn`].
@@ -129,18 +134,22 @@ pub async fn refresh(pool: &PgPool, id: Uuid) -> AppResult<()> {
 
 /// Raises status `id`'s peer boost to `boost` (keeping a higher one) and names `domain` when this boost is the strongest.
 ///
-/// A status without a rank row is left alone.
+/// A status without a rank row is left alone. Does nothing while the Connected mode is off.
 ///
 /// # Errors
 ///
 /// Any database failure (connection, encoding) arrives as
 /// [`AppError::Database`](crate::error::AppError).
 pub async fn set_peer_boost(pool: &PgPool, id: Uuid, boost: f64, domain: &str) -> AppResult<()> {
+    let mut conn = pool.acquire().await?;
+    if !connected_mode::is_on(&mut conn).await? {
+        return Ok(());
+    }
     sqlx::query(PEER_BOOST_SQL)
         .bind(id)
         .bind(boost)
         .bind(domain)
-        .execute(pool)
+        .execute(&mut *conn)
         .await
         .map(drop)?;
     Ok(())

@@ -7,6 +7,7 @@ use super::*;
 use crate::{
     config::TEST_BASE_URL,
     models::{
+        connected_mode::store_mode,
         emoji_reaction::{NewReaction, react},
         favourite::{favourite, favourite_like, unfavourite},
         status::{NewStatus, Status, insert, soft_delete},
@@ -311,4 +312,70 @@ async fn negative_points_are_allowed() {
 
     assert_close(author_points(&pool, &alice, &bob).await, -2.0);
     assert_close(tag_points(&pool, &alice, "frieren").await, -2.0);
+}
+
+/// Records a favourite engagement with `status_id` by `who`, past the favourite write.
+async fn engage(pool: &PgPool, who: &User, status_id: Uuid) {
+    let mut conn = pool.acquire().await.expect("a connection");
+    record_engagement(&mut conn, who.id, status_id, Engagement::Favourite)
+        .await
+        .expect("the engagement records");
+}
+
+/// A recorded engagement writes neither kind of row in off mode.
+#[tokio::test]
+async fn an_engagement_in_off_mode_writes_nothing() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = local_user(&pool, "alice").await;
+    let bob = local_user(&pool, "bob").await;
+    store_mode(&pool, "off").await;
+    let status = post(&pool, &bob, "watching #frieren").await;
+
+    engage(&pool, &alice, status.id).await;
+
+    assert_eq!(authors(&pool).await, vec![], "no author row");
+    assert_eq!(
+        tags(&pool).await,
+        vec![],
+        "no tag row, the author's included"
+    );
+}
+
+/// A recorded engagement writes both kinds of row in passive mode.
+#[tokio::test]
+async fn an_engagement_in_passive_mode_writes_both() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = local_user(&pool, "alice").await;
+    let bob = local_user(&pool, "bob").await;
+    store_mode(&pool, "passive").await;
+    let status = post(&pool, &bob, "watching #frieren").await;
+
+    engage(&pool, &alice, status.id).await;
+
+    assert_close(author_points(&pool, &alice, &bob).await, 1.0);
+    assert_close(tag_points(&pool, &alice, "frieren").await, 1.0);
+}
+
+/// The direct writes are guarded too.
+#[tokio::test]
+async fn direct_points_in_off_mode_write_nothing() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = local_user(&pool, "alice").await;
+    let bob = local_user(&pool, "bob").await;
+    store_mode(&pool, "off").await;
+    let status = post(&pool, &bob, "watching #frieren").await;
+
+    let mut conn = pool.acquire().await.expect("a connection");
+    add_author_points(&mut conn, alice.id, bob.id, 1.0)
+        .await
+        .expect("the author no-op runs");
+    add_tag_points(&mut conn, alice.id, status.id, 1.0)
+        .await
+        .expect("the tag no-op runs");
+
+    assert_eq!(authors(&pool).await, vec![], "no author row");
+    assert_eq!(tags(&pool).await, vec![], "no tag row");
 }
