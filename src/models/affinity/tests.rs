@@ -358,6 +358,70 @@ async fn an_engagement_in_passive_mode_writes_both() {
     assert_close(tag_points(&pool, &alice, "frieren").await, 1.0);
 }
 
+/// Stores `consent` as `user`'s Connected choice.
+async fn choose(pool: &PgPool, user: &User, consent: &str) {
+    sqlx::query("INSERT INTO connected_preferences (user_id, consent) VALUES ($1, $2)")
+        .bind(user.id)
+        .bind(consent)
+        .execute(pool)
+        .await
+        .map(drop)
+        .expect("the choice stores");
+}
+
+/// Opting out stops the viewer's own rows, not another viewer's.
+#[tokio::test]
+async fn an_opted_out_viewer_earns_nothing() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = local_user(&pool, "alice").await;
+    let bob = local_user(&pool, "bob").await;
+    let carol = local_user(&pool, "carol").await;
+    choose(&pool, &alice, "off").await;
+    let status = post(&pool, &bob, "watching #frieren").await;
+
+    engage(&pool, &alice, status.id).await;
+    let mut conn = pool.acquire().await.expect("a connection");
+    add_author_points(&mut conn, alice.id, bob.id, 1.0)
+        .await
+        .expect("the author no-op runs");
+    add_tag_points(&mut conn, alice.id, status.id, 1.0)
+        .await
+        .expect("the tag no-op runs");
+    engage(&pool, &carol, status.id).await;
+
+    assert_close(author_points(&pool, &carol, &bob).await, 1.0);
+    assert_close(tag_points(&pool, &carol, "frieren").await, 1.0);
+    let mut tagged: Vec<Uuid> = tags(&pool).await.into_iter().map(|row| row.0).collect();
+    tagged.sort_unstable();
+    let mut expected = vec![bob.id, carol.id];
+    expected.sort_unstable();
+    assert_eq!(tagged, expected, "no tag row for alice");
+}
+
+/// Any choice but off, and no choice at all, still records.
+#[tokio::test]
+async fn learning_and_undecided_viewers_still_earn() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = local_user(&pool, "alice").await;
+    let bob = local_user(&pool, "bob").await;
+    let carol = local_user(&pool, "carol").await;
+    choose(&pool, &alice, "learning").await;
+    let status = post(&pool, &bob, "watching #frieren").await;
+
+    engage(&pool, &alice, status.id).await;
+    engage(&pool, &carol, status.id).await;
+
+    let mut earned: Vec<Uuid> = authors(&pool).await.into_iter().map(|row| row.0).collect();
+    earned.sort_unstable();
+    let mut expected = vec![alice.id, carol.id];
+    expected.sort_unstable();
+    assert_eq!(earned, expected, "an author row each");
+    assert_close(tag_points(&pool, &alice, "frieren").await, 1.0);
+    assert_close(tag_points(&pool, &carol, "frieren").await, 1.0);
+}
+
 /// The direct writes are guarded too.
 #[tokio::test]
 async fn direct_points_in_off_mode_write_nothing() {

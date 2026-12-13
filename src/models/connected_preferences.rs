@@ -4,7 +4,7 @@
 //! language list stands for the user's own language, which
 //! [`effective_languages`] resolves.
 
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::{error::AppResult, models::user::User};
@@ -99,6 +99,20 @@ pub async fn get(pool: &PgPool, user_id: Uuid) -> AppResult<ConnectedPreferences
             languages,
         },
     ))
+}
+
+/// Whether `user_id` has opted out of Connected, read in the caller's connection.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn has_opted_out(conn: &mut PgConnection, user_id: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM connected_preferences WHERE user_id = $1 AND consent = 'off')",
+    )
+    .bind(user_id)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// Stores `prefs` for `user_id`.
@@ -232,6 +246,35 @@ mod tests {
         let prefs = get(&pool, alice.id).await.expect("the read works");
 
         assert_eq!(prefs, ConnectedPreferences::DEFAULT, "no row");
+    }
+
+    #[tokio::test]
+    async fn only_off_has_opted_out() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let alice = local_user(&pool, "alice").await;
+        let mut conn = pool.acquire().await.expect("a connection");
+
+        let without_row = has_opted_out(&mut conn, alice.id).await.expect("read");
+        assert!(!without_row, "no row");
+
+        for (consent, expected) in [
+            (None, false),
+            (Some(Consent::Off), true),
+            (Some(Consent::Connected), false),
+            (Some(Consent::Learning), false),
+            (Some(Consent::Device), false),
+        ] {
+            let chosen = ConnectedPreferences {
+                consent,
+                ..ConnectedPreferences::DEFAULT
+            };
+            put(&pool, alice.id, &chosen).await.expect("the row stores");
+
+            let opted_out = has_opted_out(&mut conn, alice.id).await.expect("read");
+
+            assert_eq!(opted_out, expected, "{consent:?}");
+        }
     }
 
     #[tokio::test]

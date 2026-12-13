@@ -17,7 +17,11 @@ use crate::{
     auth::AuthUser,
     entities::status::{ConnectedMeta, Reason, Status as StatusEntity, StatusWired},
     error::{AppError, AppResult},
-    models::{status, status_visibility, user::User},
+    models::{
+        connected_preferences::{self, Consent},
+        status, status_visibility,
+        user::User,
+    },
     oauth::scopes::READ_STATUSES,
     pagination::set_link_header,
     services::{
@@ -147,7 +151,8 @@ fn attach_reasons(entities: &mut [StatusEntity], page: &[Ranked]) {
 ///
 /// The `Link` header has only a `next`, while ranked posts remain.
 ///
-/// Answers an empty list while the Connected mode is off.
+/// Answers an empty list while the Connected mode is off, and to a viewer who
+/// opted out of Connected.
 ///
 /// # Errors
 ///
@@ -160,7 +165,12 @@ pub(super) async fn connected_timeline(
     OriginalUri(uri): OriginalUri,
 ) -> AppResult<(HeaderMap, Json<Vec<StatusEntity>>)> {
     auth.require(READ_STATUSES)?;
-    if !connected_settings(&state.db).await?.mode.is_on() {
+    if !connected_settings(&state.db).await?.mode.is_on()
+        || connected_preferences::get(&state.db, auth.0.id)
+            .await?
+            .consent
+            == Some(Consent::Off)
+    {
         return Ok((HeaderMap::new(), Json(Vec::new())));
     }
     let request = PageRequest::parse(uri.query())?;
