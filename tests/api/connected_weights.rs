@@ -22,6 +22,7 @@ fn defaults() -> Value {
         "exploration": 0.2,
         "out_of_network": 0.7,
         "content": 1.0,
+        "visual": 1.0,
     })
 }
 
@@ -115,6 +116,48 @@ async fn a_content_weight_out_of_range_is_422() {
     assert_eq!(
         response.json_value(),
         json!({"error": "content must be between 0.0 and 3.0"}),
+        "the refusal names the field and its range"
+    );
+}
+
+/// The visual weight is stored and read back.
+#[tokio::test]
+async fn the_visual_weight_round_trips() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let alice = common::create_local_user(&pool, "alice").await;
+    let token = common::create_app_and_token(&pool, &alice, "read write").await;
+    let app = common::test_app(pool);
+    let mut expected = defaults();
+    expected["visual"] = json!(2.5);
+
+    let changed = put_weights(&app, &token, &json!({"visual": 2.5})).await;
+
+    common::assert_answer(&changed, StatusCode::OK, "the owner's write token");
+    assert_eq!(changed.json_value(), expected, "the full set comes back");
+    let read = get_weights(&app, &token).await;
+    assert_eq!(read.json_value(), expected, "and the change is stored");
+}
+
+/// A visual weight above three is refused.
+#[tokio::test]
+async fn a_visual_weight_out_of_range_is_422() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let alice = common::create_local_user(&pool, "alice").await;
+    let token = common::create_app_and_token(&pool, &alice, "read write").await;
+    let app = common::test_app(pool);
+
+    let response = put_weights(&app, &token, &json!({"visual": 3.5})).await;
+
+    common::assert_answer(
+        &response,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a visual weight above three",
+    );
+    assert_eq!(
+        response.json_value(),
+        json!({"error": "visual must be between 0.0 and 3.0"}),
         "the refusal names the field and its range"
     );
 }

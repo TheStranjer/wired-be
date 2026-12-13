@@ -3,7 +3,7 @@
 //! [`load`] takes the hottest recent posts plus the recent posts of followed
 //! accounts from `post_rank_base`, then reads each signal for the whole pool
 //! with one `= ANY($2)` query, so a request costs a fixed number of queries
-//! however many posts there are. Text similarity is added by
+//! however many posts there are. Text and image similarity are added by
 //! [`similarity`]. Ordering is [`score`](super::score)'s job.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -21,6 +21,7 @@ use crate::{
     error::AppResult,
     models::{
         connected_preferences::{self, effective_languages},
+        status_embedding::EmbeddingKind,
         user::User,
     },
 };
@@ -219,6 +220,7 @@ impl Signals {
             best_tag: tags.and_then(|signal| signal.best.as_ref().map(|(_, name)| name.clone())),
             is_new_author: self.new_authors.contains(&row.author_id),
             text_similarity: None,
+            image_similarity: None,
         }
     }
 }
@@ -259,7 +261,9 @@ pub async fn load(pool: &PgPool, viewer: &User) -> AppResult<Vec<Candidate>> {
     };
     let mut candidates: Vec<Candidate> =
         rows.into_iter().map(|row| signals.candidate(row)).collect();
-    similarity::attach_text(pool, viewer.id, &mut candidates).await?;
+    for kind in [EmbeddingKind::Text, EmbeddingKind::Image] {
+        similarity::attach(pool, viewer.id, kind, &mut candidates).await?;
+    }
     Ok(candidates)
 }
 

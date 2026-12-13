@@ -199,36 +199,39 @@ async fn hot_posts_and_followed_posts_are_candidates() {
     );
 }
 
-/// The loaded candidates carry their likeness to the viewer's profile.
+/// The loaded candidates carry their likeness to the viewer's profiles.
 #[tokio::test]
-async fn candidates_carry_their_text_similarity() {
+async fn candidates_carry_their_text_and_image_similarity() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let pool = db.pool().clone();
     let alice = local_user(&pool, "alice").await;
     let bob = local_user(&pool, "bob").await;
     let from_bob = post(&pool, &bob, "embedded").await;
-    let written =
-        status_embedding::upsert(&pool, EmbeddingKind::Text, "m", &[(from_bob.id, vec![1.0])])
+    for kind in [EmbeddingKind::Text, EmbeddingKind::Image] {
+        let written = status_embedding::upsert(&pool, kind, "m", &[(from_bob.id, vec![1.0])])
             .await
             .expect("the vector stores");
-    let profile = InterestProfile {
-        user_id: alice.id,
-        kind: EmbeddingKind::Text,
-        model: "m",
-        vector: &[1.0],
-        samples: 5,
-    };
-    interest_profile::upsert(&pool, &profile)
-        .await
-        .expect("the profile stores");
+        assert_eq!(written, 1, "one vector");
+        let profile = InterestProfile {
+            user_id: alice.id,
+            kind,
+            model: "m",
+            vector: &[1.0],
+            samples: 5,
+        };
+        interest_profile::upsert(&pool, &profile)
+            .await
+            .expect("the profile stores");
+    }
 
     let candidates = loaded(&pool, &alice).await;
 
-    assert_eq!(written, 1, "one vector");
-    let similarity = find(&candidates, &from_bob)
-        .text_similarity
-        .expect("both have vectors");
-    assert_close(similarity, 1.0);
+    let found = find(&candidates, &from_bob);
+    assert_close(found.text_similarity.expect("both have text vectors"), 1.0);
+    assert_close(
+        found.image_similarity.expect("both have image vectors"),
+        1.0,
+    );
 }
 
 /// The followed half of the pool brings posts the hot half leaves out.
