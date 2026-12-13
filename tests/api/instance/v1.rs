@@ -10,7 +10,7 @@ use wired_be::{
         status::{self, NewStatus, Visibility},
         user::NewUser,
     },
-    services::instance_meta,
+    services::{instance_meta, runtime_config::ConnectedMode},
 };
 
 use super::support::{
@@ -51,7 +51,7 @@ async fn the_document_is_public_and_complete() {
     );
     assert_eq!(
         document["pleroma"]["metadata"]["features"],
-        json!(instance_meta::features()),
+        json!(instance_meta::features_for(ConnectedMode::Passive)),
         "the feature list is the shared NodeInfo builder, not a restatement"
     );
     let with_garbage_auth = common::TestRequest::get("/api/v1/instance")

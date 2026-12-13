@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     config::{Config, Toggle},
     federation::mrf,
+    services::runtime_config::ConnectedMode,
 };
 
 /// The Pleroma release whose HTTP interface this server replicates
@@ -78,7 +79,10 @@ pub const POST_FORMATS: [&str; 3] = ["text/plain", "text/html", "text/markdown"]
 /// Wired's own capabilities follow Pleroma's, each named `wired:<name>`
 /// (`docs/ARCHITECTURE.md` decision 17); clients check the flag before they
 /// rely on the extension.
-const FEATURES: [&str; 29] = [
+///
+/// These are the flags every instance advertises; [`features_for`] adds the
+/// ones the Connected mode decides.
+const FEATURES: [&str; 28] = [
     "pleroma_api",
     "mastodon_api",
     "mastodon_api_grouped_notifications",
@@ -106,14 +110,20 @@ const FEATURES: [&str; 29] = [
     "pleroma:block_expiration",
     "wired:protocols",
     "wired:scrobble_source",
-    "wired:peer_crawl",
-    "wired:connected_timeline",
+    "wired:connected_settings",
 ];
 
-/// The instance's advertised feature flags, in Pleroma's own order.
+/// The advertised feature flags for an instance in Connected `mode`, in Pleroma's order.
 #[must_use]
-pub const fn features() -> &'static [&'static str] {
-    &FEATURES
+pub fn features_for(mode: ConnectedMode) -> Vec<&'static str> {
+    let mut list = FEATURES.to_vec();
+    if mode.crawls() {
+        list.push("wired:peer_crawl");
+    }
+    if mode.is_on() {
+        list.extend(["wired:connected_timeline", "wired:trends"]);
+    }
+    list
 }
 
 /// The `restrict_unauthenticated` block: which reads an unauthenticated
@@ -323,51 +333,78 @@ mod tests {
 
     use super::*;
 
-    /// The complete feature list, spelled out entry by entry in order.
+    /// The flags every mode advertises, spelled out entry by entry in order.
+    ///
     /// The Pleroma compatibility surface is deliberate: a later cleanup
-    /// must change this test on purpose for a flag to leave the list.
+    /// must change this list on purpose for a flag to leave it.
+    const BASE_FEATURES: [&str; 28] = [
+        "pleroma_api",
+        "mastodon_api",
+        "mastodon_api_grouped_notifications",
+        "mastodon_api_streaming",
+        "polls",
+        "v2_suggestions",
+        "pleroma_explicit_addressing",
+        "shareable_emoji_packs",
+        "multifetch",
+        "pleroma:api/v1/notifications:include_types_filter",
+        "editing",
+        "quote_posting",
+        "blockers_visible",
+        "chat",
+        "shout",
+        "relay",
+        "pleroma_emoji_reactions",
+        "pleroma_custom_emoji_reactions",
+        "pleroma_chat_messages",
+        "pleroma:pin_chats",
+        "exposable_reactions",
+        "profile_directory",
+        "pleroma:group_actors",
+        "pleroma:bookmark_folders",
+        "pleroma:block_expiration",
+        "wired:protocols",
+        "wired:scrobble_source",
+        "wired:connected_settings",
+    ];
+
     #[test]
-    fn the_full_feature_list_is_pinned() {
+    fn off_mode_advertises_only_the_base_flags() {
+        let listed = features_for(ConnectedMode::Off);
         assert_eq!(
-            features(),
-            &[
-                "pleroma_api",
-                "mastodon_api",
-                "mastodon_api_grouped_notifications",
-                "mastodon_api_streaming",
-                "polls",
-                "v2_suggestions",
-                "pleroma_explicit_addressing",
-                "shareable_emoji_packs",
-                "multifetch",
-                "pleroma:api/v1/notifications:include_types_filter",
-                "editing",
-                "quote_posting",
-                "blockers_visible",
-                "chat",
-                "shout",
-                "relay",
-                "pleroma_emoji_reactions",
-                "pleroma_custom_emoji_reactions",
-                "pleroma_chat_messages",
-                "pleroma:pin_chats",
-                "exposable_reactions",
-                "profile_directory",
-                "pleroma:group_actors",
-                "pleroma:bookmark_folders",
-                "pleroma:block_expiration",
-                "wired:protocols",
-                "wired:scrobble_source",
-                "wired:peer_crawl",
-                "wired:connected_timeline",
-            ][..],
+            listed,
+            BASE_FEATURES.to_vec(),
             "every Pleroma-dialect flag stays advertised, in Pleroma's order"
+        );
+        assert!(
+            listed.contains(&"wired:connected_settings"),
+            "admin apps can reach the settings while off"
         );
     }
 
     #[test]
+    fn passive_mode_adds_the_timeline_and_trends() {
+        let mut expected = BASE_FEATURES.to_vec();
+        expected.extend(["wired:connected_timeline", "wired:trends"]);
+        let listed = features_for(ConnectedMode::Passive);
+        assert_eq!(listed, expected, "no peer crawl while passive");
+    }
+
+    #[test]
+    fn crawl_mode_adds_the_peer_crawl_too() {
+        let mut expected = BASE_FEATURES.to_vec();
+        expected.extend([
+            "wired:peer_crawl",
+            "wired:connected_timeline",
+            "wired:trends",
+        ]);
+        let listed = features_for(ConnectedMode::Crawl);
+        assert_eq!(listed, expected, "all three Connected flags");
+    }
+
+    #[test]
     fn features_are_unique_and_hold_the_core_dialects() {
-        let listed = features();
+        let listed = features_for(ConnectedMode::Crawl);
         assert!(!listed.is_empty(), "the list advertises features");
         let unique: HashSet<&str> = listed.iter().copied().collect();
         assert_eq!(unique.len(), listed.len(), "no feature is listed twice");

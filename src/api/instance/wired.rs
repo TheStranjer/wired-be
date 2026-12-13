@@ -3,10 +3,10 @@
 //!
 //! Wired's entity data sits under a `wired` key beside Mastodon's fields and
 //! Pleroma's `pleroma` block, and only adds to them. Clients check for the
-//! `wired:protocols` feature flag ([`instance_meta::features`]) before they
-//! read it.
+//! `wired:protocols` feature flag ([`instance_meta::features_for`]) before
+//! they read it.
 //!
-//! [`instance_meta::features`]: crate::services::instance_meta::features
+//! [`instance_meta::features_for`]: crate::services::instance_meta::features_for
 
 use serde::Serialize;
 

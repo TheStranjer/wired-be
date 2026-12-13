@@ -9,7 +9,10 @@ use serde_json::Value;
 
 use crate::{
     config::Config,
-    services::instance_meta::{self, Federation, FieldsLimits, Markup, POST_FORMATS},
+    services::{
+        instance_meta::{self, Federation, FieldsLimits, Markup, POST_FORMATS},
+        runtime_config::ConnectedMode,
+    },
 };
 
 use super::MONTHLY_ACTIVE_USERS;
@@ -31,11 +34,16 @@ pub(super) struct PleromaBlock {
 impl PleromaBlock {
     /// The block of a plain public instance: the shared capability lists
     /// and `config`'s registration modes with the live `federation`
-    /// state, the instance's `vapid_public_key`, and the zeroed extra
-    /// counters.
-    pub(super) fn build(config: &Config, vapid_public_key: &str, federation: Federation) -> Self {
+    /// state, the instance's `vapid_public_key`, the flags of the Connected
+    /// `mode`, and the zeroed extra counters.
+    pub(super) fn build(
+        config: &Config,
+        vapid_public_key: &str,
+        federation: Federation,
+        mode: ConnectedMode,
+    ) -> Self {
         Self {
-            metadata: PleromaMetadata::build(config, federation),
+            metadata: PleromaMetadata::build(config, federation, mode),
             stats: PleromaStats {
                 mau: MONTHLY_ACTIVE_USERS,
             },
@@ -64,8 +72,8 @@ struct PleromaMetadata {
     birthday_required: bool,
     /// The age a birthday must show to register; 0 means no minimum.
     birthday_min_age: usize,
-    /// Feature flags, shared with `NodeInfo` ([`instance_meta::features`]).
-    features: &'static [&'static str],
+    /// Feature flags, shared with `NodeInfo` ([`instance_meta::features_for`]).
+    features: Vec<&'static str>,
     /// The federation state block.
     federation: Federation,
     /// Profile-field limits.
@@ -83,13 +91,14 @@ struct PleromaMetadata {
 impl PleromaMetadata {
     /// The metadata of a plain public instance: the shared feature and
     /// access lists, no moderation filters, Pleroma's shipped limits,
-    /// `config`'s activation mode, and the given `federation` state.
-    fn build(config: &Config, federation: Federation) -> Self {
+    /// `config`'s activation mode, the given `federation` state, and the
+    /// flags of the Connected `mode`.
+    fn build(config: &Config, federation: Federation, mode: ConnectedMode) -> Self {
         Self {
             account_activation_required: config.account_activation_required.get(),
             birthday_required: false,
             birthday_min_age: 0,
-            features: instance_meta::features(),
+            features: instance_meta::features_for(mode),
             federation,
             fields_limits: FieldsLimits::pleroma_defaults(),
             post_formats: &POST_FORMATS,
@@ -121,7 +130,7 @@ mod tests {
         assert_eq!(metadata["birthday_min_age"], 0);
         assert_eq!(
             metadata["features"],
-            json!(instance_meta::features()),
+            json!(instance_meta::features_for(ConnectedMode::Passive)),
             "the shared feature list"
         );
         assert_eq!(

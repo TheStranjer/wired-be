@@ -5,7 +5,10 @@
 use chrono::{DateTime, TimeZone as _, Utc};
 use serde_json::Value;
 
-use crate::{config::Config, services::instance_meta::Federation};
+use crate::{
+    config::Config,
+    services::{instance_meta::Federation, runtime_config::ConnectedMode},
+};
 
 use super::{InstanceStats, pleroma::PleromaBlock, v1::Instance};
 
@@ -20,7 +23,12 @@ pub(super) const TEST_VAPID_KEY: &str = "BTESTvapidPUBLICkey_TEST";
 /// live [MRF chain](crate::federation::mrf) instead, which is empty
 /// on the test configuration.
 pub(super) fn pleroma_block(config: &Config) -> PleromaBlock {
-    PleromaBlock::build(config, TEST_VAPID_KEY, Federation::federating())
+    PleromaBlock::build(
+        config,
+        TEST_VAPID_KEY,
+        Federation::federating(),
+        ConnectedMode::Passive,
+    )
 }
 
 /// A fixed instant for the rules fixture rows; the timestamps are not

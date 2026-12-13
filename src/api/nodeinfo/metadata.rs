@@ -8,9 +8,12 @@ use serde_json::Value;
 
 use crate::{
     config::{Config, Toggle},
-    services::instance_meta::{
-        self, AVATAR_UPLOAD_LIMIT, BACKGROUND_UPLOAD_LIMIT, BANNER_UPLOAD_LIMIT, Federation,
-        FieldsLimits, Markup, POST_FORMATS, PollLimits,
+    services::{
+        instance_meta::{
+            self, AVATAR_UPLOAD_LIMIT, BACKGROUND_UPLOAD_LIMIT, BANNER_UPLOAD_LIMIT, Federation,
+            FieldsLimits, Markup, POST_FORMATS, PollLimits,
+        },
+        runtime_config::ConnectedMode,
     },
 };
 
@@ -54,8 +57,8 @@ pub(super) struct Metadata {
     /// (Pleroma's `Pleroma.Emails.Mailer` `enabled` default).
     mailer_enabled: Toggle,
     /// Feature flags, shared with the instance endpoints'
-    /// `pleroma.metadata.features` ([`instance_meta::features`]).
-    features: &'static [&'static str],
+    /// `pleroma.metadata.features` ([`instance_meta::features_for`]).
+    features: Vec<&'static str>,
     /// Which reads unauthenticated callers must not make, shared with the
     /// instance endpoints ([`instance_meta::restrict_unauthenticated`]).
     /// Snake-cased on purpose: Pleroma writes this config block out under
@@ -73,12 +76,13 @@ pub(super) struct Metadata {
 
 impl Metadata {
     /// The metadata block of the instance `config` serves, with
-    /// `staff_accounts` as its staff actor ids and the given
-    /// `federation` state.
+    /// `staff_accounts` as its staff actor ids, the given `federation`
+    /// state, and the flags of the Connected `mode`.
     pub(super) fn build(
         config: &Config,
         staff_accounts: Vec<String>,
         federation: Federation,
+        mode: ConnectedMode,
     ) -> Self {
         Self {
             node_name: config.instance_name.clone(),
@@ -96,7 +100,7 @@ impl Metadata {
             account_activation_required: config.account_activation_required,
             invites_enabled: config.invites_enabled,
             mailer_enabled: Toggle::new(false),
-            features: instance_meta::features(),
+            features: instance_meta::features_for(mode),
             restrict_unauthenticated: instance_meta::restrict_unauthenticated(config),
             skip_thread_containment: Toggle::new(true),
             markup: Markup::sanitizer_allowances(),
@@ -152,6 +156,7 @@ mod tests {
             &config,
             Vec::new(),
             Federation::federating(),
+            ConnectedMode::Passive,
         ))
         .unwrap();
         assert_eq!(
@@ -163,6 +168,7 @@ mod tests {
             &config,
             Vec::new(),
             Federation::federating(),
+            ConnectedMode::Passive,
         ))
         .unwrap();
         assert_eq!(off["invitesEnabled"], false, "and off stays off");
@@ -178,6 +184,7 @@ mod tests {
             &config,
             Vec::new(),
             Federation::federating(),
+            ConnectedMode::Passive,
         ))
         .unwrap();
         assert_eq!(
@@ -189,6 +196,7 @@ mod tests {
             &config,
             Vec::new(),
             Federation::federating(),
+            ConnectedMode::Passive,
         ))
         .unwrap();
         assert_eq!(off["accountActivationRequired"], false, "and off stays off");
@@ -201,6 +209,7 @@ mod tests {
             &Config::for_tests(),
             Vec::new(),
             Federation::federating(),
+            ConnectedMode::Passive,
         ))
         .unwrap();
         assert_eq!(

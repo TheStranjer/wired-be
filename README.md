@@ -70,7 +70,10 @@ requests may send keys with or without it, and the store keeps them without.
 Wired's own `:wired/:connected` key sets the Connected feed's `mode`: `off`
 (no Connected feed or trends), `passive` (default: rank what federation
 delivers, with no crawl, pull, refresh or discovery prune) or `crawl` (passive
-plus the peer crawl); any other subkey or value is a 422.
+plus the peer crawl); any other subkey or value is a 422. The advertised
+features follow it: `wired:connected_settings` always,
+`wired:connected_timeline` and `wired:trends` unless `off`, and
+`wired:peer_crawl` only in `crawl`.
 `:wired/:peer_crawl` holds the crawl's budgets:
 `hourly_budget` (peer polls per hour,
 `120`, 0 to 10000), `frontier_cap` (known peers kept, `5000`, 0 to 100000),
