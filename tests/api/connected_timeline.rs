@@ -113,6 +113,49 @@ fn assert_refused(response: &common::TestResponse, status: StatusCode, message: 
     );
 }
 
+/// Stores the Connected mode `off`.
+async fn turn_connected_off(pool: &PgPool) {
+    let stored = sqlx::query(
+        "INSERT INTO config_entries (group_name, key, value)
+         VALUES (':wired', ':connected', '{\"mode\":\"off\"}')",
+    )
+    .execute(pool)
+    .await
+    .expect("the mode stores")
+    .rows_affected();
+    assert_eq!(stored, 1, "one entry");
+}
+
+/// Off mode empties the feed, a stored snapshot's pages included, with no link.
+#[tokio::test]
+async fn connected_timeline_answers_an_empty_list_in_off_mode() {
+    let world = world().await;
+    let bob = common::create_local_user(&world.pool, "bob").await;
+    let _made = posts(&world.pool, &bob, 3).await;
+    let first_page = format!("{ROUTE}?limit=1");
+    let ranked = fetch(&world.app, &first_page, &world.token).await;
+    let second_page = next_path(&ranked).expect("the posts are ranked");
+
+    turn_connected_off(&world.pool).await;
+
+    for path in [ROUTE, &first_page, &second_page] {
+        let response = fetch(&world.app, path, &world.token).await;
+        assert!(statuses(&response).is_empty(), "{path}");
+        assert_eq!(response.header("link"), None, "{path} has no link");
+    }
+}
+
+/// Off mode does not open the feed to anonymous readers.
+#[tokio::test]
+async fn connected_timeline_still_needs_a_token_in_off_mode() {
+    let world = world().await;
+    turn_connected_off(&world.pool).await;
+
+    let response = common::TestRequest::get(ROUTE).send(&world.app).await;
+
+    common::assert_answer(&response, StatusCode::UNAUTHORIZED, "no token");
+}
+
 /// The followed author's engaged post leads and says it is followed.
 #[tokio::test]
 async fn the_first_page_is_ranked_and_carries_reasons() {

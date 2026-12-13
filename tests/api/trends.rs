@@ -106,6 +106,57 @@ fn link(path: &str, offset: u32, limit: u32, rel: &str) -> String {
     format!("<{TEST_BASE_URL}{path}?offset={offset}&limit={limit}>; rel=\"{rel}\"")
 }
 
+/// Stores the Connected mode `off`.
+async fn turn_connected_off(pool: &PgPool) {
+    let stored = sqlx::query(
+        "INSERT INTO config_entries (group_name, key, value)
+         VALUES (':wired', ':connected', '{\"mode\":\"off\"}')",
+    )
+    .execute(pool)
+    .await
+    .expect("the mode stores")
+    .rows_affected();
+    assert_eq!(stored, 1, "one entry");
+}
+
+/// Asserts `path` lists something, then nothing and no link once the mode is off.
+async fn assert_off_mode_empties(path: &str) {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let alice = common::create_local_user(&pool, "alice").await;
+    let _first = liked_post(&pool, &alice, "#one", 2).await;
+    let _second = liked_post(&pool, &alice, "#two", 1).await;
+    let app = common::test_app(pool.clone());
+    let page = format!("{path}?limit=1");
+    let ranked = read(&app, &page).await;
+    assert_eq!(ranked.json::<Vec<Value>>().len(), 1, "{path} is ranked");
+    assert!(ranked.header("link").is_some(), "{path} links onward");
+
+    turn_connected_off(&pool).await;
+
+    let off = read(&app, &page).await;
+    assert!(off.json::<Vec<Value>>().is_empty(), "{path} is empty");
+    assert_eq!(off.header("link"), None, "{path} has no link");
+}
+
+/// Off mode empties the trending statuses.
+#[tokio::test]
+async fn trending_statuses_answer_an_empty_list_in_off_mode() {
+    assert_off_mode_empties(STATUSES).await;
+}
+
+/// Off mode empties the trending tags.
+#[tokio::test]
+async fn trending_tags_answer_an_empty_list_in_off_mode() {
+    assert_off_mode_empties(TAGS).await;
+}
+
+/// Off mode empties the older spelling of the tag listing too.
+#[tokio::test]
+async fn the_trends_alias_answers_an_empty_list_in_off_mode() {
+    assert_off_mode_empties(ALIAS).await;
+}
+
 /// Engagement orders the posts, and a post without any does not trend.
 #[tokio::test]
 async fn trending_statuses_order_by_decayed_engagement() {
