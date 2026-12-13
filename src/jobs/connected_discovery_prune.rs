@@ -11,6 +11,7 @@
 //! ingested afresh. Runs on [`QUEUE_CONNECTED`](super::QUEUE_CONNECTED) and
 //! yields between batches under load.
 
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 use tracing::debug;
 
@@ -27,7 +28,7 @@ pub const KIND_DISCOVERY_PRUNE: &str = "connected.discovery_prune";
 /// Posts one batch deletes at most.
 pub const DISCOVERY_PRUNE_BATCH: i64 = 200;
 
-/// Deletes up to `$1` expired discovery posts, answering their count and media URLs.
+/// Deletes up to `$1` posts discovered before `$2`, answering their count and media URLs.
 ///
 /// Rows referring to a deleted status go by its foreign keys. The counters of
 /// the authors and of the surviving reply, reblog and quote targets step down
@@ -37,7 +38,7 @@ const BATCH_SQL: &str = "WITH doomed AS (
     SELECT id FROM statuses s
      WHERE s.discovery_only
        AND s.local = false
-       AND s.discovered_at < now() - interval '48 hours'
+       AND s.discovered_at < $2
      ORDER BY s.discovered_at
      LIMIT $1
        FOR UPDATE SKIP LOCKED
@@ -108,11 +109,31 @@ pub(crate) async fn prune_discovery_in_batches(state: &AppState, batch: i64) -> 
     if !connected_settings(&state.db).await?.mode.crawls() {
         return Ok(0);
     }
+    let cutoff = Utc::now() - TimeDelta::hours(48);
+    let (total, _busy) = delete_discovered_before(state, cutoff, batch).await?;
+    Ok(total)
+}
+
+/// Deletes the untouched discovery posts discovered before `cutoff`, in batches.
+///
+/// Answers how many went, and whether it stopped early because the server was
+/// busy. It does not look at the Connected mode: that is the caller's check.
+///
+/// # Errors
+///
+/// Any database failure arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub(crate) async fn delete_discovered_before(
+    state: &AppState,
+    cutoff: DateTime<Utc>,
+    batch: i64,
+) -> AppResult<(u64, bool)> {
     let full = u64::try_from(batch).unwrap_or(u64::MAX);
     let mut total = 0_u64;
     while !should_yield(state, "discovery_prune").await {
         let (count, urls) = sqlx::query_as::<_, (i64, Vec<String>)>(BATCH_SQL)
             .bind(batch)
+            .bind(cutoff)
             .fetch_one(&state.db)
             .await?;
         let forgotten = media_proxy_cache::remove(&state.db, &urls).await?;
@@ -120,10 +141,10 @@ pub(crate) async fn prune_discovery_in_batches(state: &AppState, batch: i64) -> 
         debug!(deleted, forgotten, "connected discovery prune batch");
         total = total.saturating_add(deleted);
         if deleted < full {
-            break;
+            return Ok((total, false));
         }
     }
-    Ok(total)
+    Ok((total, true))
 }
 
 #[cfg(test)]
