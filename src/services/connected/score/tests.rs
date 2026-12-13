@@ -30,6 +30,7 @@ fn candidate(id: u128, author: u128) -> Candidate {
         best_tag: None,
         is_new_author: false,
         text_similarity: None,
+        image_similarity: None,
     }
 }
 
@@ -44,6 +45,17 @@ fn similar_pool() -> Vec<Candidate> {
         .collect()
 }
 
+/// Outside posts 1, 2 and 3, the last with the image closest to the viewer's interests.
+fn alike_image_pool() -> Vec<Candidate> {
+    (1..)
+        .zip([0.7, 0.8, 0.9])
+        .map(|(n, similarity)| Candidate {
+            image_similarity: Some(similarity),
+            ..candidate(n, n)
+        })
+        .collect()
+}
+
 /// The content signals of posts with `similarities`.
 fn signals_of(similarities: &[Option<f64>]) -> Vec<f64> {
     let pool: Vec<Candidate> = (1..)
@@ -53,7 +65,7 @@ fn signals_of(similarities: &[Option<f64>]) -> Vec<f64> {
             ..candidate(n, n)
         })
         .collect();
-    content_signals(&pool)
+    normalized_similarity(&pool, |c| c.text_similarity)
 }
 
 /// Ranks `candidates` at [`now`] with the default weights and no tight limit.
@@ -445,6 +457,67 @@ fn content_signals_measure_against_the_pool() {
     assert!((close - 0.5).abs() < 1e-9, "one deviation above: {close}");
     assert!(far.abs() < 1e-9, "below the mean: {far}");
     assert!(unknown.abs() < 1e-9, "no similarity: {unknown}");
+}
+
+/// An image above the pool's usual lifts a post and becomes a reason.
+#[test]
+fn an_image_close_to_the_viewers_interests_outranks_an_equal_post() {
+    let ranked = rank_default(&alike_image_pool());
+
+    let first = ranked.first().expect("three ranked posts");
+    assert_eq!(first.status_id, Uuid::from_u128(3), "the closest first");
+    assert_eq!(first.reasons, [Reason::Similar], "and it says why");
+}
+
+/// A zero weight leaves image similarity out of the order.
+#[test]
+fn the_visual_weight_scales_image_similarity() {
+    let weights = Weights {
+        visual: 0.0,
+        ..Weights::DEFAULT
+    };
+
+    let ranked = rank(&alike_image_pool(), &weights, now(), 3);
+
+    assert_eq!(ids(&ranked), [1, 2, 3], "the tie-break order");
+}
+
+/// A post alike in both text and image says so once.
+#[test]
+fn text_and_image_similarity_give_one_similar_reason() {
+    let pool: Vec<Candidate> = similar_pool()
+        .into_iter()
+        .map(|post| Candidate {
+            image_similarity: post.text_similarity,
+            ..post
+        })
+        .collect();
+
+    let ranked = rank_default(&pool);
+
+    let first = ranked.first().expect("three ranked posts");
+    assert_eq!(first.status_id, Uuid::from_u128(3), "the closest first");
+    assert_eq!(first.reasons, [Reason::Similar], "one reason, not two");
+}
+
+/// The image picker is measured against the pool's images alone.
+#[test]
+fn normalized_similarity_reads_the_picked_field() {
+    let mut pool = alike_image_pool();
+    pool.push(Candidate {
+        text_similarity: Some(0.99),
+        ..candidate(4, 4)
+    });
+
+    let signals = normalized_similarity(&pool, |c| c.image_similarity);
+
+    let &[far, middle, close, text_only] = signals.as_slice() else {
+        panic!("one signal per candidate: {signals:?}");
+    };
+    assert!(far.abs() < 1e-9, "below the mean: {far}");
+    assert!(middle.abs() < 1e-9, "at the mean: {middle}");
+    assert!(close > 0.5, "above the mean: {close}");
+    assert!(text_only.abs() < 1e-9, "no image similarity: {text_only}");
 }
 
 /// The wire form of the new reason is its kind alone.

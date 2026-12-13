@@ -29,7 +29,7 @@ pub enum Reason {
     Exploration,
     /// The author is new or small.
     NewAuthor,
-    /// Its text is close to what the viewer engages with.
+    /// Its text or image is close to what the viewer engages with.
     Similar,
 }
 
