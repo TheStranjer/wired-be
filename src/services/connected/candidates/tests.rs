@@ -16,8 +16,10 @@ use crate::{
         favourite::favourite,
         follow::follow,
         hashtag, hashtag_follow,
+        interest_profile::{self, InterestProfile},
         mute::{self, MuteOptions},
         status::{NewStatus, Status, insert},
+        status_embedding::{self, EmbeddingKind},
     },
     test_fixtures::{local_user, remote_user},
     util::id::new_id,
@@ -195,6 +197,38 @@ async fn hot_posts_and_followed_posts_are_candidates() {
         carol.id,
         "the stranger's post"
     );
+}
+
+/// The loaded candidates carry their likeness to the viewer's profile.
+#[tokio::test]
+async fn candidates_carry_their_text_similarity() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = local_user(&pool, "alice").await;
+    let bob = local_user(&pool, "bob").await;
+    let from_bob = post(&pool, &bob, "embedded").await;
+    let written =
+        status_embedding::upsert(&pool, EmbeddingKind::Text, "m", &[(from_bob.id, vec![1.0])])
+            .await
+            .expect("the vector stores");
+    let profile = InterestProfile {
+        user_id: alice.id,
+        kind: EmbeddingKind::Text,
+        model: "m",
+        vector: &[1.0],
+        samples: 5,
+    };
+    interest_profile::upsert(&pool, &profile)
+        .await
+        .expect("the profile stores");
+
+    let candidates = loaded(&pool, &alice).await;
+
+    assert_eq!(written, 1, "one vector");
+    let similarity = find(&candidates, &from_bob)
+        .text_similarity
+        .expect("both have vectors");
+    assert_close(similarity, 1.0);
 }
 
 /// The followed half of the pool brings posts the hot half leaves out.

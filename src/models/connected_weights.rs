@@ -10,19 +10,19 @@ use uuid::Uuid;
 
 use crate::error::AppResult;
 
-/// [`get`]: the seven weights of one user's row.
+/// [`get`]: the eight weights of one user's row.
 const GET_SQL: &str = "SELECT affinity, social_proof, velocity, tag_affinity, replies, \
-     exploration, out_of_network FROM connected_weights WHERE user_id = $1";
+     exploration, out_of_network, content FROM connected_weights WHERE user_id = $1";
 
-/// [`put`]: all seven weights of one user, written over any earlier row.
+/// [`put`]: all eight weights of one user, written over any earlier row.
 const PUT_SQL: &str = "INSERT INTO connected_weights (user_id, affinity, social_proof, \
-     velocity, tag_affinity, replies, exploration, out_of_network) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+     velocity, tag_affinity, replies, exploration, out_of_network, content) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
      ON CONFLICT (user_id) DO UPDATE SET affinity = EXCLUDED.affinity, \
      social_proof = EXCLUDED.social_proof, velocity = EXCLUDED.velocity, \
      tag_affinity = EXCLUDED.tag_affinity, replies = EXCLUDED.replies, \
      exploration = EXCLUDED.exploration, out_of_network = EXCLUDED.out_of_network, \
-     updated_at = now()";
+     content = EXCLUDED.content, updated_at = now()";
 
 /// A user's Connected feed weights.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, sqlx::FromRow)]
@@ -41,6 +41,8 @@ pub struct Weights {
     pub exploration: f64,
     /// Multiplier of posts by accounts the viewer does not follow (0.0..=1.0).
     pub out_of_network: f64,
+    /// Multiplier of how close the post's text is to the viewer's interests (0.0..=3.0).
+    pub content: f64,
 }
 
 impl Weights {
@@ -53,10 +55,11 @@ impl Weights {
         replies: 1.0,
         exploration: 0.2,
         out_of_network: 0.7,
+        content: 1.0,
     };
 }
 
-/// A PUT body: any subset of the seven fields.
+/// A PUT body: any subset of the eight fields.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
 pub struct WeightsPatch {
     /// The new [`Weights::affinity`], if it changes.
@@ -73,6 +76,8 @@ pub struct WeightsPatch {
     pub exploration: Option<f64>,
     /// The new [`Weights::out_of_network`], if it changes.
     pub out_of_network: Option<f64>,
+    /// The new [`Weights::content`], if it changes.
+    pub content: Option<f64>,
 }
 
 /// `current` with `patch` applied, or the message of the first out-of-range field.
@@ -115,6 +120,7 @@ pub fn apply_patch(current: Weights, patch: &WeightsPatch) -> Result<Weights, St
             0.0,
             1.0,
         )?,
+        content: checked("content", patch.content, current.content, 0.0, 3.0)?,
     })
 }
 
@@ -159,6 +165,7 @@ pub async fn put(pool: &PgPool, user_id: Uuid, weights: &Weights) -> AppResult<W
         .bind(weights.replies)
         .bind(weights.exploration)
         .bind(weights.out_of_network)
+        .bind(weights.content)
         .execute(pool)
         .await
         .map(drop)?;
@@ -179,6 +186,7 @@ mod tests {
         replies: 0.25,
         exploration: 0.4,
         out_of_network: 0.9,
+        content: 2.25,
     };
 
     /// The refusal of `patch` applied to the defaults.
@@ -309,6 +317,13 @@ mod tests {
                 },
                 "tag_affinity must be between 0.0 and 3.0",
             ),
+            (
+                WeightsPatch {
+                    content: nan,
+                    ..empty
+                },
+                "content must be between 0.0 and 3.0",
+            ),
         ];
 
         for (patch, expected) in cases {
@@ -340,6 +355,7 @@ mod tests {
             replies: Some(3.0),
             exploration: Some(0.5),
             out_of_network: Some(1.0),
+            content: Some(3.0),
         };
         let lower = WeightsPatch {
             affinity: Some(0.0),
@@ -349,6 +365,7 @@ mod tests {
             replies: Some(0.0),
             exploration: Some(0.0),
             out_of_network: Some(0.0),
+            content: Some(0.0),
         };
 
         let highest = apply_patch(Weights::DEFAULT, &upper).expect("upper bounds pass");
@@ -364,6 +381,7 @@ mod tests {
                 replies: 3.0,
                 exploration: 0.5,
                 out_of_network: 1.0,
+                content: 3.0,
             },
             "every upper bound is accepted"
         );
@@ -377,6 +395,7 @@ mod tests {
                 replies: 0.0,
                 exploration: 0.0,
                 out_of_network: 0.0,
+                content: 0.0,
             },
             "zero is accepted everywhere"
         );
