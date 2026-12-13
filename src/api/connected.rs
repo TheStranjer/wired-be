@@ -1,6 +1,7 @@
 //! The Wired Connected feed's routes, under `/api/v1/wired/timelines/connected`
 //! (`docs/ARCHITECTURE.md` decision 17).
 
+mod preferences;
 mod show_less;
 mod timeline;
 mod weights;
@@ -24,6 +25,10 @@ pub(super) fn router() -> Router<AppState> {
         .route(
             "/wired/timelines/connected/weights",
             get(weights::get_weights).put(weights::put_weights),
+        )
+        .route(
+            "/wired/timelines/connected/preferences",
+            get(preferences::show).put(preferences::update),
         )
         .route(
             "/wired/timelines/connected/show_less",

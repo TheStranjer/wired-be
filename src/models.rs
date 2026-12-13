@@ -34,6 +34,7 @@ pub mod bookmark;
 pub mod bookmark_folder;
 pub mod chat;
 pub mod connected_mode;
+pub mod connected_preferences;
 pub mod connected_show_less;
 pub mod connected_weights;
 pub mod conversation;
