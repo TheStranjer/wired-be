@@ -13,9 +13,9 @@
 //! received-activity-ledger prune, the daily backup-expiry purge, the daily
 //! remote-account count refresh sweep, the five-minute Connected peer crawl,
 //! the fifteen-minute Connected trend pull, the daily Connected frontier seed
-//! the hourly Connected prune, the hourly Connected discovery prune and the
-//! five-minute Connected text embeddings; later tickets append one line per
-//! entry),
+//! the hourly Connected prune, the hourly Connected discovery prune, the
+//! five-minute Connected text embeddings and the hourly Connected interest
+//! profiles; later tickets append one line per entry),
 //! and [`run`] ticks every
 //! ten seconds, enqueueing each registry job with the
 //! `unique_key` `periodic:<kind>:<bucket>` — where [`bucket`] is
@@ -63,7 +63,7 @@ pub struct PeriodicJob {
 }
 
 /// The Connected feed's recurring jobs, all on the low-priority lane.
-const CONNECTED_JOBS: [PeriodicJob; 7] = [
+const CONNECTED_JOBS: [PeriodicJob; 8] = [
     PeriodicJob {
         kind: super::connected_crawl::KIND_CRAWL,
         queue: super::QUEUE_CONNECTED,
@@ -98,6 +98,11 @@ const CONNECTED_JOBS: [PeriodicJob; 7] = [
         kind: super::connected_embed_text::KIND_EMBED_TEXT,
         queue: super::QUEUE_CONNECTED,
         every: Duration::from_secs(300),
+    },
+    PeriodicJob {
+        kind: super::connected_profiles::KIND_PROFILES,
+        queue: super::QUEUE_CONNECTED,
+        every: Duration::from_hours(1),
     },
 ];
 
@@ -190,8 +195,10 @@ const CONNECTED_JOBS: [PeriodicJob; 7] = [
 /// ([`connected.prune`](super::connected_prune::KIND_PRUNE)), the hourly
 /// prune of untouched discovery posts
 /// ([`connected.discovery_prune`](super::connected_discovery_prune::KIND_DISCOVERY_PRUNE))
-/// and, every five minutes, the text vectors of ranked and engaged posts
-/// ([`connected.embed_text`](super::connected_embed_text::KIND_EMBED_TEXT)).
+/// every five minutes, the text vectors of ranked and engaged posts
+/// ([`connected.embed_text`](super::connected_embed_text::KIND_EMBED_TEXT))
+/// and the hourly interest profile of each local reader
+/// ([`connected.profiles`](super::connected_profiles::KIND_PROFILES)).
 #[must_use]
 pub fn periodic_jobs() -> Vec<PeriodicJob> {
     let mut jobs = vec![

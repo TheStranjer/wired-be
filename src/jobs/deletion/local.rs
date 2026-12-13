@@ -14,7 +14,10 @@ use crate::{
         AttemptInfo, HandlerFuture, JobError, backups::sweep_archive_file, load_user, parse_args,
         retry, scheduled_statuses,
     },
-    models::{backup, job, list, media_attachment, scheduled_status, user, web_push_subscription},
+    models::{
+        backup, interest_profile, job, list, media_attachment, scheduled_status, user,
+        web_push_subscription,
+    },
     protocols::events::{AccountEvent, dispatch_checked},
     state::AppState,
 };
@@ -62,7 +65,8 @@ pub(super) async fn load_account(state: &AppState, user_id: Uuid) -> Result<user
 
 /// Steps 1 to 5: the account's posts tombstone, its relationships, likes,
 /// marks, notifications, lists and media rows go, then its scheduled
-/// statuses, backups and push subscriptions. Each statement is a
+/// statuses, backups and push subscriptions; its Connected interest
+/// profiles go too. Each statement is a
 /// whole step on its own — a retry after a mid-way failure re-runs the
 /// earlier ones as no-ops and picks up where they stopped.
 ///
@@ -81,6 +85,9 @@ async fn clear_data(state: &AppState, account: &user::User) -> Result<(), JobErr
         bookmarks,
         notifications,
     } = clear_shared(state, account).await?;
+    interest_profile::delete_for_user(db, id)
+        .await
+        .map_err(|err| retry(PASS_JOB, &err))?;
     let lists = list::delete_all_for_user(db, id)
         .await
         .map_err(|err| retry(PASS_JOB, &err))?;
@@ -389,6 +396,31 @@ mod tests {
             0,
             "bob's membership of alice's list went down with her list"
         );
+    }
+
+    /// The account's Connected interest profile goes with it.
+    #[tokio::test]
+    async fn the_handler_deletes_the_interest_profile() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let alice = local_user(&pool, "alice").await;
+        let profiled = sqlx::query(
+            "INSERT INTO viewer_interest_profiles (user_id, kind, model, vector, samples)
+             VALUES ($1, 'text', 'model', ARRAY[1]::real[], 5)",
+        )
+        .bind(alice.id)
+        .execute(&pool)
+        .await
+        .expect("the profile stores")
+        .rows_affected();
+        assert_eq!(profiled, 1, "alice has a profile");
+
+        run(&app_state(&pool), alice.id)
+            .await
+            .expect("the delete job runs");
+
+        let left = count_where(&pool, "viewer_interest_profiles", "user_id", alice.id).await;
+        assert_eq!(left, 0, "the profile is gone");
     }
 
     /// The sweep announces the account while the graph still exists: a
