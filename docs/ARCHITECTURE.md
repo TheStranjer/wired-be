@@ -145,7 +145,7 @@ cite these decisions by number.
     - Extra entity data goes under a `wired` key on the Mastodon entity.
     - New routes go under `/api/v1/wired/*`.
     - A capability is advertised as a `wired:<name>` entry in the shared
-      feature list, `services::instance_meta::features()`, which both
+      feature list, `services::instance_meta::features_for()`, which both
       `/api/v1/instance`'s `pleroma.metadata.features` and NodeInfo publish.
     - Clients must check the flag before they rely on a Wired extension.
 
@@ -168,10 +168,12 @@ cite these decisions by number.
     Pleroma's own. It federates as the standard `generator` of the `Listen`'s
     `Audio`: `{"type": "Application", "name": ...}`.
 
-    `wired:peer_crawl` says this backend has the Connected feed's peer crawl
-    settings: admin config group `:wired`, key `:peer_crawl`. Whether the
-    crawl runs is the `mode` of key `:connected` (`off`, `passive`, the
-    default, or `crawl`).
+    The Connected flags follow the `mode` of admin config group `:wired`, key
+    `:connected` (`off`, `passive`, the default, or `crawl`).
+    `wired:connected_settings` is always advertised: admin apps show the
+    Connected settings for it, even while the mode is off.
+    `wired:connected_timeline` and `wired:trends` are advertised unless the
+    mode is `off`, and `wired:peer_crawl` only in `crawl` mode.
 
     `wired:connected_timeline` says `GET /api/v1/wired/timelines/connected`
     serves the ranked Connected feed. It ranks once, keeps the order for 15

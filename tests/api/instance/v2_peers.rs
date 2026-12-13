@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use wired_be::{
     entities::account::Account,
     models::{instance_rule, user::NewUser},
-    services::instance_meta,
+    services::{instance_meta, runtime_config::ConnectedMode},
 };
 
 use super::support::{
@@ -104,7 +104,7 @@ async fn the_v2_document_is_public_and_complete() {
     );
     assert_eq!(
         document["pleroma"]["metadata"]["features"],
-        json!(instance_meta::features()),
+        json!(instance_meta::features_for(ConnectedMode::Passive)),
         "the pleroma block is the shared builder, not a restatement"
     );
     let posted = common::TestRequest::post("/api/v2/instance")

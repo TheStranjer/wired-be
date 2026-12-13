@@ -51,7 +51,10 @@ use crate::{
     api::instance,
     error::{AppError, AppResult},
     federation::mrf,
-    services::{instance_meta::Federation, runtime_config::RuntimeConfig},
+    services::{
+        instance_meta::Federation,
+        runtime_config::{RuntimeConfig, connected_settings},
+    },
     state::AppState,
 };
 
@@ -126,11 +129,12 @@ async fn nodeinfo(
     let counters = instance::stats(&state).await?;
     let staff_accounts = read_staff_accounts(&state.db).await?;
     let federation = federation_block(&state).await;
+    let mode = connected_settings(&state.db).await?.mode;
     let document = NodeInfo::build(
         version,
         &config,
         Usage::from(&counters),
-        Metadata::build(&config, staff_accounts, federation),
+        Metadata::build(&config, staff_accounts, federation, mode),
     );
     document_response(version, &document)
 }

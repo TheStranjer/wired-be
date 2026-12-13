@@ -155,7 +155,10 @@ mod tests {
     use super::*;
     use crate::{
         config::{BASE_URL_VAR, DATABASE_URL_VAR, PROTOCOLS_VAR, TEST_BASE_URL, TEST_DATABASE_URL},
-        services::instance_meta::{self, Federation},
+        services::{
+            instance_meta::{self, Federation},
+            runtime_config::ConnectedMode,
+        },
     };
 
     /// The empty-usage document for `version`, built on the test config.
@@ -176,7 +179,12 @@ mod tests {
                 },
                 local_posts: 0,
             },
-            Metadata::build(config, Vec::new(), Federation::federating()),
+            Metadata::build(
+                config,
+                Vec::new(),
+                Federation::federating(),
+                ConnectedMode::Passive,
+            ),
         );
         serde_json::to_value(&document).unwrap()
     }
@@ -366,7 +374,7 @@ mod tests {
         );
         assert_eq!(
             metadata["features"],
-            json!(instance_meta::features()),
+            json!(instance_meta::features_for(ConnectedMode::Passive)),
             "the shared feature list"
         );
         assert_eq!(
@@ -395,6 +403,7 @@ mod tests {
                 &config,
                 vec!["https://test.example/users/alice".to_owned()],
                 Federation::federating(),
+                ConnectedMode::Passive,
             ),
         );
         let value = serde_json::to_value(&document).unwrap();

@@ -26,7 +26,7 @@ use wired_be::{
         status::{self, NewStatus, Visibility},
         user::NewUser,
     },
-    services::instance_meta,
+    services::{instance_meta, runtime_config::ConnectedMode},
 };
 
 use crate::common;
@@ -81,8 +81,9 @@ const METADATA_KEYS: [&str; 17] = [
 ];
 
 /// The feature list Pleroma 2.10.2 advertises with its shipped defaults,
-/// spelled out here so the shared builder is checked, not echoed.
-const EXPECTED_FEATURES: [&str; 29] = [
+/// spelled out here so the shared builder is checked, not echoed, followed by
+/// Wired's own in the default (passive) Connected mode.
+const EXPECTED_FEATURES: [&str; 30] = [
     "pleroma_api",
     "mastodon_api",
     "mastodon_api_grouped_notifications",
@@ -110,8 +111,9 @@ const EXPECTED_FEATURES: [&str; 29] = [
     "pleroma:block_expiration",
     "wired:protocols",
     "wired:scrobble_source",
-    "wired:peer_crawl",
+    "wired:connected_settings",
     "wired:connected_timeline",
+    "wired:trends",
 ];
 
 /// The sorted object keys of `value`, for key-set assertions.
@@ -557,7 +559,7 @@ async fn registrations_toggle_and_shared_metadata_follow_the_builders() {
     );
     assert_eq!(
         document["metadata"]["features"],
-        json!(instance_meta::features()),
+        json!(instance_meta::features_for(ConnectedMode::Passive)),
         "the shared feature list"
     );
     assert_eq!(
@@ -565,6 +567,29 @@ async fn registrations_toggle_and_shared_metadata_follow_the_builders() {
         instance_meta::restrict_unauthenticated(&common::test_config()),
         "the shared access restrictions"
     );
+}
+
+/// The stored Connected mode decides the Connected flags `/nodeinfo/2.1`
+/// advertises.
+#[tokio::test]
+async fn features_follow_the_connected_mode() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let app = common::test_app(pool.clone());
+    for (mode, stored) in [
+        (ConnectedMode::Off, json!({"mode": "off"})),
+        (ConnectedMode::Crawl, json!({"mode": "crawl"})),
+    ] {
+        wired_be::services::runtime_config::write(&pool, ":wired", ":connected", &stored)
+            .await
+            .expect("the connected entry writes");
+        let document = get_document(&app, "/nodeinfo/2.1").await;
+        assert_eq!(
+            document["metadata"]["features"],
+            json!(instance_meta::features_for(mode)),
+            "{stored}"
+        );
+    }
 }
 
 /// `RESTRICT_UNAUTHENTICATED` is what `/nodeinfo/2.1` advertises: exactly

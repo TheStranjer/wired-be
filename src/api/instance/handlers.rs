@@ -14,7 +14,7 @@ use crate::{
     models::{instance_rule, user::User},
     services::{
         instance_meta::{self, Federation, PLEROMA_COMPATIBILITY_VERSION},
-        runtime_config::RuntimeConfig,
+        runtime_config::{RuntimeConfig, connected_settings},
         translate::{Translator, languages_matrix},
         vapid,
     },
@@ -43,7 +43,8 @@ pub(super) async fn show_instance(State(state): State<AppState>) -> AppResult<Js
     let rules = instance_rule::list(&state.db).await?;
     let contact = read_first_admin(&state.db).await?;
     let vapid_key = vapid::vapid_public_key(&state.db).await?;
-    let pleroma = PleromaBlock::build(&config, &vapid_key, federation_block(&state).await);
+    let mode = connected_settings(&state.db).await?.mode;
+    let pleroma = PleromaBlock::build(&config, &vapid_key, federation_block(&state).await, mode);
     Ok(Json(Instance::build(
         &config,
         &counters,
@@ -92,7 +93,8 @@ pub(super) async fn show_instance_v2(State(state): State<AppState>) -> AppResult
     let rules = instance_rule::list(&state.db).await?;
     let contact = read_first_admin(&state.db).await?;
     let vapid_key = vapid::vapid_public_key(&state.db).await?;
-    let pleroma = PleromaBlock::build(&config, &vapid_key, federation_block(&state).await);
+    let mode = connected_settings(&state.db).await?.mode;
+    let pleroma = PleromaBlock::build(&config, &vapid_key, federation_block(&state).await, mode);
     Ok(Json(InstanceV2::build(
         &config,
         &rules,

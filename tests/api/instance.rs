@@ -18,6 +18,7 @@
 
 #![cfg(test)]
 
+mod connected;
 mod federation;
 mod sub_resources;
 mod support;
