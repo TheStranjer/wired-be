@@ -4,6 +4,9 @@
 //! every untouched discovery post, whatever its age; going to `off` also
 //! empties the ranking tables. It runs once on [`QUEUE_CONNECTED`] and, when
 //! the server is busy, queues itself again for later.
+//!
+//! The migration `enqueue_connected_mode_cleanup` also inserts one job of
+//! [`KIND_MODE_CLEANUP`] by name, so the kind's name must never change.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};

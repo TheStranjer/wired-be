@@ -33,9 +33,9 @@
 //! - A slot is **reset** when it is leased, not when it is released: every
 //!   table of schema `public` except the migration bookkeeping table is
 //!   emptied with `TRUNCATE … RESTART IDENTITY CASCADE`, and every standalone
-//!   sequence (one no column owns) is restarted. The migrations insert no
-//!   rows, so an emptied schema and a freshly migrated one are the same
-//!   thing, and a test never sees another test's data.
+//!   sequence (one no column owns) is restarted. The only row the migrations
+//!   insert is a one-off upgrade job, which the reset takes too, so a test
+//!   starts from an empty schema and never sees another test's data.
 //!
 //! Tests therefore ask for a database instead of declaring one:
 //!

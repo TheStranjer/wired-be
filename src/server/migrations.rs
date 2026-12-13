@@ -16,6 +16,8 @@ mod canonical_reactions;
 #[cfg(test)]
 mod chats;
 #[cfg(test)]
+mod connected_mode_cleanup;
+#[cfg(test)]
 mod notification_emoji_url;
 #[cfg(test)]
 mod oauth_token_digests;

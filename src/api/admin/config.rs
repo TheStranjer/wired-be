@@ -54,7 +54,7 @@
 //! [`RegistryEntry::requires_restart`]: crate::services::config_registry::RegistryEntry::requires_restart
 //! [`moderation_log`]: crate::models::moderation_log
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     Json, Router,
@@ -72,8 +72,12 @@ use crate::{
     extract::{ApiBody, flex},
     models::moderation_log::{self, ConfigChange},
     services::{
-        config_registry::{self, EntryDescription, GROUP_PLEROMA, KEY_FRONTEND_CONFIGURATIONS},
-        runtime_config::{self, ConfigEntry, DeleteOutcome, RuntimeConfig},
+        config_registry::{
+            self, EntryDescription, GROUP_PLEROMA, GROUP_WIRED, KEY_CONNECTED,
+            KEY_FRONTEND_CONFIGURATIONS,
+        },
+        connected::mode_change::follow_mode_change,
+        runtime_config::{self, ConfigEntry, DeleteOutcome, RuntimeConfig, connected_settings},
     },
     state::AppState,
     util::params::truthy,
@@ -231,8 +235,9 @@ async fn show(
 /// `POST /api/v1/pleroma/admin/config` — Pleroma's `update`: refuse any
 /// non-whitelisted pair first, then apply each entry in order, clear the
 /// MRF configuration cache when a `:mrf*` row changed so the pipeline
-/// reads the new chain immediately, record one `config_change` log line,
-/// and answer the GET shape for the changed entries.
+/// reads the new chain immediately, queue the jobs a changed Connected
+/// mode needs, record one `config_change` log line, and answer the GET
+/// shape for the changed entries.
 ///
 /// # Errors
 ///
@@ -250,16 +255,12 @@ async fn update(
 ) -> AppResult<Json<ConfigPage>> {
     admin.require(CLASS_WRITE, AREA_CONFIG)?;
     validate(&body.configs)?;
-    let store = RuntimeConfig::new(&state.db, &state.config);
-    let mut applied = Applied::default();
-    for item in &body.configs {
-        let outcome = apply_item(&store, item).await?;
-        applied.record(item, &outcome);
-    }
-    if applied.mrf_changed {
+    let applied = apply_items(&state, &body.configs).await?;
+    if applied.effects.contains(&Effect::MrfCache) {
         state.mrf_config_cache.clear();
     }
-    if applied.need_reboot {
+    let need_reboot = applied.effects.contains(&Effect::Reboot);
+    if need_reboot {
         // The process-wide flag `GET /need_reboot` answers with: a
         // restart-requiring key changed since this boot, and the next
         // `GET /restart` (or a signal) is what takes effect.
@@ -275,8 +276,32 @@ async fn update(
     }
     Ok(Json(ConfigPage {
         configs: applied.configs,
-        need_reboot: applied.need_reboot,
+        need_reboot,
     }))
+}
+
+/// Applies the items in order, then follows a change of the Connected mode.
+///
+/// The mode is read before the first write and, when `:wired` `:connected`
+/// changed, again after the last one.
+///
+/// # Errors
+///
+/// [`AppError::Unprocessable`] when an upsert carries no `value`;
+/// [`AppError::Database`] from the store and the job queue.
+async fn apply_items<'a>(state: &AppState, items: &'a [UpdateItem]) -> AppResult<Applied<'a>> {
+    let before = connected_settings(&state.db).await?.mode;
+    let store = RuntimeConfig::new(&state.db, &state.config);
+    let mut applied = Applied::default();
+    for item in items {
+        let outcome = apply_item(&store, item).await?;
+        applied.record(item, &outcome);
+    }
+    if applied.effects.contains(&Effect::ConnectedMode) {
+        let after = connected_settings(&state.db).await?.mode;
+        follow_mode_change(&state.db, before, after).await?;
+    }
+    Ok(applied)
 }
 
 /// `GET /api/v1/pleroma/admin/config/descriptions` — Pleroma's
@@ -439,35 +464,58 @@ async fn apply_item(store: &RuntimeConfig<'_>, item: &UpdateItem) -> AppResult<O
     Ok(Outcome::Upserted(merged))
 }
 
+/// What a changed key asks for beyond the write itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Effect {
+    /// The key only takes effect after a restart.
+    Reboot,
+    /// A `:mrf*` key changed and the chain cache must go.
+    MrfCache,
+    /// `:wired` `:connected` changed, so the Connected mode may have.
+    ConnectedMode,
+}
+
 /// What the POST loop has accumulated: the entries to render, the pairs
-/// for the log, and the two flags the changed keys decide.
+/// for the log, and the effects the changed keys decide.
 #[derive(Debug, Default)]
 struct Applied<'a> {
     /// The changed entries whose row still stands (Pleroma's `updated`).
     configs: Vec<ConfigEntryView>,
     /// Every pair that actually changed, for the `config_change` record.
     changes: Vec<ConfigChange<'a>>,
-    /// Whether any changed key needs a restart.
-    need_reboot: bool,
-    /// Whether a `:mrf*` key changed and the chain cache must go.
-    mrf_changed: bool,
+    /// What the changed keys ask for.
+    effects: HashSet<Effect>,
 }
 
 impl<'a> Applied<'a> {
     /// Folds one item in: unchanged items decide nothing, every changed
-    /// pair lands in the log, a restart-flagged key raises `need_reboot`,
-    /// a `:mrf*` key raises the cache clear, and a value that stands in a
-    /// row renders in the response — Pleroma's updated/deleted split.
+    /// pair lands in the log, a restart-flagged key asks for a reboot, a
+    /// `:mrf*` key for the cache clear, `:connected` for a look at the
+    /// mode, and a value that stands in a row renders in the response —
+    /// Pleroma's updated/deleted split.
     fn record(&mut self, item: &'a UpdateItem, outcome: &Outcome) {
         if !outcome.changed() {
             return;
         }
-        if config_registry::requires_restart(&item.group, &item.key) {
-            self.need_reboot = true;
-        }
-        if item.group == GROUP_PLEROMA && item.key.starts_with(MRF_PREFIX) {
-            self.mrf_changed = true;
-        }
+        let asked = [
+            (
+                Effect::Reboot,
+                config_registry::requires_restart(&item.group, &item.key),
+            ),
+            (
+                Effect::MrfCache,
+                item.group == GROUP_PLEROMA && item.key.starts_with(MRF_PREFIX),
+            ),
+            (
+                Effect::ConnectedMode,
+                item.group == GROUP_WIRED && item.key == KEY_CONNECTED,
+            ),
+        ];
+        self.effects.extend(
+            asked
+                .into_iter()
+                .filter_map(|(effect, wanted)| wanted.then_some(effect)),
+        );
         self.changes.push(ConfigChange {
             group: &item.group,
             key: &item.key,
@@ -731,11 +779,11 @@ mod tests {
         applied.record(&mrf, &Outcome::Untouched);
         assert_eq!(applied.configs.len(), 1, "the upsert renders once");
         assert_eq!(applied.changes.len(), 1, "and logs once");
-        assert!(
-            applied.mrf_changed,
-            "the :mrf family invalidates the chain cache"
+        assert_eq!(
+            applied.effects,
+            HashSet::from([Effect::MrfCache]),
+            "the :mrf family invalidates the chain cache, with no restart"
         );
-        assert!(!applied.need_reboot, ":mrf needs no restart");
         let view = serde_json::to_value(&applied.configs[0]).expect("the view serializes");
         assert_eq!(
             view["value"],
@@ -746,7 +794,10 @@ mod tests {
 
         let deleted = item(GROUP_PLEROMA, KEY_INSTANCE, None, true);
         applied.record(&deleted, &Outcome::Deleted);
-        assert!(!applied.need_reboot, "no whitelisted key is restart-gated");
+        assert!(
+            !applied.effects.contains(&Effect::Reboot),
+            "no whitelisted key is restart-gated"
+        );
         assert_eq!(
             applied.configs.len(),
             1,
@@ -766,6 +817,17 @@ mod tests {
             2,
             "a subkey delete leaves a row to render"
         );
+    }
+
+    /// Only a changed `:wired` `:connected` asks for a look at the mode.
+    #[test]
+    fn the_accumulator_marks_a_connected_change() {
+        let connected = item(GROUP_WIRED, KEY_CONNECTED, None, true);
+        let mut applied = Applied::default();
+        applied.record(&connected, &Outcome::Untouched);
+        assert!(applied.effects.is_empty(), "nothing changed");
+        applied.record(&connected, &Outcome::Deleted);
+        assert_eq!(applied.effects, HashSet::from([Effect::ConnectedMode]));
     }
 
     /// A POST item in the ticket's shape.
