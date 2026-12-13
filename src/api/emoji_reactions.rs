@@ -48,7 +48,10 @@
 //! surrounding colons (`…/reactions/misskeycat@misskey.test` and
 //! `…/reactions/:misskeycat@misskey.test:` are one emoji). It must name an
 //! enabled `custom_emojis` row of that domain, learned from a remote post
-//! that used it (a reaction never files one). It is stored as `:shortcode:` with the remote image
+//! that used it (a reaction never files one), or — when there is no such row
+//! at all — an emoji the reacted-to status already carries a reaction with,
+//! whose image it reuses, as Pleroma's `remote_custom_emoji_react` does. A
+//! disabled row is refused either way. It is stored as `:shortcode:` with the remote image
 //! URL and the domain beside it, federates as the `EmojiReact` Misskey and
 //! Pleroma send for a re-used remote emoji (`content` `:shortcode:` plus an
 //! `Emoji` tag whose icon is the remote image), and is named `shortcode@domain`
@@ -238,7 +241,7 @@ async fn react(
 ) -> AppResult<Json<Status>> {
     auth.require(WRITE_STATUSES)?;
     let row = status_for_viewer_or_404(&state, Some(&auth.0), &id).await?;
-    let accepted = accepted_emoji(&state, &emoji).await?;
+    let accepted = accepted_emoji(&state, row.id, &emoji).await?;
     let stored = emoji_reaction::react_in_domain(
         &state.db,
         &accepted.reaction(auth.0.id, row.id),
@@ -277,7 +280,7 @@ async fn unreact(
 ) -> AppResult<Json<Status>> {
     auth.require(WRITE_STATUSES)?;
     let row = status_for_viewer_or_404(&state, Some(&auth.0), &id).await?;
-    let accepted = accepted_emoji(&state, &emoji).await?;
+    let accepted = accepted_emoji(&state, row.id, &emoji).await?;
     if let Some(removed) = emoji_reaction::unreact_in_domain(
         &state.db,
         auth.0.id,
@@ -524,9 +527,14 @@ async fn rendered_status(
     Ok(Json(entity))
 }
 
-/// The `{emoji}` segment as a stored reaction: [`crate::util::emoji`] for the
-/// shape, and — for a shortcode — one read of `custom_emojis` to say whether
-/// this instance has that emoji and what its image is.
+/// The `{emoji}` segment as a stored reaction on the status `status_id`.
+///
+/// [`crate::util::emoji`] decides the shape, and — for a shortcode — one read
+/// of `custom_emojis` says whether this instance has that emoji and what its
+/// image is. A remote `shortcode@domain` with no `custom_emojis` row at all is
+/// also accepted when `status_id` already carries a reaction with it, whose
+/// image it reuses ([`remote_emoji`], after Pleroma's
+/// `remote_custom_emoji_react`).
 ///
 /// A disabled emoji is refused: [`custom_emoji`] documents a disabled row as
 /// served to nobody, and a reaction naming it would show an image the instance
@@ -536,11 +544,12 @@ async fn rendered_status(
 /// # Errors
 ///
 /// [`AppError::BadRequest`] with `"Invalid emoji"` for text that is neither one
-/// unicode emoji grapheme nor a shortcode naming a local, enabled emoji; any
-/// database failure arrives through `?` as [`AppError::Database`].
-async fn accepted_emoji(state: &AppState, text: &str) -> AppResult<Accepted> {
+/// unicode emoji grapheme, a shortcode naming a local, enabled emoji, nor a
+/// remote emoji [`remote_emoji`] accepts; any database failure arrives through
+/// `?` as [`AppError::Database`].
+async fn accepted_emoji(state: &AppState, status_id: Uuid, text: &str) -> AppResult<Accepted> {
     if let Some((code, domain)) = remote_shortcode(text) {
-        return remote_emoji(&state.db, code, domain).await;
+        return remote_emoji(&state.db, status_id, code, domain).await;
     }
     let Some(classified) = Emoji::classify(text) else {
         return bare_local_emoji(&state.db, text).await;
@@ -580,27 +589,50 @@ async fn bare_local_emoji(pool: &PgPool, text: &str) -> AppResult<Accepted> {
     })
 }
 
-/// The remote, enabled custom emoji `shortcode@domain` names, stored as the
-/// `:shortcode:` text with the emoji's image and its origin `domain`.
+/// The remote custom emoji `shortcode@domain` names on the status `status_id`.
 ///
-/// The row is one [`custom_emoji`] knows from a remote post that used it, so
-/// an emoji this instance never saw is refused like any other unknown name.
+/// It is stored as the `:shortcode:` text with the emoji's image and its
+/// origin `domain`. An enabled [`custom_emoji`] row of that shortcode and
+/// domain — one learned from a remote post that used it — gives the image.
+/// When there is no row at all, the emoji is still accepted if `status_id` already carries a reaction
+/// with it, and the image is that of its earliest reaction (vetted by the
+/// inbound handler when it arrived): Pleroma's `remote_custom_emoji_react`
+/// does the same with the object's own reactions. Only this status's reactions
+/// count, so a client cannot name an emoji the post does not show, and nothing
+/// is written to `custom_emojis`. A row that exists but is disabled is a
+/// moderator's retirement, which no reaction overrides.
 ///
 /// # Errors
 ///
-/// [`AppError::BadRequest`] with `"Invalid emoji"` when no enabled row of that
-/// shortcode and domain exists; any database failure arrives through `?` as
+/// [`AppError::BadRequest`] with `"Invalid emoji"` when every row of that
+/// shortcode and domain is disabled, or when there is none and the status has
+/// no reaction with the emoji; any database failure arrives through `?` as
 /// [`AppError::Database`].
-async fn remote_emoji(pool: &PgPool, shortcode: &str, domain: String) -> AppResult<Accepted> {
+async fn remote_emoji(
+    pool: &PgPool,
+    status_id: Uuid,
+    shortcode: &str,
+    domain: String,
+) -> AppResult<Accepted> {
+    let text = format!(":{shortcode}:");
     let wanted = [shortcode.to_owned()];
     let found = custom_emoji::get_by_shortcodes(pool, &wanted, Some(domain.as_str())).await?;
-    let emoji = found
-        .into_iter()
-        .find(|emoji| !emoji.disabled)
-        .ok_or_else(invalid_emoji)?;
+    let url = if found.is_empty() {
+        emoji_reaction::reactors(pool, status_id, Some(text.as_str()), Some(domain.as_str()))
+            .await?
+            .into_iter()
+            .next()
+            .and_then(|group| group.url)
+    } else {
+        found
+            .into_iter()
+            .find(|emoji| !emoji.disabled)
+            .map(|emoji| emoji.image_url)
+    };
+    let url = url.ok_or_else(invalid_emoji)?;
     Ok(Accepted {
-        text: format!(":{shortcode}:"),
-        url: Some(emoji.image_url),
+        text,
+        url: Some(url),
         domain: Some(domain),
     })
 }
