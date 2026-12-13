@@ -183,6 +183,10 @@ mod cli;
 /// featured and an object's replies (`src/federation/collections.rs`).
 mod collections;
 
+/// `GET /api/v1/wired/admin/connected`: the Connected mode and embeddings an
+/// admin reads.
+mod admin_connected;
+
 /// Which lookups and listings keep a discovery-only post.
 mod connected_discovery_lookups;
 /// `GET`/`PUT /api/v1/wired/timelines/connected/preferences`: the caller's

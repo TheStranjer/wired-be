@@ -25,6 +25,13 @@ const FOR_STATUSES_SQL: &str = "SELECT status_id, vector FROM status_embeddings
 const DELETE_OTHER_MODELS_SQL: &str =
     "DELETE FROM status_embeddings WHERE kind = $1 AND model <> $2";
 
+/// The read behind [`newest_model_count`].
+const NEWEST_MODEL_COUNT_SQL: &str = "SELECT model, count(*) FROM status_embeddings
+     WHERE kind = $1
+       AND model = (SELECT model FROM status_embeddings WHERE kind = $1
+                     ORDER BY created_at DESC LIMIT 1)
+     GROUP BY model";
+
 /// Which model family a vector comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmbeddingKind {
@@ -99,6 +106,24 @@ pub async fn for_statuses(
         .fetch_all(pool)
         .await?;
     Ok(rows.into_iter().collect())
+}
+
+/// The model of the newest vector of `kind`, with how many vectors it made.
+///
+/// `None` when there is no vector of that kind.
+///
+/// # Errors
+///
+/// Any database failure (connection, decoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn newest_model_count(
+    pool: &PgPool,
+    kind: EmbeddingKind,
+) -> AppResult<Option<(String, i64)>> {
+    Ok(sqlx::query_as::<_, (String, i64)>(NEWEST_MODEL_COUNT_SQL)
+        .bind(kind.name())
+        .fetch_optional(pool)
+        .await?)
 }
 
 /// Deletes every row of `kind` made by a model other than `model`.
