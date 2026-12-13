@@ -24,6 +24,8 @@ pub const AFFINITY_SCALE: f64 = 10.0;
 pub const SOCIAL_PROOF_SCALE: f64 = 5.0;
 /// The tag points that count as a full signal.
 pub const TAG_SCALE: f64 = 10.0;
+/// The deviation of similarities below which they count as equal.
+pub const SIMILARITY_SPREAD_FLOOR: f64 = 1e-6;
 /// The rounding tolerance when the exploration share adds up to a slot.
 pub const SLOT_EPSILON: f64 = 1e-9;
 /// The most reasons one post carries.
@@ -73,6 +75,8 @@ pub struct Candidate {
     pub best_tag: Option<String>,
     /// Whether the author has fewer than 25 followers.
     pub is_new_author: bool,
+    /// Cosine similarity of the post's text to the viewer's interests, when both have vectors.
+    pub text_similarity: Option<f64>,
 }
 
 /// A placed post and its reasons.
@@ -84,6 +88,15 @@ pub struct Ranked {
     pub reasons: Vec<Reason>,
 }
 
+/// The signals of one candidate that depend on the rest of the pool.
+#[derive(Clone, Copy, Debug)]
+struct Signals {
+    /// The decayed engagement relative to the best candidate, or the peer boost.
+    velocity: f64,
+    /// How far above the pool's usual similarity to the viewer the text is (0.0..=1.0).
+    content: f64,
+}
+
 /// A candidate with its computed score, waiting for a slot.
 #[derive(Clone, Copy, Debug)]
 struct Scored<'a> {
@@ -91,8 +104,8 @@ struct Scored<'a> {
     candidate: &'a Candidate,
     /// The weighted score, before author diversity.
     score: f64,
-    /// The decayed engagement relative to the best candidate, or the peer boost.
-    velocity: f64,
+    /// The signals the score and the reasons were computed from.
+    signals: Signals,
 }
 
 /// Places up to `limit` of `candidates` for a viewer with `weights` at `now`.
@@ -126,7 +139,7 @@ pub fn rank(
             .or_default() += 1;
         ranked.push(Ranked {
             status_id: chosen.candidate.status_id,
-            reasons: reasons(chosen.candidate, chosen.velocity, explored.is_some()),
+            reasons: reasons(chosen.candidate, &chosen.signals, explored.is_some()),
         });
     }
     ranked
@@ -143,20 +156,25 @@ fn scored<'a>(
         .map(|c| engagement(c, weights.replies) * decay(age_hours(c.posted_at, now)))
         .collect();
     let max_raw = raw.iter().copied().fold(0.0, f64::max);
+    let by_candidate = content_signals(candidates);
     let mut all: Vec<Scored<'a>> = candidates
         .iter()
         .zip(raw)
-        .map(|(candidate, own_raw)| {
+        .zip(by_candidate)
+        .map(|((candidate, own_raw), content)| {
             let relative = if max_raw > 0.0 {
                 own_raw / max_raw
             } else {
                 0.0
             };
-            let velocity = relative.max(candidate.peer_boost);
+            let signals = Signals {
+                velocity: relative.max(candidate.peer_boost),
+                content,
+            };
             Scored {
                 candidate,
-                score: score_of(candidate, velocity, weights),
-                velocity,
+                score: score_of(candidate, &signals, weights),
+                signals,
             }
         })
         .collect();
@@ -169,8 +187,36 @@ fn scored<'a>(
     all
 }
 
-/// The weighted score of one candidate with the given velocity.
-fn score_of(candidate: &Candidate, velocity: f64, weights: &Weights) -> f64 {
+/// Each candidate's content signal, in the candidates' order.
+///
+/// The text model's cosines are bunched, so each is measured against the
+/// pool: two deviations above the mean make a full signal, and a post at or
+/// below the mean, or without a similarity, has none. So does every post when
+/// fewer than two have a similarity or they are all but equal.
+fn content_signals(candidates: &[Candidate]) -> Vec<f64> {
+    let known = || candidates.iter().filter_map(|c| c.text_similarity);
+    let (sum, count) = known().fold((0.0_f64, 0.0_f64), |(sum, n), v| (sum + v, n + 1.0));
+    if count < 2.0 {
+        return vec![0.0; candidates.len()];
+    }
+    let mean = sum / count;
+    let squares = known().fold(0.0_f64, |total, v| (v - mean).mul_add(v - mean, total));
+    let deviation = (squares / count).sqrt();
+    if deviation < SIMILARITY_SPREAD_FLOOR {
+        return vec![0.0; candidates.len()];
+    }
+    candidates
+        .iter()
+        .map(|c| {
+            c.text_similarity.map_or(0.0, |similarity| {
+                ((similarity - mean) / deviation / 2.0).clamp(0.0, 1.0)
+            })
+        })
+        .collect()
+}
+
+/// The weighted score of one candidate with the given signals.
+fn score_of(candidate: &Candidate, signals: &Signals, weights: &Weights) -> f64 {
     let affinity = normalized(candidate.author_affinity, AFFINITY_SCALE);
     let social = normalized(f64::from(candidate.social_proof), SOCIAL_PROOF_SCALE);
     let tags = normalized(candidate.tag_affinity, TAG_SCALE);
@@ -178,9 +224,12 @@ fn score_of(candidate: &Candidate, velocity: f64, weights: &Weights) -> f64 {
         affinity,
         weights.social_proof.mul_add(
             social,
-            weights
-                .velocity
-                .mul_add(velocity, weights.tag_affinity * tags),
+            weights.velocity.mul_add(
+                signals.velocity,
+                weights
+                    .tag_affinity
+                    .mul_add(tags, weights.content * signals.content),
+            ),
         ),
     );
     match candidate.reach {
@@ -211,8 +260,9 @@ fn exploration_position(open: &[Scored<'_>]) -> Option<usize> {
         .filter(|(_, entry)| entry.candidate.reach == Reach::Outside)
         .min_by(|(_, left), (_, right)| {
             right
+                .signals
                 .velocity
-                .total_cmp(&left.velocity)
+                .total_cmp(&left.signals.velocity)
                 .then_with(|| tie_break(left.candidate, right.candidate))
         })
         .map(|(position, _)| position)
@@ -240,7 +290,8 @@ fn diversity(placed: usize) -> f64 {
 }
 
 /// The reasons of a placed post, strongest first, at most [`MAX_REASONS`].
-fn reasons(candidate: &Candidate, velocity: f64, is_exploration: bool) -> Vec<Reason> {
+fn reasons(candidate: &Candidate, signals: &Signals, is_exploration: bool) -> Vec<Reason> {
+    let Signals { velocity, content } = *signals;
     let affinity = normalized(candidate.author_affinity, AFFINITY_SCALE);
     let social = normalized(f64::from(candidate.social_proof), SOCIAL_PROOF_SCALE);
     let tags = normalized(candidate.tag_affinity, TAG_SCALE);
@@ -270,6 +321,7 @@ fn reasons(candidate: &Candidate, velocity: f64, is_exploration: bool) -> Vec<Re
             (velocity, 5, Reason::Trending { domain })
         }),
         (candidate.is_new_author && !followed).then_some((0.3, 6, Reason::NewAuthor)),
+        (content >= 0.5).then_some((content, 7, Reason::Similar)),
     ]
     .into_iter()
     .flatten()

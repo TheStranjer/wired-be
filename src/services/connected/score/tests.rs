@@ -29,7 +29,31 @@ fn candidate(id: u128, author: u128) -> Candidate {
         tag_affinity: 0.0,
         best_tag: None,
         is_new_author: false,
+        text_similarity: None,
     }
+}
+
+/// Outside posts 1, 2 and 3, the last closest to the viewer's interests.
+fn similar_pool() -> Vec<Candidate> {
+    (1..)
+        .zip([0.7, 0.8, 0.9])
+        .map(|(n, similarity)| Candidate {
+            text_similarity: Some(similarity),
+            ..candidate(n, n)
+        })
+        .collect()
+}
+
+/// The content signals of posts with `similarities`.
+fn signals_of(similarities: &[Option<f64>]) -> Vec<f64> {
+    let pool: Vec<Candidate> = (1..)
+        .zip(similarities)
+        .map(|(n, &text_similarity)| Candidate {
+            text_similarity,
+            ..candidate(n, n)
+        })
+        .collect();
+    content_signals(&pool)
 }
 
 /// Ranks `candidates` at [`now`] with the default weights and no tight limit.
@@ -373,6 +397,62 @@ fn reason_kinds_serialize_snake_case() {
         ]}}),
         "snake case kinds"
     );
+}
+
+/// Similarity above the pool's usual lifts a post and becomes a reason.
+#[test]
+fn a_post_close_to_the_viewers_interests_outranks_an_equal_one() {
+    let ranked = rank_default(&similar_pool());
+
+    let first = ranked.first().expect("three ranked posts");
+    assert_eq!(first.status_id, Uuid::from_u128(3), "the closest first");
+    assert_eq!(first.reasons, [Reason::Similar], "and it says why");
+}
+
+/// A zero weight leaves similarity out of the order.
+#[test]
+fn the_content_weight_scales_similarity() {
+    let weights = Weights {
+        content: 0.0,
+        ..Weights::DEFAULT
+    };
+
+    let ranked = rank(&similar_pool(), &weights, now(), 3);
+
+    assert_eq!(ids(&ranked), [1, 2, 3], "the tie-break order");
+}
+
+/// Too few or equal similarities give nobody a signal.
+#[test]
+fn content_signals_need_a_spread_of_values() {
+    let none = signals_of(&[None, None]);
+    let one = signals_of(&[Some(0.9), None]);
+    let equal = signals_of(&[Some(0.8), Some(0.8), Some(0.8)]);
+
+    for signals in [none, one, equal] {
+        assert!(signals.iter().all(|s| s.abs() < 1e-9), "zeros: {signals:?}");
+    }
+}
+
+/// Only a similarity above the pool's mean is a signal.
+#[test]
+fn content_signals_measure_against_the_pool() {
+    let signals = signals_of(&[Some(0.9), Some(0.7), None]);
+
+    let &[close, far, unknown] = signals.as_slice() else {
+        panic!("one signal per candidate: {signals:?}");
+    };
+    assert!((close - 0.5).abs() < 1e-9, "one deviation above: {close}");
+    assert!(far.abs() < 1e-9, "below the mean: {far}");
+    assert!(unknown.abs() < 1e-9, "no similarity: {unknown}");
+}
+
+/// The wire form of the new reason is its kind alone.
+#[test]
+fn the_similar_reason_serializes_as_its_kind() {
+    let value = serde_json::to_value(Reason::Similar).expect("the reason serializes");
+
+    assert_eq!(value, json!({"kind": "similar"}), "only the kind");
 }
 
 /// No more than `limit` posts are placed.

@@ -29,6 +29,8 @@ pub enum Reason {
     Exploration,
     /// The author is new or small.
     NewAuthor,
+    /// Its text is close to what the viewer engages with.
+    Similar,
 }
 
 /// The `wired` block a status carries on Wired-only surfaces.

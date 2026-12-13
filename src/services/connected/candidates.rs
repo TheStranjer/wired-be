@@ -3,7 +3,8 @@
 //! [`load`] takes the hottest recent posts plus the recent posts of followed
 //! accounts from `post_rank_base`, then reads each signal for the whole pool
 //! with one `= ANY($2)` query, so a request costs a fixed number of queries
-//! however many posts there are. Ordering is [`score`](super::score)'s job.
+//! however many posts there are. Text similarity is added by
+//! [`similarity`]. Ordering is [`score`](super::score)'s job.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -12,7 +13,10 @@ use sqlx::PgPool;
 use tracing::debug;
 use uuid::Uuid;
 
-use super::score::{Candidate, Reach};
+use super::{
+    score::{Candidate, Reach},
+    similarity,
+};
 use crate::{
     error::AppResult,
     models::{
@@ -214,6 +218,7 @@ impl Signals {
             tag_affinity: tags.map_or(0.0, |signal| signal.affinity),
             best_tag: tags.and_then(|signal| signal.best.as_ref().map(|(_, name)| name.clone())),
             is_new_author: self.new_authors.contains(&row.author_id),
+            text_similarity: None,
         }
     }
 }
@@ -252,7 +257,10 @@ pub async fn load(pool: &PgPool, viewer: &User) -> AppResult<Vec<Candidate>> {
         two_hop: two_hop_authors(pool, viewer.id, &author_ids).await?,
         new_authors: new_authors(pool, viewer.id, &author_ids).await?,
     };
-    Ok(rows.into_iter().map(|row| signals.candidate(row)).collect())
+    let mut candidates: Vec<Candidate> =
+        rows.into_iter().map(|row| signals.candidate(row)).collect();
+    similarity::attach_text(pool, viewer.id, &mut candidates).await?;
+    Ok(candidates)
 }
 
 /// The languages the pool keeps for `viewer`, `None` when their filter is off.

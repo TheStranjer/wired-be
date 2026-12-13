@@ -22,6 +22,10 @@ const UPSERT_SQL: &str = "INSERT INTO viewer_interest_profiles
 const GET_SQL: &str = "SELECT vector FROM viewer_interest_profiles
      WHERE user_id = $1 AND kind = $2 AND model = $3";
 
+/// The read behind [`get_any`].
+const GET_ANY_SQL: &str = "SELECT model, vector FROM viewer_interest_profiles
+     WHERE user_id = $1 AND kind = $2";
+
 /// The write behind [`delete`].
 const DELETE_SQL: &str = "DELETE FROM viewer_interest_profiles WHERE user_id = $1 AND kind = $2";
 
@@ -81,6 +85,24 @@ pub async fn get(
         .bind(user_id)
         .bind(kind.name())
         .bind(model)
+        .fetch_optional(pool)
+        .await?)
+}
+
+/// The reader's profile of `kind` by whichever model made it, as (model, vector).
+///
+/// # Errors
+///
+/// Any database failure (connection, decoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn get_any(
+    pool: &PgPool,
+    user_id: Uuid,
+    kind: EmbeddingKind,
+) -> AppResult<Option<(String, Vec<f32>)>> {
+    Ok(sqlx::query_as::<_, (String, Vec<f32>)>(GET_ANY_SQL)
+        .bind(user_id)
+        .bind(kind.name())
         .fetch_optional(pool)
         .await?)
 }
@@ -162,6 +184,24 @@ mod tests {
             !has(&pool, alice.id, EmbeddingKind::Image, "new").await,
             "the other kind has none"
         );
+    }
+
+    #[tokio::test]
+    async fn any_model_reads_back_with_its_name() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let alice = local_user(&pool, "alice").await;
+        store(&pool, alice.id, EmbeddingKind::Text, "m").await;
+
+        let text = get_any(&pool, alice.id, EmbeddingKind::Text)
+            .await
+            .expect("the profile reads");
+        let image = get_any(&pool, alice.id, EmbeddingKind::Image)
+            .await
+            .expect("the profile reads");
+
+        assert_eq!(text, Some(("m".to_owned(), vec![1.0])), "model and vector");
+        assert_eq!(image, None, "the other kind has none");
     }
 
     #[tokio::test]
