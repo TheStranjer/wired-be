@@ -3,13 +3,15 @@
 //! A request without `page` ranks now and stores the result; one with `page`
 //! reads that stored ranking, so later pages neither repeat nor skip posts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     Json,
     extract::{OriginalUri, State},
     http::HeaderMap,
 };
+use sqlx::PgPool;
+use tracing::debug;
 use uuid::Uuid;
 
 use crate::{
@@ -19,7 +21,7 @@ use crate::{
     error::{AppError, AppResult},
     models::{
         connected_preferences::{self, Consent},
-        status, status_visibility,
+        connected_served, status, status_visibility,
         user::User,
     },
     oauth::scopes::READ_STATUSES,
@@ -147,12 +149,41 @@ fn attach_reasons(entities: &mut [StatusEntity], page: &[Ranked]) {
     }
 }
 
+/// Logs the posts of `page` that `entities` actually served to `viewer_id`.
+///
+/// A post the viewer may no longer see, or that a filter hides, was never
+/// shown, so it is no example.
+///
+/// # Errors
+///
+/// Those of [`connected_served::record_page`].
+async fn log_served(
+    pool: &PgPool,
+    viewer_id: Uuid,
+    page: &[Ranked],
+    entities: &[StatusEntity],
+) -> AppResult<()> {
+    let shown: HashSet<Uuid> = entities
+        .iter()
+        .filter_map(|entity| parse_id(&entity.id))
+        .collect();
+    let served: Vec<Ranked> = page
+        .iter()
+        .filter(|post| shown.contains(&post.status_id))
+        .cloned()
+        .collect();
+    let logged = connected_served::record_page(pool, viewer_id, &served).await?;
+    debug!(viewer = %viewer_id, logged, "connected served posts logged");
+    Ok(())
+}
+
 /// `GET /api/v1/wired/timelines/connected` — the ranked feed, one page of its snapshot.
 ///
 /// The `Link` header has only a `next`, while ranked posts remain.
 ///
 /// Answers an empty list while the Connected mode is off, and to a viewer who
-/// opted out of Connected.
+/// opted out of Connected. What it serves a viewer in the learning tier is
+/// logged.
 ///
 /// # Errors
 ///
@@ -165,12 +196,10 @@ pub(super) async fn connected_timeline(
     OriginalUri(uri): OriginalUri,
 ) -> AppResult<(HeaderMap, Json<Vec<StatusEntity>>)> {
     auth.require(READ_STATUSES)?;
-    if !connected_settings(&state.db).await?.mode.is_on()
-        || connected_preferences::get(&state.db, auth.0.id)
-            .await?
-            .consent
-            == Some(Consent::Off)
-    {
+    let consent = connected_preferences::get(&state.db, auth.0.id)
+        .await?
+        .consent;
+    if !connected_settings(&state.db).await?.mode.is_on() || consent == Some(Consent::Off) {
         return Ok((HeaderMap::new(), Json(Vec::new())));
     }
     let request = PageRequest::parse(uri.query())?;
@@ -182,6 +211,9 @@ pub(super) async fn connected_timeline(
     let page = snapshot.ranked.get(request.offset..end).unwrap_or_default();
     let mut entities = render_page(&state, &auth.0, page).await?;
     attach_reasons(&mut entities, page);
+    if consent == Some(Consent::Learning) {
+        log_served(&state.db, auth.0.id, page, &entities).await?;
+    }
     let link = (end < snapshot.ranked.len()).then(|| {
         format!(
             "<{}/api/v1/wired/timelines/connected?page={}&offset={end}&limit={}>; rel=\"next\"",

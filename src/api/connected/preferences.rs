@@ -3,6 +3,7 @@
 use axum::{Json, extract::State};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use tracing::debug;
 
 use crate::{
     auth::AuthUser,
@@ -10,6 +11,7 @@ use crate::{
     extract::{ApiBody, flex},
     models::{
         connected_preferences::{self, ConnectedPreferences, Consent},
+        connected_served,
         user::User,
     },
     oauth::scopes::{READ_ACCOUNTS, WRITE_ACCOUNTS},
@@ -82,6 +84,8 @@ pub(super) async fn show(
 }
 
 /// `PUT /api/v1/wired/timelines/connected/preferences` — changes any subset, answers them all.
+///
+/// Leaving the learning tier deletes what was logged about the caller.
 pub(super) async fn update(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -90,6 +94,11 @@ pub(super) async fn update(
     auth.require(WRITE_ACCOUNTS)?;
     let current = connected_preferences::get(&state.db, auth.0.id).await?;
     let patched = apply_patch(current.clone(), patch)?;
+    // Before the write, so a failed delete leaves a PUT that can be retried.
+    if current.consent == Some(Consent::Learning) && patched.consent != current.consent {
+        let deleted = connected_served::delete_for_user(&state.db, auth.0.id).await?;
+        debug!(user = %auth.0.id, deleted, "connected served log deleted");
+    }
     if patched != current {
         connected_preferences::put(&state.db, auth.0.id, &patched).await?;
     }
