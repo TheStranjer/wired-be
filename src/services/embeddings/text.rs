@@ -7,7 +7,7 @@ use candle_nn::VarBuilder;
 use candle_transformers::models::bert::{BertModel, Config};
 use tokenizers::{Encoding, PaddingParams, PaddingStrategy, Tokenizer, TruncationParams};
 
-use super::error::EmbedError;
+use super::{error::EmbedError, norm::unit_rows};
 
 #[cfg(test)]
 mod tests;
@@ -121,7 +121,5 @@ fn stacked(
 fn mean_pooled(hidden: &Tensor, mask: &Tensor) -> candle_core::Result<Tensor> {
     let weights = mask.to_dtype(DType::F32)?.unsqueeze(2)?;
     let summed = hidden.broadcast_mul(&weights)?.sum(1)?;
-    let mean = summed.broadcast_div(&weights.sum(1)?)?;
-    let norms = mean.sqr()?.sum_keepdim(1)?.sqrt()?;
-    mean.broadcast_div(&norms)
+    unit_rows(&summed.broadcast_div(&weights.sum(1)?)?)
 }

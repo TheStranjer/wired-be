@@ -1,10 +1,14 @@
 //! Tiny random models, so tests never need real model files.
 
-use std::{fs, path::Path};
+use std::{fs, io::Cursor, path::Path};
 
 use candle_core::{DType, Device};
-use candle_nn::{VarBuilder, VarMap};
-use candle_transformers::models::bert::{BertModel, Config};
+use candle_nn::{Init, VarBuilder, VarMap};
+use candle_transformers::models::{
+    bert::{BertModel, Config},
+    siglip::{self, VisionConfig, VisionModel},
+};
+use image::{ImageBuffer, ImageFormat, Rgb};
 use serde_json::json;
 
 /// A word-level tokenizer that needs no regex.
@@ -44,4 +48,50 @@ pub(crate) fn write_tiny_text_model_with_positions(dir: &Path, positions: usize)
     let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
     let _model: BertModel = BertModel::load(vb, &parsed).expect("tiny model");
     varmap.save(dir.join("model.safetensors")).expect("save");
+}
+
+/// The shape of the tiny vision tower: 32 pixel images, vectors of length 8.
+pub(crate) fn tiny_vision_config() -> VisionConfig {
+    VisionConfig {
+        hidden_size: 8,
+        intermediate_size: 16,
+        num_hidden_layers: 1,
+        num_attention_heads: 2,
+        image_size: 32,
+        patch_size: 16,
+        ..siglip::Config::base_patch16_224().vision_config
+    }
+}
+
+/// Writes a random tiny `SigLIP` vision tower into `dir`.
+pub(crate) fn write_tiny_image_model(dir: &Path) {
+    let varmap = VarMap::new();
+    let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu).pp("vision_model");
+    let cfg = tiny_vision_config();
+    // candle creates the pooling head's attention weights as zeros, which would
+    // give every picture the same vector, so they are made random first.
+    let _weight = vb
+        .pp("head")
+        .pp("attention")
+        .get_with_hints(
+            (3 * cfg.hidden_size, cfg.hidden_size),
+            "in_proj_weight",
+            Init::Randn {
+                mean: 0.0,
+                stdev: 1.0,
+            },
+        )
+        .expect("head weights");
+    let _model: VisionModel = VisionModel::new(&cfg, true, vb).expect("tiny model");
+    varmap.save(dir.join("model.safetensors")).expect("save");
+}
+
+/// A `width` by `height` PNG whose pixel at `(x, y)` is `pixel(x, y)`.
+pub(crate) fn png<F: Fn(u32, u32) -> [u8; 3]>(width: u32, height: u32, pixel: F) -> Vec<u8> {
+    let picture = ImageBuffer::from_fn(width, height, |x, y| Rgb(pixel(x, y)));
+    let mut bytes = Vec::new();
+    picture
+        .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+        .expect("encode a PNG");
+    bytes
 }
