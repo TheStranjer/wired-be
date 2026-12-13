@@ -128,6 +128,50 @@ async fn old_show_less_rows_go() {
     assert_eq!(left, [fresh.id], "only the fresh row stays");
 }
 
+/// Logs `status_id` as served to `user_id` `days` ago.
+async fn served(pool: &PgPool, user_id: Uuid, status_id: Uuid, days: i32) {
+    sqlx::query(
+        "INSERT INTO connected_served
+             (user_id, status_id, served_at, schema_version, features, score, exploration)
+         VALUES ($1, $2, now() - make_interval(days => $3), 1, '{0}', 0, false)",
+    )
+    .bind(user_id)
+    .bind(status_id)
+    .bind(days)
+    .execute(pool)
+    .await
+    .map(drop)
+    .expect("the served row inserts");
+}
+
+/// The statuses still logged as served.
+async fn served_posts(pool: &PgPool) -> Vec<Uuid> {
+    sqlx::query_scalar("SELECT status_id FROM connected_served")
+        .fetch_all(pool)
+        .await
+        .expect("the served rows read")
+}
+
+/// Served rows older than thirty days are dropped.
+#[tokio::test]
+async fn old_served_rows_go() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = local_user(&pool, "alice").await;
+    let old = post(&pool, &alice, "first").await;
+    let recent = post(&pool, &alice, "second").await;
+    served(&pool, alice.id, old.id, 31).await;
+    served(&pool, alice.id, recent.id, 29).await;
+
+    assert_eq!(run(&pool).await, 1, "one served row is old");
+
+    assert_eq!(
+        served_posts(&pool).await,
+        [recent.id],
+        "the recent row stays"
+    );
+}
+
 /// A snapshot past its lifetime is dropped.
 #[tokio::test]
 async fn expired_snapshots_go() {
@@ -311,7 +355,10 @@ async fn a_busy_server_prunes_nothing() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let pool = db.pool().clone();
     let alice = local_user(&pool, "alice").await;
-    let _posts: Vec<Status> = old_posts(&pool, &alice, 2).await;
+    let posts = old_posts(&pool, &alice, 2).await;
+    for status in &posts {
+        served(&pool, alice.id, status.id, 31).await;
+    }
     for _ in 0..100 {
         let queued = enqueue(
             &pool,
@@ -332,6 +379,7 @@ async fn a_busy_server_prunes_nothing() {
     assert_eq!(run(&pool).await, 0, "a busy server deletes nothing");
 
     assert_eq!(ranked(&pool).await.len(), 2, "the old rows remain");
+    assert_eq!(served_posts(&pool).await.len(), 2, "the served rows too");
 }
 
 /// However old its rows, a post somebody favourited is left alone.

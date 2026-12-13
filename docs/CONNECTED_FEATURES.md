@@ -40,6 +40,12 @@ whether the post filled an exploration slot and `s` its score before author
 diversity. It is NULL in snapshots written before the column existed, which
 read back as zeros.
 
+`connected_served` holds the training examples of `learning` readers only: one
+row per reader and post, written the first time the timeline served it, with the
+vector, `schema_version`, score and exploration flag. A row is kept 30 days, and
+goes when its reader leaves the learning tier or deletes the account, when its
+post is deleted, or when the Connected mode is turned off.
+
 ## Versioning
 
 A change of order, formula or count bumps `SCHEMA_VERSION`. Models trained on

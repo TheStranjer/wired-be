@@ -194,6 +194,95 @@ async fn an_opted_out_user_gets_an_empty_feed_and_still_counts() {
     assert_eq!(likes, 1, "alice's like counts for everyone");
 }
 
+/// Stores `consent` as the choice of `user_id`.
+async fn choose(pool: &PgPool, user_id: Uuid, consent: &str) {
+    sqlx::query("INSERT INTO connected_preferences (user_id, consent) VALUES ($1, $2)")
+        .bind(user_id)
+        .bind(consent)
+        .execute(pool)
+        .await
+        .map(drop)
+        .expect("the choice stores");
+}
+
+/// A served row: the post, its feature count and its schema version.
+type ServedRow = (Uuid, i32, i16);
+
+/// Everything logged as served, by post id.
+async fn served(pool: &PgPool) -> Vec<ServedRow> {
+    sqlx::query_as(
+        "SELECT status_id, cardinality(features), schema_version FROM connected_served
+          ORDER BY status_id",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("the served rows read")
+}
+
+/// A learning reader's page is logged once per post, however often it is read.
+#[tokio::test]
+async fn a_learning_readers_page_is_logged_once() {
+    let world = world().await;
+    let bob = common::create_local_user(&world.pool, "bob").await;
+    let _made = posts(&world.pool, &bob, 3).await;
+    choose(&world.pool, world.alice.id, "learning").await;
+
+    let first = fetch(&world.app, &format!("{ROUTE}?limit=2"), &world.token).await;
+    let mut shown = ids(&statuses(&first));
+    shown.sort();
+    let logged = served(&world.pool).await;
+    let again = fetch(&world.app, &format!("{ROUTE}?limit=2"), &world.token).await;
+
+    let logged_ids: Vec<String> = logged.iter().map(|row| row.0.to_string()).collect();
+    assert_eq!(shown.len(), 2, "one page of two");
+    assert_eq!(logged_ids, shown, "the posts of that page only");
+    assert!(
+        logged.iter().all(|row| (row.1, row.2) == (10, 1)),
+        "ten features of schema version 1: {logged:?}"
+    );
+    assert_eq!(statuses(&again).len(), 2, "the same page again");
+    assert_eq!(served(&world.pool).await, logged, "adds nothing");
+}
+
+/// A post the learning reader can no longer see is not logged as served.
+#[tokio::test]
+async fn an_unrendered_post_is_not_logged() {
+    let world = world().await;
+    let bob = common::create_local_user(&world.pool, "bob").await;
+    let _made = posts(&world.pool, &bob, 2).await;
+    let first = fetch(&world.app, &format!("{ROUTE}?limit=1"), &world.token).await;
+    let path = next_path(&first).expect("a second page");
+    choose(&world.pool, world.alice.id, "learning").await;
+    sqlx::query("UPDATE statuses SET visibility = 'private'")
+        .execute(&world.pool)
+        .await
+        .map(drop)
+        .expect("the posts turn private");
+
+    let second = fetch(&world.app, &path, &world.token).await;
+
+    assert!(statuses(&second).is_empty(), "nothing is served");
+    assert!(served(&world.pool).await.is_empty(), "and nothing logged");
+}
+
+/// Readers outside the learning tier are never logged.
+#[tokio::test]
+async fn other_readers_are_not_logged() {
+    let world = world().await;
+    let bob = common::create_local_user(&world.pool, "bob").await;
+    let _made = posts(&world.pool, &bob, 2).await;
+    let carol = common::create_local_user(&world.pool, "carol").await;
+    let carols_token = common::create_app_and_token(&world.pool, &carol, "read").await;
+    choose(&world.pool, carol.id, "connected").await;
+
+    let undecided = fetch(&world.app, ROUTE, &world.token).await;
+    let connected = fetch(&world.app, ROUTE, &carols_token).await;
+
+    assert_eq!(statuses(&undecided).len(), 2, "a reader without a row");
+    assert_eq!(statuses(&connected).len(), 2, "a connected reader");
+    assert!(served(&world.pool).await.is_empty(), "nothing is logged");
+}
+
 /// The followed author's engaged post leads and says it is followed.
 #[tokio::test]
 async fn the_first_page_is_ranked_and_carries_reasons() {

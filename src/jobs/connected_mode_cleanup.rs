@@ -35,9 +35,10 @@ const RETRY_SECS: i64 = 300;
 /// The attempt budget of a cleanup.
 const MAX_ATTEMPTS: i32 = 3;
 
-/// Empties every ranking table; no other table has a foreign key into them.
+/// Empties every ranking table and the served log; no other table has a foreign key into them.
 const CLEAR_RANKING_SQL: &str = "TRUNCATE post_rank_base, viewer_author_affinity,
-    viewer_tag_affinity, connected_snapshots, connected_show_less, viewer_interest_profiles";
+    viewer_tag_affinity, connected_snapshots, connected_show_less, viewer_interest_profiles,
+    connected_served";
 
 /// What the cleanup was enqueued for.
 #[derive(Debug, Deserialize, Serialize)]

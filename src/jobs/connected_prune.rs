@@ -1,16 +1,20 @@
 //! The `connected.prune` job: drops the Connected tables' expired rows.
 //!
-//! Runs on [`QUEUE_CONNECTED`](super::QUEUE_CONNECTED), one bounded delete at a
-//! time, and yields between batches under load. It deletes rows of the
-//! Connected feed's own tables only, never a status, so a post anybody
-//! interacted with is untouched here.
+//! Runs on [`QUEUE_CONNECTED`](super::QUEUE_CONNECTED), one delete at a time,
+//! and yields between them under load. It first drops the served log's old
+//! rows, then works through the other tables in bounded batches. It deletes
+//! rows of the Connected feed's own tables only, never a status, so a post
+//! anybody interacted with is untouched here.
 
 use serde_json::Value;
 use sqlx::PgPool;
 use tracing::debug;
 
 use super::{AttemptInfo, HandlerFuture, JobErrorExt as _};
-use crate::{error::AppResult, services::connected::load::should_yield, state::AppState};
+use crate::{
+    error::AppResult, models::connected_served, services::connected::load::should_yield,
+    state::AppState,
+};
 
 /// The job kind.
 pub const KIND_PRUNE: &str = "connected.prune";
@@ -93,7 +97,7 @@ pub async fn prune(state: &AppState) -> AppResult<u64> {
 /// [`prune`] with at most `batch` rows per delete statement.
 pub(crate) async fn prune_in_batches(state: &AppState, batch: i64) -> AppResult<u64> {
     let full = u64::try_from(batch).unwrap_or(u64::MAX);
-    let mut total = 0_u64;
+    let mut total = prune_served(state).await?;
     for (name, sql) in PRUNES {
         loop {
             if should_yield(state, name).await {
@@ -107,6 +111,16 @@ pub(crate) async fn prune_in_batches(state: &AppState, batch: i64) -> AppResult<
         }
     }
     Ok(total)
+}
+
+/// Drops the served log's expired rows, unless the server is busy.
+async fn prune_served(state: &AppState) -> AppResult<u64> {
+    if should_yield(state, "served").await {
+        return Ok(0);
+    }
+    let deleted = connected_served::prune(&state.db).await?;
+    debug!(name = "served", deleted, "connected prune batch");
+    Ok(deleted)
 }
 
 /// Runs one delete of the prune `name` and answers the rows it removed.

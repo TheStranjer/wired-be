@@ -7,6 +7,7 @@ use axum::{Router, http::StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
+use wired_be::models::status::Visibility;
 
 use crate::common;
 
@@ -165,6 +166,54 @@ async fn the_filter_can_be_switched_off() {
     assert_eq!(changed.json_value(), expected, "the filter is off");
     let read = get_preferences(&app, &token).await;
     assert_eq!(read.json_value(), expected, "and stays off");
+}
+
+/// The users logged as served something.
+async fn logged_users(pool: &PgPool) -> Vec<Uuid> {
+    sqlx::query_scalar("SELECT user_id FROM connected_served")
+        .fetch_all(pool)
+        .await
+        .expect("the served rows read")
+}
+
+/// Leaving the learning tier deletes that reader's log; other changes keep it.
+#[tokio::test]
+async fn leaving_learning_deletes_the_served_log() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let alice = common::create_local_user(&pool, "alice").await;
+    let bob = common::create_local_user(&pool, "bob").await;
+    let token = common::create_app_and_token(&pool, &alice, "read write").await;
+    let app = common::test_app(pool.clone());
+    let post = common::create_status(&pool, &bob, "from bob", Visibility::Public).await;
+    let chosen = put_preferences(&app, &token, &json!({"consent": "learning"})).await;
+    common::assert_answer(&chosen, StatusCode::OK, "alice opts in");
+    for reader in [alice.id, bob.id] {
+        sqlx::query(
+            "INSERT INTO connected_served
+                 (user_id, status_id, schema_version, features, score, exploration)
+             VALUES ($1, $2, 1, '{0}', 0, false)",
+        )
+        .bind(reader)
+        .bind(post.id)
+        .execute(&pool)
+        .await
+        .map(drop)
+        .expect("the row stores");
+    }
+
+    for kept in [
+        json!({"consent": "learning"}),
+        json!({"language_filter": {"enabled": false}}),
+    ] {
+        let response = put_preferences(&app, &token, &kept).await;
+        common::assert_answer(&response, StatusCode::OK, "still learning");
+        assert_eq!(logged_users(&pool).await.len(), 2, "{kept} keeps the rows");
+    }
+    let left = put_preferences(&app, &token, &json!({"consent": "connected"})).await;
+
+    common::assert_answer(&left, StatusCode::OK, "alice leaves the tier");
+    assert_eq!(logged_users(&pool).await, [bob.id], "only bob's row stays");
 }
 
 /// An empty object changes nothing and answers the current state.
