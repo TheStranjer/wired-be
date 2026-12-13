@@ -66,6 +66,9 @@ pub enum ConfigError {
     /// `PROTOCOLS` names a [`ProtocolId`] whose Cargo feature this binary was
     /// built without.
     ProtocolNotCompiled(ProtocolId),
+    /// An embedding model directory is set to a relative path; the value is
+    /// the variable name.
+    RelativeModelDir(&'static str),
 }
 
 impl fmt::Display for ConfigError {
@@ -136,6 +139,7 @@ impl fmt::Display for ConfigError {
                      without the \"{id}\" feature"
                 )
             }
+            Self::RelativeModelDir(var) => write!(f, "{var} must be an absolute path"),
         }
     }
 }
@@ -159,7 +163,8 @@ impl Error for ConfigError {
             | Self::VapidPublicWithoutPrivate(_)
             | Self::EmptyProtocols
             | Self::UnknownProtocol(_)
-            | Self::ProtocolNotCompiled(_) => None,
+            | Self::ProtocolNotCompiled(_)
+            | Self::RelativeModelDir(_) => None,
         }
     }
 }

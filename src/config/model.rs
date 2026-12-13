@@ -12,9 +12,11 @@ use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 use crate::extract::multipart::UploadLimits;
 
 use super::{
+    embeddings::EmbeddingsConfig,
     federation_types::{FetchSettings, MrfSettings, RateLimitConfig, Toggle},
     frontend::StaticSettings,
     integrations::{MediaProxyConfig, OauthProvider, SmtpTls, TranslationConfig, VapidConfig},
+    jobs::BackupSettings,
     protocols::EnabledProtocols,
 };
 
@@ -264,16 +266,8 @@ pub struct Config {
     /// tombstones are never deleted — their rows keep a deleted remote
     /// post from being re-imported.
     pub purge_deleted_statuses_days: usize,
-    /// Age in days a finished user backup archive stays downloadable, from
-    /// `BACKUP_VALIDITY_DAYS`.
-    pub backup_validity_days: usize,
-    /// Minimum number of days between two backups of one user, from
-    /// `BACKUP_LIMIT_DAYS`.
-    pub backup_limit_days: usize,
-    /// Whether the backup purge sweep runs at all, from `BACKUP_PURGE`:
-    /// while off the sweep never deletes anything, whatever
-    /// [`backup_validity_days`](Self::backup_validity_days) says.
-    pub backup_purge: Toggle,
+    /// The user-backup settings, from the `BACKUP_*` variables.
+    pub backups: BackupSettings,
     /// Seconds between the heartbeat pings of one streaming socket, from
     /// `STREAMING_PING_INTERVAL_SECS`: [`PING_INTERVAL`] spells the same span
     /// (30, Pleroma's `@tick`), and a test keeps the two agreeing.
@@ -369,4 +363,7 @@ pub struct Config {
     /// The protocols this instance runs, from `PROTOCOLS`, in
     /// [`ProtocolId::ALL`](crate::protocols::ProtocolId::ALL) order.
     pub protocols: EnabledProtocols,
+    /// Where the embedding models' files are, from `WIRED_TEXT_MODEL_DIR` and
+    /// `WIRED_IMAGE_MODEL_DIR`.
+    pub embeddings: EmbeddingsConfig,
 }

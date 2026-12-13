@@ -250,13 +250,27 @@ fn descriptions_document_every_whitelisted_key() {
     let connected = &objects[9];
     assert_eq!(
         connected["children"],
-        json!([{
-            "key": "mode",
-            "type": "string",
-            "description": "off: no Connected feed or trends. passive: rank what federation delivers. crawl: also crawl peers and pull their trends.",
-            "suggestions": ["passive"],
-        }]),
-        "the :connected child"
+        json!([
+            {
+                "key": "mode",
+                "type": "string",
+                "description": "off: no Connected feed or trends. passive: rank what federation delivers. crawl: also crawl peers and pull their trends.",
+                "suggestions": ["passive"],
+            },
+            {
+                "key": "text_embeddings",
+                "type": "boolean",
+                "description": "Rank Connected by what posts say, using the text model in WIRED_TEXT_MODEL_DIR.",
+                "suggestions": [false],
+            },
+            {
+                "key": "image_embeddings",
+                "type": "boolean",
+                "description": "Rank Connected by what post images show, using the image model in WIRED_IMAGE_MODEL_DIR.",
+                "suggestions": [false],
+            },
+        ]),
+        "the :connected children"
     );
     assert!(
         !keys.contains(&":media_proxy") && !keys.contains(&":restrict_unauthenticated"),

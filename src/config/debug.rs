@@ -116,9 +116,7 @@ fn debug_delivery_and_federation<'a, 'b, 'd>(
             "purge_deleted_statuses_days",
             &config.purge_deleted_statuses_days,
         )
-        .field("backup_validity_days", &config.backup_validity_days)
-        .field("backup_limit_days", &config.backup_limit_days)
-        .field("backup_purge", &config.backup_purge)
+        .field("backups", &config.backups)
         .field(
             "streaming_ping_interval_secs",
             &config.streaming_ping_interval_secs,
@@ -145,4 +143,5 @@ fn debug_delivery_and_federation<'a, 'b, 'd>(
         .field("mrf", &config.mrf)
         .field("rate_limit", &config.rate_limit)
         .field("protocols", &config.protocols)
+        .field("embeddings", &config.embeddings)
 }

@@ -19,6 +19,7 @@ use super::{
     federation_types::{FetchSettings, RateLimitConfig, Toggle},
     frontend::{InstanceDocumentSettings, StaticSettings},
     integrations::MediaProxyConfig,
+    jobs::BackupSettings,
     parse::comma_list,
 };
 
@@ -361,6 +362,16 @@ pub(crate) fn test_statics() -> StaticSettings {
             dir: PathBuf::from(DEFAULT_INSTANCE_DOCS_DIR),
             names: comma_list(DEFAULT_INSTANCE_DOCUMENT_NAMES),
         },
+    }
+}
+/// The backup defaults as a [`BackupSettings`], spelled once like
+/// [`test_statics`].
+#[cfg(any(test, feature = "integration-tests"))]
+pub(crate) const fn test_backups() -> BackupSettings {
+    BackupSettings {
+        validity_days: DEFAULT_BACKUP_VALIDITY_DAYS,
+        limit_days: DEFAULT_BACKUP_LIMIT_DAYS,
+        purge: Toggle::new(DEFAULT_BACKUP_PURGE),
     }
 }
 /// The outbound-fetch defaults as a [`FetchSettings`] with the SSRF guard

@@ -24,7 +24,7 @@
 //!   `GET` would — Pleroma's `create` re-renders the list. Before
 //!   recording it enforces Pleroma's `permitted?` gate
 //!   (`lib/pleroma/user/backup.ex`): a newest request younger than
-//!   [`backup_limit_days`](crate::config::Config::backup_limit_days) days
+//!   [`backup_limit_days`](crate::config::BackupSettings::limit_days) days
 //!   is the 400 `Last backup was less than {N} days ago`; a limit of `0`
 //!   disables the rule.
 //!
@@ -111,13 +111,13 @@ async fn list_backups(
 /// request inside the [`backup_limit_days`] window. Any database failure
 /// arrives through `?` as [`AppError::Database`].
 ///
-/// [`backup_limit_days`]: crate::config::Config::backup_limit_days
+/// [`backup_limit_days`]: crate::config::BackupSettings::limit_days
 async fn create_backup(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> AppResult<Json<Vec<Backup>>> {
     auth.require(WRITE_BACKUPS)?;
-    let limit_days = state.config.backup_limit_days;
+    let limit_days = state.config.backups.limit_days;
     if let Some(latest) = backup::latest(&state.db, auth.0.id).await?
         && too_recent(latest.inserted_at, Utc::now(), limit_days)
     {

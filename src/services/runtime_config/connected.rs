@@ -1,5 +1,5 @@
-//! The `:wired` `:connected` entry: how much of the Connected feed runs, and
-//! the check an admin's write must pass.
+//! The `:wired` `:connected` entry: how much of the Connected feed runs, which
+//! embeddings it uses, and the check an admin's write must pass.
 
 use serde_json::Value;
 use sqlx::PgPool;
@@ -64,31 +64,58 @@ impl ConnectedMode {
 pub struct ConnectedSettings {
     /// The instance's mode.
     pub mode: ConnectedMode,
+    /// Whether Connected ranks by what posts say.
+    pub text_embeddings: bool,
+    /// Whether Connected ranks by what post images show.
+    pub image_embeddings: bool,
 }
 
 impl ConnectedSettings {
     /// What applies while nothing is stored.
     pub const DEFAULT: Self = Self {
         mode: ConnectedMode::Passive,
+        text_embeddings: false,
+        image_embeddings: false,
     };
 
-    /// The settings with the stored mode `value`.
-    ///
-    /// An unknown or ill-typed one keeps the default, with a warning.
-    fn with_stored_mode(value: &Value) -> Self {
-        let Some(mode) = value.as_str().and_then(ConnectedMode::parse) else {
-            warn!(
-                setting = "mode",
-                value = %value,
-                "a stored :connected setting is unusable; the default stands"
-            );
-            return Self::DEFAULT;
-        };
-        Self { mode }
+    /// The defaults overlaid with the stored `row`.
+    fn overlaid(row: &Value) -> Self {
+        let default = Self::DEFAULT;
+        Self {
+            mode: field(row, "mode", |value| {
+                value.as_str().and_then(ConnectedMode::parse)
+            })
+            .unwrap_or(default.mode),
+            text_embeddings: field(row, "text_embeddings", Value::as_bool)
+                .unwrap_or(default.text_embeddings),
+            image_embeddings: field(row, "image_embeddings", Value::as_bool)
+                .unwrap_or(default.image_embeddings),
+        }
     }
 }
 
+/// The stored subkey `name` as `read` types it.
+///
+/// `None` when it is absent, or (with a warning) when it is unusable.
+fn field<T, F>(row: &Value, name: &str, read: F) -> Option<T>
+where
+    F: FnOnce(&Value) -> Option<T>,
+{
+    let value = row.get(name)?;
+    let typed = read(value);
+    if typed.is_none() {
+        warn!(
+            setting = name,
+            value = %value,
+            "a stored :connected setting is unusable; the default stands"
+        );
+    }
+    typed
+}
+
 /// The stored `:wired` `:connected` value over the defaults.
+///
+/// A missing or ill-typed field keeps its default.
 ///
 /// # Errors
 ///
@@ -96,10 +123,29 @@ impl ConnectedSettings {
 /// [`AppError::Database`](crate::error::AppError).
 pub async fn connected_settings(db: &PgPool) -> AppResult<ConnectedSettings> {
     let row = stored(db, GROUP_WIRED, KEY_CONNECTED).await?;
-    Ok(row.as_ref().and_then(|value| value.get("mode")).map_or(
-        ConnectedSettings::DEFAULT,
-        ConnectedSettings::with_stored_mode,
-    ))
+    Ok(row
+        .as_ref()
+        .map_or(ConnectedSettings::DEFAULT, ConnectedSettings::overlaid))
+}
+
+/// Checks one stored-form subkey `name` of `:connected`.
+///
+/// # Errors
+///
+/// The message the admin API answers 422 with.
+fn check_setting(name: &str, setting: &Value) -> Result<(), String> {
+    match name {
+        "mode" => setting
+            .as_str()
+            .and_then(ConnectedMode::parse)
+            .map(drop)
+            .ok_or_else(|| "mode must be off, passive or crawl".to_owned()),
+        "text_embeddings" | "image_embeddings" => setting
+            .is_boolean()
+            .then_some(())
+            .ok_or_else(|| format!("{name} must be a boolean")),
+        _ => Err(format!("unknown {KEY_CONNECTED} setting {name}")),
+    }
 }
 
 /// Checks an upsert's wire value for `:connected`; `Ok` for any other key.
@@ -119,15 +165,9 @@ pub(super) fn check_value(key: &str, value: &Value) -> Result<(), String> {
             return Err(format!("{key} takes a keyword list"));
         }
     };
-    for (name, setting) in fields {
-        if name != "mode" {
-            return Err(format!("unknown {key} setting {name}"));
-        }
-        if setting.as_str().and_then(ConnectedMode::parse).is_none() {
-            return Err("mode must be off, passive or crawl".to_owned());
-        }
-    }
-    Ok(())
+    fields
+        .iter()
+        .try_for_each(|(name, setting)| check_setting(name, setting))
 }
 
 #[cfg(test)]
@@ -146,12 +186,7 @@ mod tests {
 
     /// The mode read back after `value` is stored.
     async fn read_back(value: &Value) -> ConnectedMode {
-        let db = crate::test_db::test_db().await.expect("test database slot");
-        let pool = db.pool().clone();
-        write(&pool, GROUP_WIRED, KEY_CONNECTED, value)
-            .await
-            .expect("the row writes");
-        connected_settings(&pool).await.expect("read").mode
+        settings_from(value).await.mode
     }
 
     /// An empty store reads as passive.
@@ -186,6 +221,75 @@ mod tests {
         }
     }
 
+    /// The settings read back after `value` is stored.
+    async fn settings_from(value: &Value) -> ConnectedSettings {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        write(&pool, GROUP_WIRED, KEY_CONNECTED, value)
+            .await
+            .expect("the row writes");
+        connected_settings(&pool).await.expect("read")
+    }
+
+    /// Each embedding switch is off until stored, and stored values are read.
+    #[tokio::test]
+    async fn stored_switches_are_answered() {
+        for (value, text, image) in [
+            (json!({"mode": "crawl"}), false, false),
+            (json!({"text_embeddings": true}), true, false),
+            (json!({"image_embeddings": true}), false, true),
+            (
+                json!({"text_embeddings": true, "image_embeddings": true}),
+                true,
+                true,
+            ),
+        ] {
+            let settings = settings_from(&value).await;
+            assert_eq!(settings.text_embeddings, text, "{value}");
+            assert_eq!(settings.image_embeddings, image, "{value}");
+        }
+    }
+
+    /// An ill-typed field keeps its own default without spoiling the others.
+    #[tokio::test]
+    async fn ill_typed_switches_are_ignored() {
+        let settings = settings_from(
+            &json!({"mode": "crawl", "text_embeddings": "yes", "image_embeddings": true}),
+        )
+        .await;
+        assert_eq!(
+            settings,
+            ConnectedSettings {
+                mode: ConnectedMode::Crawl,
+                text_embeddings: false,
+                image_embeddings: true,
+            }
+        );
+        let other = settings_from(&json!({"mode": 2, "text_embeddings": true})).await;
+        assert_eq!(other.mode, ConnectedMode::Passive, "the default mode");
+        assert!(other.text_embeddings, "the good switch stands");
+    }
+
+    /// Both switches take either boolean in wire form, and nothing else.
+    #[test]
+    fn check_value_judges_the_switches() {
+        for name in ["text_embeddings", "image_embeddings"] {
+            let keyword = format!(":{name}");
+            for flag in [true, false] {
+                let value = json!([{"tuple": [keyword, flag]}]);
+                check_value(KEY_CONNECTED, &value).expect("a boolean");
+            }
+            for wrong in [json!("yes"), json!(1), json!(null)] {
+                let value = json!([{"tuple": [keyword, wrong]}]);
+                assert_eq!(
+                    check_value(KEY_CONNECTED, &value),
+                    Err(format!("{name} must be a boolean")),
+                    "{value}"
+                );
+            }
+        }
+    }
+
     /// Each mode is acceptable in wire form, as are the registry's defaults.
     #[test]
     fn check_value_accepts_every_mode() {
@@ -197,9 +301,14 @@ mod tests {
         let entry = config_registry::find(GROUP_WIRED, KEY_CONNECTED).expect("registered");
         let defaults = (entry.defaults)(&Config::for_tests());
         check_value(KEY_CONNECTED, &defaults).expect("the defaults are acceptable");
+        let fallback = ConnectedSettings::DEFAULT;
         assert_eq!(
             defaults,
-            json!({"mode": ConnectedSettings::DEFAULT.mode.name()}),
+            json!({
+                "mode": fallback.mode.name(),
+                "text_embeddings": fallback.text_embeddings,
+                "image_embeddings": fallback.image_embeddings,
+            }),
             "the registry and the reader agree"
         );
     }
