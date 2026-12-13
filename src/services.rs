@@ -26,8 +26,9 @@
 //! and the expiration jobs, so an expiring post leaves exactly what a
 //! hand-deleted one leaves.
 //!
-//! [`embeddings`] prepares what the embedding models read: the one text per
-//! post composed from everything the post says.
+//! [`embeddings`] prepares what the embedding models read, the one text per
+//! post composed from everything the post says, and runs the text model
+//! that turns texts into vectors.
 //!
 //! [`notify`] is the write side of the notification inbox: the ten tellings
 //! the action hooks and the poll-end sweep land — follow, follow request,
