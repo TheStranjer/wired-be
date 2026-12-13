@@ -1,17 +1,19 @@
 //! The stored ranking a Connected feed is paged from.
 //!
 //! Ranking moves every few seconds, so paging a live ranking would repeat and
-//! skip posts. [`build`] ranks once and stores the ordered ids and their
-//! reasons under a token; [`load`] reads them back for
+//! skip posts. [`build`] ranks once and stores the ordered ids, their reasons
+//! and their details under a token; [`load`] reads them back for
 //! [`SNAPSHOT_TTL_MINUTES`].
 
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tracing::debug;
 use uuid::Uuid;
 
 use super::{
     candidates,
+    features::Features,
     score::{self, Ranked},
 };
 use crate::{
@@ -28,19 +30,35 @@ pub const SNAPSHOT_SIZE: usize = 200;
 pub const SNAPSHOT_TTL_MINUTES: i64 = 15;
 
 /// Stores one ranking.
-const INSERT_SQL: &str = "INSERT INTO connected_snapshots (token, user_id, status_ids, reasons) \
-     VALUES ($1, $2, $3, $4)";
+const INSERT_SQL: &str = "INSERT INTO connected_snapshots \
+     (token, user_id, status_ids, reasons, details) VALUES ($1, $2, $3, $4, $5)";
 
 /// Reads a ranking its owner `$2` made less than `$3` minutes ago.
-const SELECT_SQL: &str = "SELECT status_ids, reasons FROM connected_snapshots \
+const SELECT_SQL: &str = "SELECT status_ids, reasons, details FROM connected_snapshots \
      WHERE token = $1 AND user_id = $2 AND created_at > now() - make_interval(mins => $3::int)";
 
+/// The `status_ids`, `reasons` and `details` of one row.
+type StoredRow = (Vec<Uuid>, serde_json::Value, Option<serde_json::Value>);
+
+/// What one placed post was ranked with, as `details` stores it.
+///
+/// The short field names are the storage format.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+struct PlacedDetails {
+    /// The features.
+    f: Features,
+    /// Whether the post filled an exploration slot.
+    x: bool,
+    /// The score before author diversity.
+    s: f64,
+}
+
 /// One stored ranking.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     /// The name the pages of this ranking are asked for by.
     pub token: Uuid,
-    /// The posts in feed order, each with its reasons.
+    /// The posts in feed order, each with its reasons and details.
     pub ranked: Vec<Ranked>,
 }
 
@@ -48,8 +66,8 @@ pub struct Snapshot {
 ///
 /// # Errors
 ///
-/// Any database failure arrives as [`AppError::Database`], reasons that do not
-/// encode as [`AppError::Internal`].
+/// Any database failure arrives as [`AppError::Database`], reasons or details
+/// that do not encode as [`AppError::Internal`].
 pub async fn build(state: &AppState, viewer: &User) -> AppResult<Snapshot> {
     let weights = connected_weights::get(&state.db, viewer.id).await?;
     let gathered = candidates::load(&state.db, viewer).await?;
@@ -59,11 +77,22 @@ pub async fn build(state: &AppState, viewer: &User) -> AppResult<Snapshot> {
     let reasons: Vec<&[Reason]> = ranked.iter().map(|post| post.reasons.as_slice()).collect();
     let encoded =
         serde_json::to_value(reasons).map_err(|err| AppError::Internal(err.to_string()))?;
+    let details: Vec<PlacedDetails> = ranked
+        .iter()
+        .map(|post| PlacedDetails {
+            f: post.features,
+            x: post.is_exploration,
+            s: post.score,
+        })
+        .collect();
+    let encoded_details =
+        serde_json::to_value(details).map_err(|err| AppError::Internal(err.to_string()))?;
     sqlx::query(INSERT_SQL)
         .bind(token)
         .bind(viewer.id)
         .bind(&status_ids)
         .bind(encoded)
+        .bind(encoded_details)
         .execute(&state.db)
         .await
         .map(drop)?;
@@ -80,27 +109,56 @@ pub async fn build(state: &AppState, viewer: &User) -> AppResult<Snapshot> {
 ///
 /// # Errors
 ///
-/// Any database failure arrives as [`AppError::Database`], stored reasons that
-/// do not decode as [`AppError::Internal`].
+/// Any database failure arrives as [`AppError::Database`], stored reasons or
+/// details that do not decode as [`AppError::Internal`].
 pub async fn load(pool: &PgPool, viewer_id: Uuid, token: Uuid) -> AppResult<Option<Snapshot>> {
-    let row: Option<(Vec<Uuid>, serde_json::Value)> = sqlx::query_as(SELECT_SQL)
+    let row: Option<StoredRow> = sqlx::query_as(SELECT_SQL)
         .bind(token)
         .bind(viewer_id)
         .bind(SNAPSHOT_TTL_MINUTES)
         .fetch_optional(pool)
         .await?;
-    let Some((status_ids, encoded)) = row else {
+    let Some((status_ids, encoded, encoded_details)) = row else {
         debug!(viewer = %viewer_id, "snapshot expired");
         return Ok(None);
     };
     let decoded: Vec<Vec<Reason>> = serde_json::from_value(encoded)
         .map_err(|err| AppError::Internal(format!("snapshot reasons do not decode: {err}")))?;
+    let details = decode_details(encoded_details, status_ids.len())?;
     let ranked = status_ids
         .into_iter()
         .zip(decoded)
-        .map(|(status_id, reasons)| Ranked { status_id, reasons })
+        .zip(details)
+        .map(|((status_id, reasons), placed)| Ranked {
+            status_id,
+            reasons,
+            features: placed.f,
+            is_exploration: placed.x,
+            score: placed.s,
+        })
         .collect();
     Ok(Some(Snapshot { token, ranked }))
+}
+
+/// The stored details of `posts` posts, or blank ones when the row has none that fit.
+///
+/// # Errors
+///
+/// Stored details of another shape arrive as [`AppError::Internal`].
+fn decode_details(
+    encoded: Option<serde_json::Value>,
+    posts: usize,
+) -> AppResult<Vec<PlacedDetails>> {
+    let stored: Vec<PlacedDetails> = encoded
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|err| AppError::Internal(format!("snapshot details do not decode: {err}")))?
+        .unwrap_or_default();
+    Ok(if stored.len() == posts {
+        stored
+    } else {
+        vec![PlacedDetails::default(); posts]
+    })
 }
 
 #[cfg(test)]
@@ -158,10 +216,98 @@ mod tests {
             Some(&Reason::Followed),
             "the followed author's post says so first"
         );
-        let loaded = load(&pool, alice.id, built.token)
+        let loaded = read(&pool, &alice, built.token)
             .await
-            .expect("the snapshot loads");
-        assert_eq!(loaded, Some(built), "the row holds what was ranked");
+            .expect("the snapshot is there");
+        assert_eq!(loaded.token, built.token, "the same snapshot");
+        assert_eq!(loaded.ranked.len(), built.ranked.len(), "every post");
+        for (stored, ranked) in loaded.ranked.iter().zip(&built.ranked) {
+            assert_same(stored, ranked);
+        }
+        let followed_flag = loaded
+            .ranked
+            .first()
+            .and_then(|placed| placed.features.get(6))
+            .copied();
+        assert!(
+            followed_flag.is_some_and(|flag| (flag - 1.0).abs() < 1e-9),
+            "the followed flag is stored"
+        );
+    }
+
+    /// Asserts that `stored` holds what was `ranked`, floats within rounding.
+    fn assert_same(stored: &Ranked, ranked: &Ranked) {
+        assert_eq!(stored.status_id, ranked.status_id, "the post");
+        assert_eq!(stored.reasons, ranked.reasons, "its reasons");
+        assert_eq!(stored.is_exploration, ranked.is_exploration, "its slot");
+        assert!((stored.score - ranked.score).abs() < 1e-9, "its score");
+        assert!(
+            stored
+                .features
+                .iter()
+                .zip(ranked.features)
+                .all(|(own, built)| (own - built).abs() < 1e-9),
+            "its features: {:?}",
+            stored.features
+        );
+    }
+
+    /// A row without details, or with too few, loads with blank ones.
+    #[tokio::test]
+    async fn load_blanks_missing_or_mismatched_details() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let alice = local_user(&pool, "alice").await;
+        let bob = local_user(&pool, "bob").await;
+        let posted = post(&pool, &bob, "from bob").await;
+        let built = build(&app_state(&pool), &alice)
+            .await
+            .expect("the snapshot builds");
+        let order: Vec<Uuid> = built.ranked.iter().map(|placed| placed.status_id).collect();
+        assert_eq!(order, vec![posted], "one post ranked");
+
+        for change in [
+            "UPDATE connected_snapshots SET details = NULL",
+            "UPDATE connected_snapshots SET details = '[]'::jsonb",
+        ] {
+            sqlx::query(change)
+                .execute(&pool)
+                .await
+                .map(drop)
+                .expect("the row changes");
+
+            let loaded = read(&pool, &alice, built.token)
+                .await
+                .expect("the snapshot is there");
+
+            let placed = loaded.ranked.first().expect("the post pages still");
+            assert!(placed.features.iter().all(|v| v.abs() < 1e-9), "{change}");
+            assert!(!placed.is_exploration, "{change}");
+            assert!(placed.score.abs() < 1e-9, "{change}");
+        }
+    }
+
+    /// Stored details of another shape are a server error.
+    #[tokio::test]
+    async fn load_fails_on_undecodable_details() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let alice = local_user(&pool, "alice").await;
+        let built = build(&app_state(&pool), &alice)
+            .await
+            .expect("the snapshot builds");
+        sqlx::query("UPDATE connected_snapshots SET details = '{}'::jsonb")
+            .execute(&pool)
+            .await
+            .map(drop)
+            .expect("the row changes");
+
+        let outcome = load(&pool, alice.id, built.token).await;
+
+        assert!(
+            matches!(outcome, Err(AppError::Internal(_))),
+            "an internal error"
+        );
     }
 
     /// What `viewer` reads under `token`.
