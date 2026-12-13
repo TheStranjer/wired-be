@@ -14,10 +14,11 @@ use crate::{
         connected_show_less,
         favourite::favourite,
         job::{NewJob, enqueue},
-        status::{self, NewStatus, Status},
+        status::{self, NewStatus, Status, Visibility},
+        status_embedding::{self, EmbeddingKind},
         user::User,
     },
-    test_fixtures::local_user,
+    test_fixtures::{local_user, remote_user},
     test_support::{app_state, broken_state},
     util::id::new_id,
 };
@@ -202,6 +203,90 @@ async fn affinity_days_past_90_go() {
             .expect("the ages read");
         assert_eq!(ages, [89], "only the day inside the window stays");
     }
+}
+
+/// The statuses that have a vector, oldest id first.
+async fn embedded(pool: &PgPool) -> Vec<Uuid> {
+    sqlx::query_scalar("SELECT status_id FROM status_embeddings ORDER BY status_id")
+        .fetch_all(pool)
+        .await
+        .expect("the vectors read")
+}
+
+/// A vector stays while its post is ranked or lately engaged with locally.
+#[tokio::test]
+async fn embeddings_of_forgotten_posts_go() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = local_user(&pool, "alice").await;
+    let bob = local_user(&pool, "bob").await;
+    let carol = remote_user(&pool, "carol").await;
+    let forgotten = post(&pool, &bob, "forgotten").await;
+    let ranked_post = post(&pool, &bob, "ranked").await;
+    let liked = post(&pool, &bob, "liked").await;
+    let liked_long_ago = post(&pool, &bob, "liked long ago").await;
+    let liked_elsewhere = post(&pool, &bob, "liked elsewhere").await;
+    let boosted = post(&pool, &bob, "boosted").await;
+    let answered = post(&pool, &bob, "answered").await;
+    let all = [
+        &forgotten,
+        &ranked_post,
+        &liked,
+        &liked_long_ago,
+        &liked_elsewhere,
+        &boosted,
+        &answered,
+    ];
+    let vectors: Vec<(Uuid, Vec<f32>)> = all.iter().map(|status| (status.id, vec![1.0])).collect();
+    let written = status_embedding::upsert(&pool, EmbeddingKind::Text, "model", &vectors)
+        .await
+        .expect("the vectors store");
+    assert_eq!(written, 7, "one vector per post");
+    for (reader, status) in [
+        (&alice, &liked),
+        (&alice, &liked_long_ago),
+        (&carol, &liked_elsewhere),
+    ] {
+        let stored = favourite(&pool, TEST_BASE_URL, reader.id, status.id)
+            .await
+            .expect("the favourite stores");
+        assert!(stored.is_some(), "the favourite is new");
+    }
+    sqlx::query(
+        "UPDATE favourites SET inserted_at = now() - interval '31 days' WHERE status_id = $1",
+    )
+    .bind(liked_long_ago.id)
+    .execute(&pool)
+    .await
+    .map(drop)
+    .expect("the favourite back-dates");
+    let (_reblog, created) =
+        status::create_reblog(&pool, TEST_BASE_URL, &alice, &boosted, Visibility::Public)
+            .await
+            .expect("the reblog stores");
+    assert!(created, "a new reblog");
+    let reply = NewStatus {
+        in_reply_to_id: Some(answered.id),
+        ..NewStatus::local(&alice, "yes")
+    };
+    let _reply: Status = status::insert(&pool, TEST_BASE_URL, &reply)
+        .await
+        .expect("the reply inserts");
+    sqlx::query("DELETE FROM post_rank_base WHERE status_id <> $1")
+        .bind(ranked_post.id)
+        .execute(&pool)
+        .await
+        .map(drop)
+        .expect("the rank rows go");
+
+    let deleted = prune_in_batches(&app_state(&pool), 2)
+        .await
+        .expect("the prune runs");
+
+    assert_eq!(deleted, 3, "three vectors, over two batches");
+    let mut kept = vec![ranked_post.id, liked.id, boosted.id, answered.id];
+    kept.sort_unstable();
+    assert_eq!(embedded(&pool).await, kept, "ranked or engaged");
 }
 
 /// A full batch is followed by another until one comes up short.

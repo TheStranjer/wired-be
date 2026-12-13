@@ -8,7 +8,9 @@
 //! are stored by [`crate::models::status_embedding`], filled by the
 //! [`connected.embed_text`](crate::jobs::connected_embed_text) and
 //! [`connected.embed_images`](crate::jobs::connected_embed_images) jobs, and
-//! [`memory`] tells what a run of them cost.
+//! [`memory`] tells what a run of them cost. [`vector`] is the arithmetic the
+//! [`connected.profiles`](crate::jobs::connected_profiles) job averages them
+//! with.
 //!
 //! Models are loaded from directories the admin provides and are never
 //! downloaded. Loading reads the whole weights file into memory, because
@@ -23,3 +25,4 @@ pub mod post_text;
 #[cfg(test)]
 pub mod test_support;
 pub mod text;
+pub mod vector;

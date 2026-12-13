@@ -58,6 +58,7 @@ pub mod instance_policy_domain;
 pub mod instance_rule;
 pub mod instance_secret;
 pub mod instance_setting;
+pub mod interest_profile;
 pub mod invite_token;
 pub mod job;
 pub mod link_card;
