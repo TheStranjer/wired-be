@@ -36,6 +36,7 @@ use crate::{
     services::{
         filter::{self, FilterContext},
         render_status::{ViewerMode, render_statuses},
+        runtime_config::connected_settings,
     },
     state::AppState,
 };
@@ -188,6 +189,8 @@ pub(super) fn router() -> Router<AppState> {
 /// An anonymous reader also loses what `RESTRICT_UNAUTHENTICATED` keeps from
 /// them, as on every other anonymous status listing.
 ///
+/// Answers an empty list while the Connected mode is off.
+///
 /// # Errors
 ///
 /// [`AppError::Unauthorized`] for a presented token that does not resolve;
@@ -200,6 +203,9 @@ async fn trending_statuses(
     OriginalUri(uri): OriginalUri,
 ) -> AppResult<(HeaderMap, Json<Vec<StatusEntity>>)> {
     auth.require_user_scope(READ_STATUSES)?;
+    if !connected_settings(&state.db).await?.mode.is_on() {
+        return Ok((HeaderMap::new(), Json(Vec::new())));
+    }
     let page = Page::from_query(uri.query(), STATUSES_SIZES)?;
     let ids = page.ids(&state.db, STATUSES_SQL).await?;
     let headers = page.headers(&state.config.base_url, uri.path(), ids.len())?;
@@ -218,6 +224,8 @@ async fn trending_statuses(
 /// Each tag carries its seven-day `history`, and `following` when the request
 /// was made by a user.
 ///
+/// Answers an empty list while the Connected mode is off.
+///
 /// # Errors
 ///
 /// [`AppError::Unauthorized`] for a presented token that does not resolve;
@@ -230,6 +238,9 @@ async fn trending_tags(
     OriginalUri(uri): OriginalUri,
 ) -> AppResult<(HeaderMap, Json<Vec<Tag>>)> {
     auth.require_user_scope(READ)?;
+    if !connected_settings(&state.db).await?.mode.is_on() {
+        return Ok((HeaderMap::new(), Json(Vec::new())));
+    }
     let page = Page::from_query(uri.query(), TAGS_SIZES)?;
     let ids = page.ids(&state.db, TAGS_SQL).await?;
     let headers = page.headers(&state.config.base_url, uri.path(), ids.len())?;

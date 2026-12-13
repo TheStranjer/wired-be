@@ -27,6 +27,7 @@ use crate::{
         },
         filter::{self, FilterContext},
         render_status::{ViewerMode, render_statuses},
+        runtime_config::connected_settings,
     },
     state::AppState,
     util::id::parse_id,
@@ -146,6 +147,8 @@ fn attach_reasons(entities: &mut [StatusEntity], page: &[Ranked]) {
 ///
 /// The `Link` header has only a `next`, while ranked posts remain.
 ///
+/// Answers an empty list while the Connected mode is off.
+///
 /// # Errors
 ///
 /// [`AppError::Forbidden`] without `read:statuses`,
@@ -157,6 +160,9 @@ pub(super) async fn connected_timeline(
     OriginalUri(uri): OriginalUri,
 ) -> AppResult<(HeaderMap, Json<Vec<StatusEntity>>)> {
     auth.require(READ_STATUSES)?;
+    if !connected_settings(&state.db).await?.mode.is_on() {
+        return Ok((HeaderMap::new(), Json(Vec::new())));
+    }
     let request = PageRequest::parse(uri.query())?;
     let snapshot = snapshot_for(&state, &auth.0, request.token).await?;
     let end = request
