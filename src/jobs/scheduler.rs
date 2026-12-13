@@ -13,8 +13,9 @@
 //! received-activity-ledger prune, the daily backup-expiry purge, the daily
 //! remote-account count refresh sweep, the five-minute Connected peer crawl,
 //! the fifteen-minute Connected trend pull, the daily Connected frontier seed
-//! the hourly Connected prune and the hourly Connected discovery prune; later
-//! tickets append one line per entry),
+//! the hourly Connected prune, the hourly Connected discovery prune and the
+//! five-minute Connected text embeddings; later tickets append one line per
+//! entry),
 //! and [`run`] ticks every
 //! ten seconds, enqueueing each registry job with the
 //! `unique_key` `periodic:<kind>:<bucket>` — where [`bucket`] is
@@ -62,7 +63,7 @@ pub struct PeriodicJob {
 }
 
 /// The Connected feed's recurring jobs, all on the low-priority lane.
-const CONNECTED_JOBS: [PeriodicJob; 6] = [
+const CONNECTED_JOBS: [PeriodicJob; 7] = [
     PeriodicJob {
         kind: super::connected_crawl::KIND_CRAWL,
         queue: super::QUEUE_CONNECTED,
@@ -92,6 +93,11 @@ const CONNECTED_JOBS: [PeriodicJob; 6] = [
         kind: super::connected_discovery_prune::KIND_DISCOVERY_PRUNE,
         queue: super::QUEUE_CONNECTED,
         every: Duration::from_hours(1),
+    },
+    PeriodicJob {
+        kind: super::connected_embed_text::KIND_EMBED_TEXT,
+        queue: super::QUEUE_CONNECTED,
+        every: Duration::from_secs(300),
     },
 ];
 
@@ -181,9 +187,11 @@ const CONNECTED_JOBS: [PeriodicJob; 6] = [
 /// fifteen, the daily frontier seed
 /// ([`connected.seed_peers`](super::connected_crawl::KIND_SEED)), the hourly
 /// prune of the feed's expired rows
-/// ([`connected.prune`](super::connected_prune::KIND_PRUNE)) and the hourly
+/// ([`connected.prune`](super::connected_prune::KIND_PRUNE)), the hourly
 /// prune of untouched discovery posts
-/// ([`connected.discovery_prune`](super::connected_discovery_prune::KIND_DISCOVERY_PRUNE)).
+/// ([`connected.discovery_prune`](super::connected_discovery_prune::KIND_DISCOVERY_PRUNE))
+/// and, every five minutes, the text vectors of ranked and engaged posts
+/// ([`connected.embed_text`](super::connected_embed_text::KIND_EMBED_TEXT)).
 #[must_use]
 pub fn periodic_jobs() -> Vec<PeriodicJob> {
     let mut jobs = vec![
