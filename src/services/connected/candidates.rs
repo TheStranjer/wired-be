@@ -9,10 +9,17 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
+use tracing::debug;
 use uuid::Uuid;
 
 use super::score::{Candidate, Reach};
-use crate::{error::AppResult, models::user::User};
+use crate::{
+    error::AppResult,
+    models::{
+        connected_preferences::{self, effective_languages},
+        user::User,
+    },
+};
 
 /// How many hot posts the pool takes.
 pub const HOT_POOL: i64 = 500;
@@ -23,7 +30,11 @@ pub const NEW_AUTHOR_FOLLOWERS: i32 = 25;
 /// Tag points a followed hashtag adds.
 pub const FOLLOWED_TAG_POINTS: f64 = 5.0;
 
-/// The pool: hot and followed posts the viewer `$1` may see (`$2`, `$3` are their sizes).
+/// The pool: hot and followed posts the viewer `$1` may see.
+///
+/// `$2` and `$3` are the sizes of the hot and followed halves. `$4` is the
+/// primary language subtags to keep, `NULL` to keep every language; a post
+/// with no language is always kept.
 const POOL_SQL: &str = "WITH hot AS (
     SELECT r.status_id FROM post_rank_base r
      WHERE r.posted_at > now() - interval '48 hours'
@@ -45,6 +56,9 @@ SELECT r.status_id, r.author_id, r.posted_at, r.likes, r.reactions, r.boosts,
   JOIN users u ON u.id = r.author_id AND u.is_active
  WHERE r.status_id IN (SELECT status_id FROM hot UNION SELECT status_id FROM followed)
    AND r.author_id <> $1
+   AND ($4::text[] IS NULL
+        OR s.language IS NULL
+        OR lower(split_part(s.language, '-', 1)) = ANY($4::text[]))
    AND NOT EXISTS (SELECT 1 FROM blocks b
                     WHERE (b.blocker_id = $1 AND b.blocked_id = r.author_id)
                        OR (b.blocker_id = r.author_id AND b.blocked_id = $1))
@@ -214,7 +228,15 @@ impl Signals {
 /// Any database failure (connection, encoding) arrives as
 /// [`AppError::Database`](crate::error::AppError).
 pub async fn load(pool: &PgPool, viewer: &User) -> AppResult<Vec<Candidate>> {
-    let rows = pool_rows(pool, viewer.id, HOT_POOL, FOLLOWED_POOL).await?;
+    let languages = kept_languages(pool, viewer).await?;
+    let rows = pool_rows(
+        pool,
+        viewer.id,
+        HOT_POOL,
+        FOLLOWED_POOL,
+        languages.as_deref(),
+    )
+    .await?;
     let status_ids: Vec<Uuid> = rows.iter().map(|row| row.status_id).collect();
     let author_ids: Vec<Uuid> = rows
         .iter()
@@ -233,17 +255,34 @@ pub async fn load(pool: &PgPool, viewer: &User) -> AppResult<Vec<Candidate>> {
     Ok(rows.into_iter().map(|row| signals.candidate(row)).collect())
 }
 
+/// The languages the pool keeps for `viewer`, `None` when their filter is off.
+async fn kept_languages(pool: &PgPool, viewer: &User) -> AppResult<Option<Vec<String>>> {
+    let prefs = connected_preferences::get(pool, viewer.id).await?;
+    let languages: Option<Vec<String>> = prefs
+        .language_filter
+        .then(|| effective_languages(&prefs, viewer));
+    let kept = languages
+        .as_ref()
+        .map_or_else(|| "filter off".to_owned(), |list| list.len().to_string());
+    debug!(languages = %kept, "connected language filter");
+    Ok(languages)
+}
+
 /// The visible posts among the `hot` hottest and the `followed` newest followed ones.
+///
+/// `languages` keeps only posts in those languages (or in none); `None` keeps all.
 async fn pool_rows(
     pool: &PgPool,
     viewer_id: Uuid,
     hot: i64,
     followed: i64,
+    languages: Option<&[String]>,
 ) -> AppResult<Vec<PoolRow>> {
     let rows = sqlx::query_as::<_, PoolRow>(POOL_SQL)
         .bind(viewer_id)
         .bind(hot)
         .bind(followed)
+        .bind(languages)
         .fetch_all(pool)
         .await?;
     Ok(rows)

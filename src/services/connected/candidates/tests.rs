@@ -9,7 +9,9 @@ use super::*;
 use crate::{
     config::TEST_BASE_URL,
     models::{
-        affinity, block, connected_show_less, domain_block,
+        affinity, block,
+        connected_preferences::{self, ConnectedPreferences},
+        connected_show_less, domain_block,
         emoji_reaction::{NewReaction, react},
         favourite::favourite,
         follow::follow,
@@ -207,7 +209,7 @@ async fn the_followed_half_adds_followed_posts() {
     let from_bob = post(&pool, &bob, "followed").await;
     let _from_carol = post(&pool, &carol, "stranger").await;
 
-    let rows = pool_rows(&pool, alice.id, 0, FOLLOWED_POOL)
+    let rows = pool_rows(&pool, alice.id, 0, FOLLOWED_POOL, None)
         .await
         .expect("the pool reads");
 
@@ -571,6 +573,99 @@ async fn reach_is_followed_two_hop_or_outside() {
     ] {
         assert_eq!(find(&candidates, status).reach, reach, "the reach");
     }
+}
+
+/// One post in each of `en`, `en-GB`, `ja` and no language, and a viewer who posts in `en`.
+struct Polyglot {
+    /// The viewer.
+    viewer: User,
+    /// The post in `en`.
+    english: Status,
+    /// The post in `en-GB`.
+    british: Status,
+    /// The post in `ja`.
+    japanese: Status,
+    /// The post with no language.
+    unmarked: Status,
+}
+
+/// Stores the [`Polyglot`] fixture.
+async fn polyglot(pool: &PgPool) -> Polyglot {
+    let mut viewer = local_user(pool, "alice").await;
+    viewer.language = Some("en".to_owned());
+    let bob = local_user(pool, "bob").await;
+    let in_language = |language: &str| NewStatus {
+        language: Some(language.to_owned()),
+        ..NewStatus::local(&bob, language)
+    };
+    Polyglot {
+        english: store(pool, &in_language("en")).await,
+        british: store(pool, &in_language("en-GB")).await,
+        japanese: store(pool, &in_language("ja")).await,
+        unmarked: post(pool, &bob, "no language").await,
+        viewer,
+    }
+}
+
+/// Without a preferences row the posting language is kept, by primary subtag.
+#[tokio::test]
+async fn the_language_filter_keeps_the_readers_languages() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let world = polyglot(&pool).await;
+
+    assert_eq!(
+        pooled(&pool, &world.viewer).await,
+        ids(&[&world.english, &world.british, &world.unmarked]),
+        "everything but the Japanese post"
+    );
+}
+
+/// A stored list is kept instead of the posting language.
+#[tokio::test]
+async fn a_chosen_list_replaces_the_posting_language() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let world = polyglot(&pool).await;
+    let prefs = ConnectedPreferences {
+        languages: vec!["ja".to_owned()],
+        ..ConnectedPreferences::DEFAULT
+    };
+    connected_preferences::put(&pool, world.viewer.id, &prefs)
+        .await
+        .expect("the preferences store");
+
+    assert_eq!(
+        pooled(&pool, &world.viewer).await,
+        ids(&[&world.japanese, &world.unmarked]),
+        "the Japanese post and the unmarked one"
+    );
+}
+
+/// With the filter off every language is a candidate.
+#[tokio::test]
+async fn the_filter_can_be_switched_off() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let world = polyglot(&pool).await;
+    let prefs = ConnectedPreferences {
+        language_filter: false,
+        ..ConnectedPreferences::DEFAULT
+    };
+    connected_preferences::put(&pool, world.viewer.id, &prefs)
+        .await
+        .expect("the preferences store");
+
+    assert_eq!(
+        pooled(&pool, &world.viewer).await,
+        ids(&[
+            &world.english,
+            &world.british,
+            &world.japanese,
+            &world.unmarked
+        ]),
+        "all four posts"
+    );
 }
 
 /// The home server's follower count decides when there is one.
