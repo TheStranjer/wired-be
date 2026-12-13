@@ -23,6 +23,8 @@ pub mod backups;
 pub mod connected_backfill;
 pub mod connected_crawl;
 pub mod connected_discovery_prune;
+mod connected_embed_common;
+pub mod connected_embed_images;
 pub mod connected_embed_text;
 pub mod connected_mode_cleanup;
 pub mod connected_prune;
