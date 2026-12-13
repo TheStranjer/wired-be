@@ -17,7 +17,7 @@ use crate::{
 #[tokio::test]
 async fn a_favourited_post_survives() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let alice = local_user(&pool, "alice").await;
     let post = discovery_post(&pool, 49).await;
     let _liked = favourite(&pool, TEST_BASE_URL, alice.id, post.id)
@@ -31,7 +31,7 @@ async fn a_favourited_post_survives() {
 #[tokio::test]
 async fn a_reacted_post_survives() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let alice = local_user(&pool, "alice").await;
     let post = discovery_post(&pool, 49).await;
     let reaction = NewReaction {
@@ -51,7 +51,7 @@ async fn a_reacted_post_survives() {
 #[tokio::test]
 async fn a_bookmarked_post_survives() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let alice = local_user(&pool, "alice").await;
     let post = discovery_post(&pool, 49).await;
     let _filed = bookmark::add(&pool, alice.id, post.id, None)
@@ -65,7 +65,7 @@ async fn a_bookmarked_post_survives() {
 #[tokio::test]
 async fn a_voted_poll_survives() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let alice = local_user(&pool, "alice").await;
     let post = discovery_post(&pool, 49).await;
     let params = PollParams {
@@ -93,7 +93,7 @@ async fn a_voted_poll_survives() {
 #[tokio::test]
 async fn a_replied_to_post_survives() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let alice = local_user(&pool, "alice").await;
     let post = discovery_post(&pool, 49).await;
     let reply = status::insert(
@@ -115,7 +115,7 @@ async fn a_replied_to_post_survives() {
 #[tokio::test]
 async fn a_reblogged_post_survives() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let alice = local_user(&pool, "alice").await;
     let post = discovery_post(&pool, 49).await;
     let (boost, _created) =
@@ -131,7 +131,7 @@ async fn a_reblogged_post_survives() {
 #[tokio::test]
 async fn a_quoted_post_survives() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let alice = local_user(&pool, "alice").await;
     let post = discovery_post(&pool, 49).await;
     let _quoting = status::insert(
@@ -152,7 +152,7 @@ async fn a_quoted_post_survives() {
 #[tokio::test]
 async fn a_post_whose_author_is_followed_survives() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let alice = local_user(&pool, "alice").await;
     let post = discovery_post(&pool, 49).await;
     let author = account(&pool, post.user_id).await;
@@ -167,7 +167,7 @@ async fn a_post_whose_author_is_followed_survives() {
 #[tokio::test]
 async fn a_post_named_by_a_notification_survives() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let alice = local_user(&pool, "alice").await;
     let post = discovery_post(&pool, 49).await;
     let _told = notification::create(
@@ -193,7 +193,7 @@ async fn a_post_named_by_a_notification_survives() {
 #[tokio::test]
 async fn a_delivered_post_survives() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let post = discovery_post(&pool, 49).await;
     let author = account(&pool, post.user_id).await;
     let object = json!({

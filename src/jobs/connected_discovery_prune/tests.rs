@@ -21,9 +21,10 @@ use crate::{
         user::{self, User},
     },
     services::{
-        config_registry::{GROUP_WIRED, KEY_PEER_CRAWL},
+        config_registry::{GROUP_WIRED, KEY_CONNECTED},
         runtime_config,
     },
+    test_db::TestDb,
     test_fixtures::{local_user, remote_user},
     test_support::{app_state, broken_state},
     util::id::new_id,
@@ -33,6 +34,20 @@ mod touches;
 
 /// The media proxy ledger's row limit in these tests.
 const LEDGER_LIMIT: usize = 100;
+
+/// Stores `mode` as the `:connected` mode.
+async fn set_mode(pool: &PgPool, mode: &str) {
+    runtime_config::write(pool, GROUP_WIRED, KEY_CONNECTED, &json!({"mode": mode}))
+        .await
+        .expect("the mode is stored");
+}
+
+/// The pool of `db`, with the instance in crawl mode.
+async fn crawling_pool(db: &TestDb) -> PgPool {
+    let pool = db.pool().clone();
+    set_mode(&pool, "crawl").await;
+    pool
+}
 
 /// A remote public post of a fresh author with media and a tag, not yet marked.
 async fn remote_post(pool: &PgPool) -> Status {
@@ -137,7 +152,7 @@ async fn assert_survives(pool: &PgPool, id: Uuid) {
 #[tokio::test]
 async fn an_untouched_discovery_post_is_pruned_after_48_hours() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let post = discovery_post(&pool, 49).await;
     let dependents = [
         "SELECT count(*) FROM post_rank_base WHERE status_id = $1",
@@ -177,7 +192,7 @@ async fn an_untouched_discovery_post_is_pruned_after_48_hours() {
 #[tokio::test]
 async fn a_pruned_post_steps_its_targets_counts_down() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let target = remote_post(&pool).await;
     let answer = status::insert(
         &pool,
@@ -205,7 +220,7 @@ async fn a_pruned_post_steps_its_targets_counts_down() {
 #[tokio::test]
 async fn a_young_discovery_post_stays() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let post = discovery_post(&pool, 47).await;
 
     assert_survives(&pool, post.id).await;
@@ -215,7 +230,7 @@ async fn a_young_discovery_post_stays() {
 #[tokio::test]
 async fn an_ordinary_remote_post_is_never_pruned() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let post = remote_post(&pool).await;
     sqlx::query("UPDATE statuses SET inserted_at = now() - interval '100 days'")
         .execute(&pool)
@@ -230,7 +245,7 @@ async fn an_ordinary_remote_post_is_never_pruned() {
 #[tokio::test]
 async fn a_remote_reply_to_a_pruned_post_keeps_existing() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let post = discovery_post(&pool, 49).await;
     let erin = remote_user(&pool, "erin").await;
     let reply = status::insert(
@@ -261,7 +276,7 @@ async fn a_remote_reply_to_a_pruned_post_keeps_existing() {
 #[tokio::test]
 async fn a_busy_server_prunes_nothing() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let post = discovery_post(&pool, 49).await;
     let jobs: Vec<NewJob<'_>> = std::iter::repeat_with(|| NewJob {
         queue: QUEUE_DEFAULT,
@@ -279,29 +294,25 @@ async fn a_busy_server_prunes_nothing() {
     assert_survives(&pool, post.id).await;
 }
 
-/// A disabled crawl keeps what was pulled.
+/// Outside crawl mode, the unset default included, nothing is deleted.
 #[tokio::test]
-async fn a_disabled_crawl_prunes_nothing() {
+async fn outside_crawl_mode_nothing_is_pruned() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let pool = db.pool().clone();
     let post = discovery_post(&pool, 49).await;
-    runtime_config::write(
-        &pool,
-        GROUP_WIRED,
-        KEY_PEER_CRAWL,
-        &json!({"enabled": false}),
-    )
-    .await
-    .expect("the setting is stored");
 
     assert_survives(&pool, post.id).await;
+    for mode in ["off", "passive"] {
+        set_mode(&pool, mode).await;
+        assert_survives(&pool, post.id).await;
+    }
 }
 
 /// A full batch is followed by another until one comes up short.
 #[tokio::test]
 async fn batches_repeat_until_done() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     for _ in 0..5 {
         let _post = discovery_post(&pool, 49).await;
     }
@@ -317,7 +328,7 @@ async fn batches_repeat_until_done() {
 #[tokio::test]
 async fn nothing_is_federated() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let _post = discovery_post(&pool, 49).await;
 
     assert_eq!(run(&pool).await, 1, "one post is due");
@@ -335,7 +346,7 @@ async fn nothing_is_federated() {
 #[tokio::test]
 async fn an_interacted_post_outlives_every_connected_job() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let alice = local_user(&pool, "alice").await;
     let post = discovery_post(&pool, 0).await;
     let _liked = favourite(&pool, TEST_BASE_URL, alice.id, post.id)
@@ -381,7 +392,7 @@ async fn an_interacted_post_outlives_every_connected_job() {
 #[tokio::test]
 async fn handle_discovery_prune_runs_and_retries() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let post = discovery_post(&pool, 49).await;
     let attempt = AttemptInfo {
         attempts: 1,

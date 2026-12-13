@@ -169,7 +169,9 @@ cite these decisions by number.
     `Audio`: `{"type": "Application", "name": ...}`.
 
     `wired:peer_crawl` says this backend has the Connected feed's peer crawl
-    settings: admin config group `:wired`, key `:peer_crawl`.
+    settings: admin config group `:wired`, key `:peer_crawl`. Whether the
+    crawl runs is the `mode` of key `:connected` (`off`, `passive`, the
+    default, or `crawl`).
 
     `wired:connected_timeline` says `GET /api/v1/wired/timelines/connected`
     serves the ranked Connected feed. It ranks once, keeps the order for 15

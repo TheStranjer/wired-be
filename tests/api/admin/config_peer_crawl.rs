@@ -95,7 +95,7 @@ async fn an_out_of_range_value_is_422() {
     assert_eq!(rows.json_value()["configs"], json!([]), "nothing written");
 }
 
-/// The descriptions payload documents the six children with their types.
+/// The descriptions payload documents the five children with their types.
 #[tokio::test]
 async fn descriptions_document_peer_crawl() {
     let db = common::test_db().await;
@@ -131,14 +131,13 @@ async fn descriptions_document_peer_crawl() {
     assert_eq!(
         children,
         vec![
-            ("enabled", "boolean"),
             ("hourly_budget", "integer"),
             ("frontier_cap", "integer"),
             ("trend_fetch_top_n", "integer"),
             ("refresh_hourly_budget", "integer"),
             ("refresh_sample_ratio", "float"),
         ],
-        "the six settings and their types"
+        "the five settings and their types"
     );
 }
 
@@ -150,7 +149,7 @@ async fn a_moderator_cannot_write_it() {
     let app = common::test_app(pool.clone());
     let (_, token) = moderator(&pool, "crawlmod", "admin:write:config").await;
 
-    let refused = post_configs(&app, &token, peer_crawl_item(":enabled", &json!(false))).await;
+    let refused = post_configs(&app, &token, peer_crawl_item(":hourly_budget", &json!(0))).await;
     common::assert_answer(&refused, StatusCode::FORBIDDEN, "a moderator");
     common::assert_error(&refused, NOT_ADMIN, "the role is named");
 }

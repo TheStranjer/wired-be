@@ -26,7 +26,7 @@ use crate::{
         user::{self, NewUser, User},
     },
     services::{
-        config_registry::{GROUP_WIRED, KEY_PEER_CRAWL},
+        config_registry::{GROUP_WIRED, KEY_CONNECTED, KEY_PEER_CRAWL},
         runtime_config,
     },
     test_server::{bind, origin, spawn},
@@ -156,7 +156,7 @@ struct Rig {
 }
 
 impl Rig {
-    /// A rig over `pool` with a started mock and its mirrored author.
+    /// A rig over `pool`, in crawl mode, with a started mock and its author.
     async fn new(pool: PgPool) -> Self {
         let mock = Origin::start().await;
         let new = NewUser {
@@ -166,12 +166,22 @@ impl Rig {
             ..NewUser::default()
         };
         let author = user::insert(&pool, &new).await.expect("the author inserts");
-        Self {
+        let rig = Self {
             state: AppState::for_tests(pool, Config::for_tests()),
             mock,
             author,
             seeded: Vec::new(),
-        }
+        };
+        rig.mode("crawl").await;
+        rig
+    }
+
+    /// Stores `mode` as the `:connected` mode.
+    async fn mode(&self, mode: &str) {
+        let value = json!({"mode": mode});
+        runtime_config::write(&self.state.db, GROUP_WIRED, KEY_CONNECTED, &value)
+            .await
+            .expect("the mode is stored");
     }
 
     /// Stores a public remote post whose object id is `uri`.
@@ -553,21 +563,26 @@ async fn rejected_hosts_are_not_fetched() {
     rig.assert_statuses_kept().await;
 }
 
-/// A disabled crawl, or a budget under one post per run, reads nothing.
+/// Any mode but crawl, or a budget under one post per run, reads nothing.
 #[tokio::test]
-async fn a_disabled_crawl_refreshes_nothing() {
+async fn outside_crawl_mode_nothing_is_refreshed() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let mut rig = Rig::new(db.pool().clone()).await;
     let _id = rig.status("a").await;
     rig.mock.serve_note("a", 1, 1);
 
-    for value in [
-        json!({"enabled": false}),
-        json!({"refresh_hourly_budget": 11}),
-    ] {
-        rig.settings(value).await;
-        assert_eq!(rig.run().await, RefreshReport::default(), "nothing read");
+    for mode in ["off", "passive"] {
+        rig.mode(mode).await;
+        assert_eq!(rig.run().await, RefreshReport::default(), "{mode}");
     }
+    let removed = runtime_config::remove(&rig.state.db, GROUP_WIRED, KEY_CONNECTED)
+        .await
+        .expect("the row goes");
+    assert!(removed, "a row was stored");
+    assert_eq!(rig.run().await, RefreshReport::default(), "unset");
+    rig.mode("crawl").await;
+    rig.settings(json!({"refresh_hourly_budget": 11})).await;
+    assert_eq!(rig.run().await, RefreshReport::default(), "no budget");
 
     assert!(rig.mock.hits().is_empty(), "nothing was sent");
     rig.assert_statuses_kept().await;
@@ -809,7 +824,7 @@ async fn local_and_old_posts_are_not_queued() {
     );
 }
 
-/// The single-post job re-reads its post, unless the crawl is disabled.
+/// The single-post job re-reads its post, in crawl mode only.
 #[tokio::test]
 async fn the_handler_refreshes_the_post() {
     let db = crate::test_db::test_db().await.expect("test database slot");
@@ -822,12 +837,12 @@ async fn the_handler_refreshes_the_post() {
     };
     let args = json!({"status_id": id});
 
-    rig.settings(json!({"enabled": false})).await;
+    rig.mode("passive").await;
     let idle = handle_refresh_one(rig.state.clone(), attempt, args.clone()).await;
-    assert_eq!(idle, Ok(()), "disabled is a successful run");
+    assert_eq!(idle, Ok(()), "passive is a successful run");
     assert!(rig.mock.hits().is_empty(), "nothing was sent");
 
-    rig.settings(json!({"enabled": true})).await;
+    rig.mode("crawl").await;
     let ran = handle_refresh_one(rig.state.clone(), attempt, args.clone()).await;
     assert_eq!(ran, Ok(()), "the re-read succeeds");
     assert_eq!(rig.totals(id).await.0, Some(9), "the likes are stored");

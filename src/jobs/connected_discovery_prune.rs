@@ -18,7 +18,7 @@ use super::{AttemptInfo, HandlerFuture, JobErrorExt as _};
 use crate::{
     error::AppResult,
     models::media_proxy_cache,
-    services::{connected::load::should_yield, runtime_config::peer_crawl_settings},
+    services::{connected::load::should_yield, runtime_config::connected_settings},
     state::AppState,
 };
 
@@ -92,8 +92,8 @@ pub fn handle_discovery_prune(
 /// Deletes the expired untouched discovery posts and answers how many.
 ///
 /// A post expires 48 hours after its discovery. Runs batch by batch until none
-/// is left or the server is busy. A disabled peer crawl deletes nothing, so an
-/// admin who turns it off keeps what was pulled.
+/// is left or the server is busy. Outside crawl mode it deletes nothing;
+/// leftovers from an earlier crawl are cleaned up when the mode is lowered.
 ///
 /// # Errors
 ///
@@ -105,7 +105,7 @@ pub async fn prune_discovery(state: &AppState) -> AppResult<u64> {
 
 /// [`prune_discovery`] with at most `batch` posts per delete statement.
 pub(crate) async fn prune_discovery_in_batches(state: &AppState, batch: i64) -> AppResult<u64> {
-    if !peer_crawl_settings(&state.db).await?.enabled {
+    if !connected_settings(&state.db).await?.mode.crawls() {
         return Ok(0);
     }
     let full = u64::try_from(batch).unwrap_or(u64::MAX);

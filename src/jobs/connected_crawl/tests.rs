@@ -9,8 +9,8 @@ use axum::http::StatusCode;
 use serde_json::json;
 
 use self::support::{
-    DISCOVERY, PEERS, add_hosts, configure, exec, find, frontier, mock_peer, mock_with, report,
-    row, run, test_state,
+    DISCOVERY, PEERS, add_hosts, configure, crawling_pool, exec, find, frontier, mock_peer,
+    mock_with, report, row, run, set_mode, test_state,
 };
 use super::*;
 use crate::{
@@ -27,7 +27,7 @@ use crate::{
 #[tokio::test]
 async fn a_visit_learns_nodeinfo_and_grows_the_frontier() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     add_hosts(&pool, &["a.example"]).await;
     let mock = mock_peer(&["b.example", "c.example"]).await;
 
@@ -81,7 +81,7 @@ async fn a_visit_learns_nodeinfo_and_grows_the_frontier() {
 #[tokio::test]
 async fn the_walk_is_transitive() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let state = test_state(&pool);
     add_hosts(&pool, &["a.example"]).await;
     let mock = mock_peer(&["b.example"]).await;
@@ -99,7 +99,7 @@ async fn the_walk_is_transitive() {
 #[tokio::test]
 async fn the_frontier_cap_is_respected() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     configure(&pool, &json!({"frontier_cap": 3})).await;
     add_hosts(&pool, &["a.example"]).await;
     let mock = mock_peer(&["b.example", "c.example", "d.example"]).await;
@@ -114,7 +114,7 @@ async fn the_frontier_cap_is_respected() {
 #[tokio::test]
 async fn rejected_domains_are_never_crawled_or_added() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let state = test_state(&pool);
     exec(
         &pool,
@@ -150,7 +150,7 @@ async fn rejected_domains_are_never_crawled_or_added() {
 #[tokio::test]
 async fn an_unreachable_host_is_put_off() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     add_hosts(&pool, &["a.example"]).await;
     let since = Utc::now() - TimeDelta::days(400);
     instance::set_unreachable(&pool, "a.example", since)
@@ -173,7 +173,7 @@ async fn an_unreachable_host_is_put_off() {
 #[tokio::test]
 async fn a_recently_asked_host_is_skipped() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     add_hosts(&pool, &["a.example"]).await;
     exec(&pool, "UPDATE crawl_peers SET last_request_at = now()").await;
     let mock = mock_peer(&[]).await;
@@ -184,18 +184,20 @@ async fn a_recently_asked_host_is_skipped() {
     assert_eq!(mock.hits(), 0, "not asked");
 }
 
-/// The switch stops every request.
+/// Only crawl mode sends requests; the unset default is passive.
 #[tokio::test]
-async fn a_disabled_crawl_does_nothing() {
+async fn outside_crawl_mode_nothing_is_crawled() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let pool = db.pool().clone();
-    configure(&pool, &json!({"enabled": false})).await;
+    let state = test_state(&pool);
     add_hosts(&pool, &["a.example"]).await;
     let mock = mock_peer(&[]).await;
 
-    let done = run(&test_state(&pool), &mock).await;
-
-    assert_eq!(done, CrawlReport::default(), "nothing done");
+    assert_eq!(run(&state, &mock).await, CrawlReport::default(), "unset");
+    for mode in ["off", "passive"] {
+        set_mode(&pool, mode).await;
+        assert_eq!(run(&state, &mock).await, CrawlReport::default(), "{mode}");
+    }
     assert_eq!(mock.hits(), 0, "nothing sent");
 }
 
@@ -203,7 +205,7 @@ async fn a_disabled_crawl_does_nothing() {
 #[tokio::test]
 async fn a_budget_under_one_per_run_does_nothing() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     configure(&pool, &json!({"hourly_budget": 11})).await;
     add_hosts(&pool, &["a.example"]).await;
     let mock = mock_peer(&[]).await;
@@ -218,7 +220,7 @@ async fn a_budget_under_one_per_run_does_nothing() {
 #[tokio::test]
 async fn the_hourly_budget_splits_into_runs() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     configure(&pool, &json!({"hourly_budget": 24})).await;
     add_hosts(
         &pool,
@@ -243,7 +245,7 @@ async fn the_hourly_budget_splits_into_runs() {
 #[tokio::test]
 async fn exploration_takes_its_share_by_in_degree() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     configure(&pool, &json!({"hourly_budget": 120})).await;
     exec(
         &pool,
@@ -271,7 +273,7 @@ async fn exploration_takes_its_share_by_in_degree() {
 #[tokio::test]
 async fn a_failure_backs_off() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     add_hosts(&pool, &["a.example"]).await;
     let mock = mock_with("mastodon", StatusCode::INTERNAL_SERVER_ERROR, &[]).await;
 
@@ -296,7 +298,7 @@ async fn a_failure_backs_off() {
 #[tokio::test]
 async fn a_failing_peers_list_backs_off() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     add_hosts(&pool, &["a.example"]).await;
     exec(&pool, "UPDATE crawl_peers SET nodeinfo_at = now()").await;
     let mock = mock_with("mastodon", StatusCode::INTERNAL_SERVER_ERROR, &[]).await;
@@ -311,7 +313,7 @@ async fn a_failing_peers_list_backs_off() {
 #[tokio::test]
 async fn fresh_nodeinfo_is_not_refetched() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     add_hosts(&pool, &["a.example"]).await;
     exec(&pool, "UPDATE crawl_peers SET nodeinfo_at = now()").await;
     add_hosts(&pool, &["b.example"]).await;
@@ -334,7 +336,7 @@ async fn fresh_nodeinfo_is_not_refetched() {
 #[tokio::test]
 async fn pleroma_peers_are_crawled_but_not_trend_capable() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     add_hosts(&pool, &["a.example"]).await;
     let mock = mock_with("pleroma", StatusCode::OK, &["b.example"]).await;
 
@@ -350,7 +352,7 @@ async fn pleroma_peers_are_crawled_but_not_trend_capable() {
 #[tokio::test]
 async fn a_busy_server_visits_nothing() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     add_hosts(&pool, &["a.example"]).await;
     let jobs: Vec<NewJob<'_>> = std::iter::repeat_with(|| NewJob {
         queue: QUEUE_DEFAULT,
@@ -376,7 +378,7 @@ async fn a_busy_server_visits_nothing() {
 #[tokio::test]
 async fn saturated_permits_stop_the_run() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let state = test_state(&pool);
     add_hosts(&pool, &["a.example", "b.example"]).await;
     let mock = mock_peer(&[]).await;
@@ -395,7 +397,7 @@ async fn saturated_permits_stop_the_run() {
 #[tokio::test]
 async fn local_engagement_counts_follows_and_affinity() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let alice = local_user(&pool, "alice").await;
     let author = insert(
         &pool,
@@ -446,7 +448,7 @@ async fn local_engagement_counts_follows_and_affinity() {
 #[tokio::test]
 async fn handle_crawl_runs_and_retries_on_failure() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let attempt = AttemptInfo {
         attempts: 1,
         max_attempts: 3,
@@ -463,11 +465,11 @@ async fn handle_crawl_runs_and_retries_on_failure() {
     );
 }
 
-/// The daily seed adds the hosts of known users, unless disabled.
+/// The daily seed adds the hosts of known users, in crawl mode only.
 #[tokio::test]
 async fn seed_runs_daily_from_known_domains() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let inserted = insert(
         &pool,
         &NewUser {
@@ -485,12 +487,12 @@ async fn seed_runs_daily_from_known_domains() {
         max_attempts: 3,
     };
 
-    configure(&pool, &json!({"enabled": false})).await;
-    let disabled = handle_seed(test_state(&pool), attempt, json!({})).await;
-    assert_eq!(disabled, Ok(()), "a disabled seed succeeds");
+    set_mode(&pool, "passive").await;
+    let idle = handle_seed(test_state(&pool), attempt, json!({})).await;
+    assert_eq!(idle, Ok(()), "a passive seed succeeds");
     assert!(frontier(&pool).await.is_empty(), "and adds nothing");
 
-    configure(&pool, &json!({"enabled": true})).await;
+    set_mode(&pool, "crawl").await;
     let seeded = handle_seed(test_state(&pool), attempt, json!({})).await;
 
     assert_eq!(seeded, Ok(()), "the seed succeeds");

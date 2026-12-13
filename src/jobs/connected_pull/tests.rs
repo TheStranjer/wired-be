@@ -8,8 +8,8 @@ use axum::http::StatusCode;
 use serde_json::json;
 
 use self::support::{
-    PEER, add_peer, configure, exec, make_busy, mock_answering, mock_peer, peer_row, ranked, run,
-    statuses, test_state,
+    PEER, add_peer, configure, crawling_pool, exec, make_busy, mock_answering, mock_peer, peer_row,
+    ranked, run, set_mode, statuses, test_state,
 };
 use super::*;
 use crate::{
@@ -34,7 +34,7 @@ fn boost_for_rank_decays_and_floors() {
 #[tokio::test]
 async fn pulled_posts_are_stored_boosted_and_discovery_only() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     add_peer(&pool).await;
     let mock = mock_peer().await;
 
@@ -65,7 +65,7 @@ async fn pulled_posts_are_stored_boosted_and_discovery_only() {
 #[tokio::test]
 async fn top_n_limits_the_posts_taken() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     configure(&pool, &json!({"trend_fetch_top_n": 1})).await;
     add_peer(&pool).await;
     let mock = mock_peer().await;
@@ -80,7 +80,7 @@ async fn top_n_limits_the_posts_taken() {
 #[tokio::test]
 async fn unresolvable_entries_are_skipped() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     add_peer(&pool).await;
     let mock = mock_peer().await;
     mock.list(&[
@@ -104,7 +104,7 @@ async fn unresolvable_entries_are_skipped() {
 #[tokio::test]
 async fn peers_without_trends_are_not_asked() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     add_peer(&pool).await;
     exec(&pool, "UPDATE crawl_peers SET has_trends = false").await;
     let mock = mock_peer().await;
@@ -117,7 +117,7 @@ async fn peers_without_trends_are_not_asked() {
 #[tokio::test]
 async fn fresh_trends_are_not_refetched() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     add_peer(&pool).await;
     exec(&pool, "UPDATE crawl_peers SET trends_polled_at = now()").await;
     let mock = mock_peer().await;
@@ -130,7 +130,7 @@ async fn fresh_trends_are_not_refetched() {
 #[tokio::test]
 async fn a_404_marks_the_peer_trendless() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     add_peer(&pool).await;
     let mock = mock_answering(StatusCode::NOT_FOUND).await;
 
@@ -145,7 +145,7 @@ async fn a_404_marks_the_peer_trendless() {
 #[tokio::test]
 async fn a_failing_peer_backs_off() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     add_peer(&pool).await;
     let mock = mock_answering(StatusCode::INTERNAL_SERVER_ERROR).await;
 
@@ -162,7 +162,7 @@ async fn a_failing_peer_backs_off() {
 #[tokio::test]
 async fn barred_and_recently_asked_peers_are_skipped() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let state = test_state(&pool);
     add_peer(&pool).await;
     let mock = mock_peer().await;
@@ -183,7 +183,7 @@ async fn barred_and_recently_asked_peers_are_skipped() {
 #[tokio::test]
 async fn rejected_origins_are_not_resolved() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     add_peer(&pool).await;
     exec(
         &pool,
@@ -201,7 +201,7 @@ async fn rejected_origins_are_not_resolved() {
 #[tokio::test]
 async fn a_known_post_keeps_its_flag() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let state = test_state(&pool);
     add_peer(&pool).await;
     let mock = mock_peer().await;
@@ -220,19 +220,23 @@ async fn a_known_post_keeps_its_flag() {
     );
 }
 
-/// The switch and a zero `trend_fetch_top_n` both stop every request.
+/// Any mode but crawl, and a zero `trend_fetch_top_n`, stop every request.
 #[tokio::test]
-async fn a_disabled_crawl_pulls_nothing() {
+async fn outside_crawl_mode_nothing_is_pulled() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let pool = db.pool().clone();
     let state = test_state(&pool);
     add_peer(&pool).await;
     let mock = mock_peer().await;
 
-    for setting in [json!({"enabled": false}), json!({"trend_fetch_top_n": 0})] {
-        configure(&pool, &setting).await;
-        assert_eq!(run(&state, &mock).await, 0, "nothing under {setting}");
+    assert_eq!(run(&state, &mock).await, 0, "unset");
+    for mode in ["off", "passive"] {
+        set_mode(&pool, mode).await;
+        assert_eq!(run(&state, &mock).await, 0, "{mode}");
     }
+    set_mode(&pool, "crawl").await;
+    configure(&pool, &json!({"trend_fetch_top_n": 0})).await;
+    assert_eq!(run(&state, &mock).await, 0, "no posts wanted");
     assert!(mock.asked().is_empty(), "nothing sent");
 }
 
@@ -240,7 +244,7 @@ async fn a_disabled_crawl_pulls_nothing() {
 #[tokio::test]
 async fn a_busy_server_pulls_nothing() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     add_peer(&pool).await;
     make_busy(&pool).await;
     let mock = mock_peer().await;
@@ -253,7 +257,7 @@ async fn a_busy_server_pulls_nothing() {
 #[tokio::test]
 async fn saturated_permits_pull_nothing() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let state = test_state(&pool);
     add_peer(&pool).await;
     let mock = mock_peer().await;
@@ -270,7 +274,7 @@ async fn saturated_permits_pull_nothing() {
 #[tokio::test]
 async fn a_post_step_stops_without_a_permit_or_under_load() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let state = test_state(&pool);
     let mock = mock_peer().await;
     let mut step = Run {
@@ -305,7 +309,7 @@ async fn a_post_step_stops_without_a_permit_or_under_load() {
 #[tokio::test]
 async fn handle_pull_runs_and_retries_on_failure() {
     let db = crate::test_db::test_db().await.expect("test database slot");
-    let pool = db.pool().clone();
+    let pool = crawling_pool(&db).await;
     let attempt = AttemptInfo {
         attempts: 1,
         max_attempts: 3,

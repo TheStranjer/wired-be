@@ -12,7 +12,8 @@
 //! pipeline through [`RuntimeConfig::mrf_document`], the instance
 //! documents through [`RuntimeConfig::effective_config`], the token
 //! endpoints, for each role's access-token lifetime, through
-//! [`token_ttl_secs`], and the Connected feed's crawl budgets through
+//! [`token_ttl_secs`], the Connected feed's mode through
+//! [`connected_settings`], and its crawl budgets through
 //! [`peer_crawl_settings`].
 //!
 //! Beside the table the module also carries the two process-wide flags
@@ -41,6 +42,7 @@ use tokio::sync::watch;
 #[cfg(doc)]
 use crate::config::Config;
 
+mod connected;
 #[cfg(test)]
 mod db_tests;
 mod frontend;
@@ -52,6 +54,7 @@ mod view;
 mod wire;
 
 pub use self::{
+    connected::{ConnectedMode, ConnectedSettings, connected_settings},
     frontend::{decode_frontend_configurations, wire_of},
     peer_crawl::{PeerCrawlSettings, peer_crawl_settings},
     storage::{all, db_keys, remove, stored, write},
@@ -67,7 +70,8 @@ pub use self::{
 /// The message the admin API answers 422 with.
 pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
     token_ttl::check_value(key, value)?;
-    peer_crawl::check_value(key, value)
+    peer_crawl::check_value(key, value)?;
+    connected::check_value(key, value)
 }
 
 /// The process-wide "a restart-requiring key changed since this boot"

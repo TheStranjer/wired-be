@@ -12,7 +12,8 @@
 //! (`config/config.exs`) — the list `Pleroma.Web.AdminAPI.ConfigController`
 //! gates every `POST /api/pleroma/admin/config` entry against — with the
 //! registry itself spelled out here because wired-be whitelists exactly
-//! these ten keys, nine in group `:pleroma` and Wired's own in `:wired`:
+//! these eleven keys, nine in group `:pleroma` and Wired's own two in
+//! `:wired`:
 //!
 //! - `:instance` — the instance's public identity and registration gates,
 //!   whitelist-subkeyed to `name`, `description`, `email`,
@@ -28,8 +29,10 @@
 //! - `:frontend_configurations` — one arbitrary settings object per
 //!   frontend, keyed by frontend name (`soapbox_fe`, `pleroma_fe`, …); a
 //!   write replaces each named subkey's whole object;
-//! - `:wired` `:peer_crawl` — the Connected feed's peer crawl budgets and
-//!   switches (Wired's own key).
+//! - `:wired` `:connected`: the Connected feed's mode (`off`, `passive`,
+//!   `crawl`) (Wired's own key);
+//! - `:wired` `:peer_crawl` — the Connected feed's peer crawl budgets
+//!   (Wired's own key).
 //!
 //! A key is whitelisted only while a runtime consumer reads its stored
 //! row. `:media_proxy` and `:restrict_unauthenticated` are deliberately
@@ -47,7 +50,9 @@
 pub const GROUP_PLEROMA: &str = ":pleroma";
 /// The configuration group of Wired's own settings.
 pub const GROUP_WIRED: &str = ":wired";
-/// The Connected feed's peer crawl budgets and switches.
+/// The Connected feed's mode and switches.
+pub const KEY_CONNECTED: &str = ":connected";
+/// The Connected feed's peer crawl budgets.
 pub const KEY_PEER_CRAWL: &str = ":peer_crawl";
 /// The instance identity and registration keys.
 pub const KEY_INSTANCE: &str = ":instance";

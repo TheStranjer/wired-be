@@ -41,6 +41,8 @@
 
 #![cfg(test)]
 
+/// The `:wired/:connected` key: its write, mode refusal and gates.
+mod config_connected;
 /// The live consumers: the `:mrf*` chain, the `:instance` overrides and
 /// the `need_reboot` flag following the registry.
 mod config_consumers;
