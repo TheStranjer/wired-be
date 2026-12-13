@@ -8,8 +8,9 @@ use super::*;
 use crate::{
     config::TEST_BASE_URL,
     models::{
+        connected_mode::store_mode,
         emoji_reaction::{NewReaction, react_in_domain, unreact},
-        favourite::favourite_like,
+        favourite::{favourite, favourite_like},
         status::{NewStatus, Status, Visibility, insert, soft_delete},
         user::User,
     },
@@ -393,4 +394,70 @@ async fn set_peer_boost_keeps_the_strongest() {
         Some("b.example"),
         "the stronger peer takes the name"
     );
+}
+
+/// Off mode ranks nothing; with no mode stored the same recompute does.
+#[tokio::test]
+async fn refresh_stores_no_row_in_off_mode() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = local_user(&pool, "alice").await;
+    store_mode(&pool, "off").await;
+    let status = post(&pool, &alice).await;
+
+    refresh(&pool, status.id).await.expect("the recompute runs");
+    assert_eq!(row(&pool, status.id).await, None, "off ranks nothing");
+
+    let cleared = sqlx::query("DELETE FROM config_entries WHERE key = ':connected'")
+        .execute(&pool)
+        .await
+        .expect("the mode clears")
+        .rows_affected();
+    assert_eq!(cleared, 1, "one stored mode");
+    refresh(&pool, status.id).await.expect("the recompute runs");
+
+    assert!(row(&pool, status.id).await.is_some(), "ranked by default");
+}
+
+/// A peer boost leaves an existing row alone in off mode.
+#[tokio::test]
+async fn set_peer_boost_changes_nothing_in_off_mode() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = local_user(&pool, "alice").await;
+    let status = post(&pool, &alice).await;
+    let before = ranked(&pool, status.id).await;
+    store_mode(&pool, "off").await;
+
+    set_peer_boost(&pool, status.id, 0.9, "a.example")
+        .await
+        .expect("the no-op runs");
+
+    assert_eq!(ranked(&pool, status.id).await, before, "untouched");
+}
+
+/// The favourite endpoint's write neither ranks a post nor earns affinity in off mode.
+#[tokio::test]
+async fn a_favourite_in_off_mode_writes_no_rank_or_affinity() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = local_user(&pool, "alice").await;
+    let bob = local_user(&pool, "bob").await;
+    store_mode(&pool, "off").await;
+    let status = store(&pool, &NewStatus::local(&bob, "watching #frieren")).await;
+
+    let created = favourite(&pool, TEST_BASE_URL, alice.id, status.id)
+        .await
+        .expect("the favourite stores");
+
+    assert!(created.is_some(), "the favourite itself is stored");
+    assert_eq!(row(&pool, status.id).await, None, "no rank row");
+    let affinity: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM viewer_author_affinity)
+              + (SELECT count(*) FROM viewer_tag_affinity)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("the affinity rows count");
+    assert_eq!(affinity, 0, "no affinity");
 }

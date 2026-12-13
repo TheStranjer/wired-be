@@ -12,7 +12,7 @@
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::error::AppResult;
+use crate::{error::AppResult, models::connected_mode};
 
 /// How long affinity counts, in days.
 pub const AFFINITY_WINDOW_DAYS: i32 = 90;
@@ -75,7 +75,7 @@ impl Engagement {
 
 /// Adds `points` to `viewer_id`'s affinity for `author_id` today; no-op for a remote viewer or oneself.
 ///
-/// Negative `points` are allowed.
+/// Negative `points` are allowed. Does nothing while the Connected mode is off.
 ///
 /// # Errors
 ///
@@ -87,6 +87,9 @@ pub async fn add_author_points(
     author_id: Uuid,
     points: f64,
 ) -> AppResult<()> {
+    if !connected_mode::is_on(conn).await? {
+        return Ok(());
+    }
     sqlx::query(ADD_AUTHOR_SQL)
         .bind(viewer_id)
         .bind(author_id)
@@ -99,12 +102,25 @@ pub async fn add_author_points(
 
 /// Adds `points` to `viewer_id`'s affinity for every hashtag of `status_id` today; no-op for a remote viewer.
 ///
-/// Negative `points` are allowed.
+/// Negative `points` are allowed. Does nothing while the Connected mode is off.
 ///
 /// # Errors
 ///
 /// Those of [`add_author_points`].
 pub async fn add_tag_points(
+    conn: &mut PgConnection,
+    viewer_id: Uuid,
+    status_id: Uuid,
+    points: f64,
+) -> AppResult<()> {
+    if !connected_mode::is_on(conn).await? {
+        return Ok(());
+    }
+    write_tag_points(conn, viewer_id, status_id, points).await
+}
+
+/// The write of [`add_tag_points`], for callers that already checked the mode.
+async fn write_tag_points(
     conn: &mut PgConnection,
     viewer_id: Uuid,
     status_id: Uuid,
@@ -122,7 +138,7 @@ pub async fn add_tag_points(
 
 /// Records `viewer_id` engaging with status `status_id`: author points by kind, `TAG_POINTS` per tag.
 ///
-/// A viewer's own status earns no author points.
+/// A viewer's own status earns no author points. Does nothing while the Connected mode is off.
 ///
 /// # Errors
 ///
@@ -133,6 +149,9 @@ pub async fn record_engagement(
     status_id: Uuid,
     kind: Engagement,
 ) -> AppResult<()> {
+    if !connected_mode::is_on(conn).await? {
+        return Ok(());
+    }
     sqlx::query(ENGAGED_AUTHOR_SQL)
         .bind(viewer_id)
         .bind(status_id)
@@ -140,7 +159,7 @@ pub async fn record_engagement(
         .execute(&mut *conn)
         .await
         .map(drop)?;
-    add_tag_points(conn, viewer_id, status_id, TAG_POINTS).await
+    write_tag_points(conn, viewer_id, status_id, TAG_POINTS).await
 }
 
 #[cfg(test)]
