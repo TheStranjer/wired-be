@@ -95,6 +95,10 @@ const JOB_HANDLERS: &[(&str, HandlerFn)] = &[
         jobs::connected_discovery_prune::KIND_DISCOVERY_PRUNE,
         jobs::connected_discovery_prune::handle_discovery_prune,
     ),
+    (
+        jobs::connected_mode_cleanup::KIND_MODE_CLEANUP,
+        jobs::connected_mode_cleanup::handle_mode_cleanup,
+    ),
 ];
 
 /// The [`JobRegistry`] the [`serve`](super::serve) worker runs: every job
