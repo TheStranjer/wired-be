@@ -6,11 +6,13 @@
 //! from [`candidates`]; their order is decided by the pure ranking in
 //! [`score`], and [`timeline`] stores it for paging. The peer graph is walked by
 //! [`connected_crawl`](crate::jobs::connected_crawl), and its trending posts
-//! are pulled by [`connected_pull`](crate::jobs::connected_pull).
+//! are pulled by [`connected_pull`](crate::jobs::connected_pull). What an
+//! admin's change of the mode queues is in [`mode_change`].
 
 pub mod candidates;
 pub mod fetch;
 pub mod load;
+pub mod mode_change;
 pub mod peer_fetch;
 pub mod peer_hosts;
 pub mod peer_priority;

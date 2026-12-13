@@ -1,8 +1,10 @@
 //! The `:wired/:connected` admin-config key over HTTP: the mode and switches an
-//! admin reads back, the 422 of bad ones and the refusals of everyone else.
+//! admin reads back, the 422 of bad ones, the refusals of everyone else and
+//! the jobs a change of the mode queues.
 
 use axum::{Router, http::StatusCode};
 use serde_json::{Value, json};
+use sqlx::PgPool;
 
 use super::config_writes::{CONFIG, config_admin, post_configs, tuple_value};
 use super::support::{NOT_ADMIN, moderator};
@@ -152,4 +154,110 @@ async fn only_an_admin_can_write_it() {
     let refused = post_configs(&app, &token, mode_item("crawl")).await;
     common::assert_answer(&refused, StatusCode::FORBIDDEN, "a moderator");
     common::assert_error(&refused, NOT_ADMIN, "the role is named");
+}
+
+/// Every queued Connected job's kind and args, by kind.
+async fn connected_jobs(pool: &PgPool) -> Vec<(String, Value)> {
+    sqlx::query_as("SELECT kind, args FROM jobs WHERE queue = 'connected' ORDER BY kind")
+        .fetch_all(pool)
+        .await
+        .expect("the jobs read")
+}
+
+/// Turning the mode off queues the cleanup of the passive default.
+#[tokio::test]
+async fn switching_the_mode_off_queues_a_cleanup() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let app = common::test_app(pool.clone());
+    let token = config_admin(&pool, "modeoff").await;
+
+    let posted = post_configs(&app, &token, mode_item("off")).await;
+    common::assert_answer(&posted, StatusCode::OK, "the write");
+
+    assert_eq!(
+        connected_jobs(&pool).await,
+        vec![(
+            "connected.mode_cleanup".to_owned(),
+            json!({"from": "passive", "to": "off"}),
+        )]
+    );
+}
+
+/// Turning the mode back on from off queues the backfill.
+#[tokio::test]
+async fn switching_the_mode_on_queues_a_backfill() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let app = common::test_app(pool.clone());
+    let token = config_admin(&pool, "modeon").await;
+    let off = post_configs(&app, &token, mode_item("off")).await;
+    common::assert_answer(&off, StatusCode::OK, "off");
+
+    let on = post_configs(&app, &token, mode_item("passive")).await;
+    common::assert_answer(&on, StatusCode::OK, "back on");
+
+    let kinds: Vec<String> = connected_jobs(&pool)
+        .await
+        .into_iter()
+        .map(|(kind, _args)| kind)
+        .collect();
+    assert_eq!(kinds, ["connected.backfill", "connected.mode_cleanup"]);
+}
+
+/// Deleting a stored crawl mode lowers it to the default, which cleans up.
+#[tokio::test]
+async fn deleting_a_crawl_mode_queues_a_cleanup() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let app = common::test_app(pool.clone());
+    let token = config_admin(&pool, "modedelete").await;
+    let crawl = post_configs(&app, &token, mode_item("crawl")).await;
+    common::assert_answer(&crawl, StatusCode::OK, "crawl");
+    assert_eq!(
+        connected_jobs(&pool).await,
+        vec![],
+        "raising queues nothing"
+    );
+
+    let deleted = post_configs(
+        &app,
+        &token,
+        json!([{"group": ":wired", "key": ":connected", "delete": true}]),
+    )
+    .await;
+    common::assert_answer(&deleted, StatusCode::OK, "the delete");
+
+    assert_eq!(
+        connected_jobs(&pool).await,
+        vec![(
+            "connected.mode_cleanup".to_owned(),
+            json!({"from": "crawl", "to": "passive"}),
+        )]
+    );
+}
+
+/// A change of another key, or of another `:connected` subkey, queues nothing.
+#[tokio::test]
+async fn changes_that_keep_the_mode_queue_nothing() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let app = common::test_app(pool.clone());
+    let token = config_admin(&pool, "modekeep").await;
+
+    let instance = post_configs(
+        &app,
+        &token,
+        json!([{
+            "group": ":pleroma",
+            "key": ":instance",
+            "value": [{"tuple": [":name", "Wired"]}],
+        }]),
+    )
+    .await;
+    common::assert_answer(&instance, StatusCode::OK, "the instance write");
+    let switched = post_configs(&app, &token, switch_item(&json!(true))).await;
+    common::assert_answer(&switched, StatusCode::OK, "the switch write");
+
+    assert_eq!(connected_jobs(&pool).await, vec![]);
 }

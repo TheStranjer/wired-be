@@ -8,9 +8,9 @@ use super::{MIGRATIONS_TABLE, PUBLIC_SCHEMA, TestDbError};
 /// Empties every table of [`PUBLIC_SCHEMA`] except [`MIGRATIONS_TABLE`] and
 /// restarts every standalone sequence in it, through `pool`.
 ///
-/// This is what makes a slot as good as a freshly migrated database: the
-/// migrations seed no rows, so afterwards the schema holds exactly what the
-/// template's does — nothing — with identity columns back at their start.
+/// Afterwards the schema holds no rows, with identity columns back at their
+/// start: a freshly migrated database, less the one-off upgrade job a
+/// migration queues.
 /// `CASCADE` takes the rows of tables that reference these (they are in the
 /// list anyway) and `RESTART IDENTITY` covers the sequences a column owns.
 ///
