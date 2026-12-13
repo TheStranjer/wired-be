@@ -1,6 +1,8 @@
-//! The Wired Connected feed's routes, under `/api/v1/wired/timelines/connected`
+//! The Wired Connected feed's routes, under `/api/v1/wired/timelines/connected`,
+//! and its admin status at `/api/v1/wired/admin/connected`
 //! (`docs/ARCHITECTURE.md` decision 17).
 
+mod admin_status;
 mod preferences;
 mod show_less;
 mod timeline;
@@ -34,4 +36,5 @@ pub(super) fn router() -> Router<AppState> {
             "/wired/timelines/connected/show_less",
             post(show_less::show_less),
         )
+        .route("/wired/admin/connected", get(admin_status::show))
 }

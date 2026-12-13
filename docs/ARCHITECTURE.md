@@ -172,6 +172,10 @@ cite these decisions by number.
     `:connected` (`off`, `passive`, the default, or `crawl`).
     `wired:connected_settings` is always advertised: admin apps show the
     Connected settings for it, even while the mode is off.
+    `GET /api/v1/wired/admin/connected` (admins, `admin:read` or
+    `admin:read:config`) answers the mode and, for text and image embeddings,
+    whether they are configured and enabled, the newest model and its vector
+    count, and the job's last run.
     `wired:connected_timeline` and `wired:trends` are advertised unless the
     mode is `off`, and `wired:peer_crawl` only in `crawl` mode.
 

@@ -49,4 +49,9 @@ pub(super) const ROWS: &[RouteSpec] = &[
         path: "/api/v1/wired/timelines/connected",
         auth: AuthClass::User,
     },
+    RouteSpec {
+        method: "GET",
+        path: "/api/v1/wired/admin/connected",
+        auth: AuthClass::Admin,
+    },
 ];
