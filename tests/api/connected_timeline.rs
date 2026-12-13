@@ -156,6 +156,44 @@ async fn connected_timeline_still_needs_a_token_in_off_mode() {
     common::assert_answer(&response, StatusCode::UNAUTHORIZED, "no token");
 }
 
+/// Opting out empties that user's feed only, and their likes still rank the post.
+#[tokio::test]
+async fn an_opted_out_user_gets_an_empty_feed_and_still_counts() {
+    let world = world().await;
+    let bob = common::create_local_user(&world.pool, "bob").await;
+    let carol = common::create_local_user(&world.pool, "carol").await;
+    let carols_token = common::create_app_and_token(&world.pool, &carol, "read").await;
+    let made = common::create_status(&world.pool, &bob, "from bob", Visibility::Public).await;
+    sqlx::query("INSERT INTO connected_preferences (user_id, consent) VALUES ($1, 'off')")
+        .bind(world.alice.id)
+        .execute(&world.pool)
+        .await
+        .map(drop)
+        .expect("alice opts out");
+
+    let favourited = common::TestRequest::post(&format!("/api/v1/statuses/{}/favourite", made.id))
+        .bearer(&world.token)
+        .send(&world.app)
+        .await;
+    let own = fetch(&world.app, ROUTE, &world.token).await;
+    let others = fetch(&world.app, ROUTE, &carols_token).await;
+
+    common::assert_answer(&favourited, StatusCode::OK, "the favourite");
+    assert!(statuses(&own).is_empty(), "nothing for alice");
+    assert_eq!(own.header("link"), None, "and no link");
+    assert_eq!(
+        ids(&statuses(&others)),
+        vec![made.id.to_string()],
+        "carol's feed is still ranked"
+    );
+    let likes: i32 = sqlx::query_scalar("SELECT likes FROM post_rank_base WHERE status_id = $1")
+        .bind(made.id)
+        .fetch_one(&world.pool)
+        .await
+        .expect("the rank row reads");
+    assert_eq!(likes, 1, "alice's like counts for everyone");
+}
+
 /// The followed author's engaged post leads and says it is followed.
 #[tokio::test]
 async fn the_first_page_is_ranked_and_carries_reasons() {
