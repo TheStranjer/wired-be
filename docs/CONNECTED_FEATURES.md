@@ -46,6 +46,21 @@ vector, `schema_version`, score and exploration flag. A row is kept 30 days, and
 goes when its reader leaves the learning tier or deletes the account, when its
 post is deleted, or when the Connected mode is turned off.
 
+Apps add what the reader did with
+`POST /api/v1/wired/timelines/connected/impressions` (scope `write:accounts`,
+`learning` readers only, anyone else gets a 403):
+
+```json
+{"impressions": [{"status_id": "…", "dwell_ms": 5400, "opened_thread": true,
+  "opened_media": false, "opened_profile": false, "opened_link": false}]}
+```
+
+A report holds 1 to 200 items. `dwell_ms` is 0 to 3600000 and the `opened_*`
+keys default to `false`. The answer `{"accepted": n}` counts the items that
+matched a row served to the reader in the last 48 hours; other ids are ignored.
+Dwell time adds up across reports, to at most one hour per row, and an opened
+flag stays set. While the Connected mode is off, nothing is accepted.
+
 ## Versioning
 
 A change of order, formula or count bumps `SCHEMA_VERSION`. Models trained on

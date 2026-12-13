@@ -189,6 +189,9 @@ mod admin_connected;
 
 /// Which lookups and listings keep a discovery-only post.
 mod connected_discovery_lookups;
+/// `POST /api/v1/wired/timelines/connected/impressions`: dwell time and opens
+/// on served posts.
+mod connected_impressions;
 /// `GET`/`PUT /api/v1/wired/timelines/connected/preferences`: the caller's
 /// consent and language filter.
 mod connected_preferences;
