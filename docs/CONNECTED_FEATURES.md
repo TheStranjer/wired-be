@@ -70,6 +70,15 @@ least 50 engaged ones, and an AUC on the newest fifth that exceeds the hand
 weights' by more than 0.01. The admin config subkey `learned_ranking` does not
 affect training.
 
+## Discovery
+
+A follow made through `POST /api/v1/accounts/{id}/follow` or
+`POST /api/v1/follows` is recorded in `connected_discoveries` when a Connected
+ranking of the follower from the last two hours held a post by the followed
+account. Repeat follows of an account already followed or requested are not
+recorded. A row is kept 30 days and goes when either account is deleted. The
+admin status answers the count as `discovery.follows_from_connected_30d`.
+
 ## Versioning
 
 A change of order, formula or count bumps `SCHEMA_VERSION`. Models trained on
