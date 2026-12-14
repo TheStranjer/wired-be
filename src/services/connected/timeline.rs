@@ -14,12 +14,19 @@ use uuid::Uuid;
 use super::{
     candidates,
     features::Features,
+    learning::Heads,
     score::{self, Ranked},
 };
 use crate::{
     entities::status::Reason,
     error::{AppError, AppResult},
-    models::{connected_weights, user::User},
+    models::{
+        connected_model,
+        connected_preferences::{self, Consent},
+        connected_weights,
+        user::User,
+    },
+    services::runtime_config::connected_settings,
     state::AppState,
     util::id::new_id,
 };
@@ -71,7 +78,14 @@ pub struct Snapshot {
 pub async fn build(state: &AppState, viewer: &User) -> AppResult<Snapshot> {
     let weights = connected_weights::get(&state.db, viewer.id).await?;
     let gathered = candidates::load(&state.db, viewer).await?;
-    let ranked = score::rank(&gathered, &weights, Utc::now(), SNAPSHOT_SIZE);
+    let learned = learned_model(state, viewer).await?;
+    let ranked = score::rank(
+        &gathered,
+        &weights,
+        Utc::now(),
+        SNAPSHOT_SIZE,
+        learned.as_ref(),
+    );
     let token = new_id();
     let status_ids: Vec<Uuid> = ranked.iter().map(|post| post.status_id).collect();
     let reasons: Vec<&[Reason]> = ranked.iter().map(|post| post.reasons.as_slice()).collect();
@@ -103,6 +117,43 @@ pub async fn build(state: &AppState, viewer: &User) -> AppResult<Snapshot> {
         "snapshot built"
     );
     Ok(Snapshot { token, ranked })
+}
+
+/// The learned heads that rank `viewer`'s feed, `None` for the hand weights.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`].
+async fn learned_model(state: &AppState, viewer: &User) -> AppResult<Option<Heads>> {
+    Ok(learned_choice(state, viewer)
+        .await?
+        .inspect(|_| debug!(viewer = %viewer.id, "ranking: learned"))
+        .inspect_err(|reason| debug!(viewer = %viewer.id, reason, "ranking: hand weights"))
+        .ok())
+}
+
+/// The activated heads for `viewer`, or why the hand weights rank instead.
+///
+/// The admin's switch must be on, the viewer in the learning tier and a model
+/// activated.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`].
+async fn learned_choice(state: &AppState, viewer: &User) -> AppResult<Result<Heads, &'static str>> {
+    if !connected_settings(&state.db).await?.learned_ranking {
+        return Ok(Err("learned ranking is off"));
+    }
+    let consent = connected_preferences::get(&state.db, viewer.id)
+        .await?
+        .consent;
+    if consent != Some(Consent::Learning) {
+        return Ok(Err("the viewer is not in the learning tier"));
+    }
+    let active = connected_model::active(&state.db).await?;
+    Ok(active
+        .map(|(heads, _)| heads)
+        .ok_or("no model is activated"))
 }
 
 /// The live snapshot `token` of `viewer`, or `None` when unknown, foreign or expired.
@@ -167,10 +218,13 @@ mod tests {
     use crate::{
         config::TEST_BASE_URL,
         models::{
+            connected_model::TrainingRecord,
+            connected_preferences::{ConnectedPreferences, put},
             favourite::favourite,
             follow::follow,
             status::{NewStatus, insert},
         },
+        services::connected::{features::FEATURE_COUNT, learning::Head},
         test_fixtures::local_user,
         test_support::app_state,
     };
@@ -233,6 +287,139 @@ mod tests {
             followed_flag.is_some_and(|flag| (flag - 1.0).abs() < 1e-9),
             "the followed flag is stored"
         );
+    }
+
+    /// Alice's pool: followed bob's favourited post, then stranger carol's post.
+    ///
+    /// The hand weights put bob's first.
+    async fn two_posts(pool: &PgPool) -> (User, [Uuid; 2]) {
+        let alice = local_user(pool, "alice").await;
+        let bob = local_user(pool, "bob").await;
+        let carol = local_user(pool, "carol").await;
+        follow(pool, TEST_BASE_URL, &alice, &bob)
+            .await
+            .map(drop)
+            .expect("the follow stores");
+        let followed = post(pool, &bob, "from bob").await;
+        let stranger = post(pool, &carol, "from carol").await;
+        favourite(pool, TEST_BASE_URL, carol.id, followed)
+            .await
+            .map(drop)
+            .expect("the favourite stores");
+        (alice, [followed, stranger])
+    }
+
+    /// Activates a model that expects followed authors' posts to be refused.
+    async fn activate_model(pool: &PgPool) {
+        let even = Head {
+            bias: 0.0,
+            weights: [0.0; FEATURE_COUNT],
+        };
+        let wary = Head {
+            weights: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0],
+            ..even
+        };
+        let heads = Heads {
+            like: even,
+            reply: even,
+            boost: even,
+            show_less: wary,
+            dwell: even,
+        };
+        let record = TrainingRecord {
+            trained_at: Utc::now(),
+            examples: 2500,
+            positives: 60,
+            auc_model: Some(0.75),
+            auc_baseline: Some(0.5),
+            activated: true,
+        };
+        connected_model::insert(pool, &record, Some(&heads))
+            .await
+            .map(drop)
+            .expect("the model stores");
+    }
+
+    /// Stores the admin's learned ranking switch as on.
+    async fn switch_on(pool: &PgPool) {
+        sqlx::query(
+            "INSERT INTO config_entries (group_name, key, value)
+             VALUES (':wired', ':connected', '{\"learned_ranking\": true}'::jsonb)",
+        )
+        .execute(pool)
+        .await
+        .map(drop)
+        .expect("the switch stores");
+    }
+
+    /// Stores `consent` as `viewer`'s choice.
+    async fn choose(pool: &PgPool, viewer: &User, consent: Consent) {
+        let prefs = ConnectedPreferences {
+            consent: Some(consent),
+            ..ConnectedPreferences::DEFAULT
+        };
+        put(pool, viewer.id, &prefs)
+            .await
+            .expect("the choice stores");
+    }
+
+    /// The posts of a fresh ranking for `viewer`, in feed order.
+    async fn built_order(pool: &PgPool, viewer: &User) -> Vec<Uuid> {
+        build(&app_state(pool), viewer)
+            .await
+            .expect("the snapshot builds")
+            .ranked
+            .iter()
+            .map(|placed| placed.status_id)
+            .collect()
+    }
+
+    /// With the switch, a model and the learning tier, the heads decide.
+    #[tokio::test]
+    async fn build_ranks_a_learning_reader_with_the_activated_model() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let (alice, [followed, stranger]) = two_posts(&pool).await;
+        switch_on(&pool).await;
+        choose(&pool, &alice, Consent::Learning).await;
+        activate_model(&pool).await;
+
+        let order = built_order(&pool, &alice).await;
+
+        assert_eq!(order, vec![stranger, followed], "the model's order");
+    }
+
+    /// Asserts that `viewer` is ranked by hand, for `reason`.
+    async fn assert_by_hand(pool: &PgPool, viewer: &User, posts: [Uuid; 2], reason: &str) {
+        let choice = learned_choice(&app_state(pool), viewer)
+            .await
+            .expect("the choice reads");
+        assert_eq!(choice.err(), Some(reason), "why");
+        assert_eq!(built_order(pool, viewer).await, posts, "{reason}");
+    }
+
+    /// Without the switch, the learning tier or a model, the hand weights rank.
+    #[tokio::test]
+    async fn build_keeps_the_hand_weights_unless_every_condition_holds() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let (alice, posts) = two_posts(&pool).await;
+        choose(&pool, &alice, Consent::Learning).await;
+        activate_model(&pool).await;
+        assert_by_hand(&pool, &alice, posts, "learned ranking is off").await;
+
+        switch_on(&pool).await;
+        choose(&pool, &alice, Consent::Connected).await;
+        let outside_tier = "the viewer is not in the learning tier";
+        assert_by_hand(&pool, &alice, posts, outside_tier).await;
+
+        choose(&pool, &alice, Consent::Learning).await;
+        sqlx::query("DELETE FROM connected_models")
+            .execute(&pool)
+            .await
+            .map(drop)
+            .expect("the model goes");
+        assert_by_hand(&pool, &alice, posts, "no model is activated").await;
     }
 
     /// Asserts that `stored` holds what was `ranked`, floats within rounding.

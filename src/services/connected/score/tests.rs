@@ -4,7 +4,25 @@ use chrono::TimeDelta;
 use serde_json::json;
 
 use super::*;
-use crate::entities::status::{ConnectedMeta, StatusWired};
+use crate::{
+    entities::status::{ConnectedMeta, StatusWired},
+    services::connected::{features::FEATURE_COUNT, learning::Head},
+};
+
+/// A head that predicts 0.5 for every post.
+const EVEN_HEAD: Head = Head {
+    bias: 0.0,
+    weights: [0.0; FEATURE_COUNT],
+};
+
+/// Heads that all predict 0.5.
+const EVEN_HEADS: Heads = Heads {
+    like: EVEN_HEAD,
+    reply: EVEN_HEAD,
+    boost: EVEN_HEAD,
+    show_less: EVEN_HEAD,
+    dwell: EVEN_HEAD,
+};
 
 /// The fixed time the tests rank at.
 fn now() -> DateTime<Utc> {
@@ -74,7 +92,7 @@ fn signals_of(similarities: &[Option<f64>]) -> Vec<f64> {
 
 /// Ranks `candidates` at [`now`] with the default weights and no tight limit.
 fn rank_default(candidates: &[Candidate]) -> Vec<Ranked> {
-    rank(candidates, &Weights::DEFAULT, now(), 50)
+    rank(candidates, &Weights::DEFAULT, now(), 50, None)
 }
 
 /// The placed status ids as numbers.
@@ -248,7 +266,7 @@ fn diversity_never_drops_below_the_floor() {
 /// The default share gives one slot in five to exploration.
 #[test]
 fn every_fifth_slot_is_exploration() {
-    let ranked = rank(&mixed_pool(), &Weights::DEFAULT, now(), 10);
+    let ranked = rank(&mixed_pool(), &Weights::DEFAULT, now(), 10, None);
     assert_eq!(ranked.len(), 10, "the limit is filled");
     assert_eq!(exploration_slots(&ranked), [5, 10], "fifth and tenth");
 }
@@ -260,7 +278,7 @@ fn zero_exploration_places_no_exploration_slot() {
         exploration: 0.0,
         ..Weights::DEFAULT
     };
-    let ranked = rank(&mixed_pool(), &weights, now(), 12);
+    let ranked = rank(&mixed_pool(), &weights, now(), 12, None);
     assert_eq!(ranked.len(), 12, "everything is placed");
     assert!(exploration_slots(&ranked).is_empty(), "no exploration");
 }
@@ -300,7 +318,7 @@ fn exploration_takes_the_fastest_outsider() {
         exploration: 0.5,
         ..Weights::DEFAULT
     };
-    let ranked = rank(&[followed, liked_author, fast], &weights, now(), 3);
+    let ranked = rank(&[followed, liked_author, fast], &weights, now(), 3, None);
     assert_eq!(ids(&ranked), [1, 3, 2], "the fast outsider explores");
 }
 
@@ -433,7 +451,7 @@ fn the_content_weight_scales_similarity() {
         ..Weights::DEFAULT
     };
 
-    let ranked = rank(&similar_pool(), &weights, now(), 3);
+    let ranked = rank(&similar_pool(), &weights, now(), 3, None);
 
     assert_eq!(ids(&ranked), [1, 2, 3], "the tie-break order");
 }
@@ -480,7 +498,7 @@ fn similarity_z_is_clamped() {
 fn the_score_signal_stays_clamped_at_zero() {
     let pool = pool_of(&[Some(0.9), Some(0.7)]);
 
-    let all = scored(&pool, &Weights::DEFAULT, now());
+    let all = scored(&pool, &Weights::DEFAULT, now(), None);
 
     let far = all
         .iter()
@@ -510,7 +528,7 @@ fn rank_fills_features_and_the_exploration_flag() {
         ..Weights::DEFAULT
     };
 
-    let ranked = rank(&[followed, outsider], &weights, now(), 2);
+    let ranked = rank(&[followed, outsider], &weights, now(), 2, None);
 
     let [explored, other] = ranked.as_slice() else {
         panic!("two posts: {ranked:?}");
@@ -570,7 +588,7 @@ fn the_visual_weight_scales_image_similarity() {
         ..Weights::DEFAULT
     };
 
-    let ranked = rank(&alike_image_pool(), &weights, now(), 3);
+    let ranked = rank(&alike_image_pool(), &weights, now(), 3, None);
 
     assert_eq!(ids(&ranked), [1, 2, 3], "the tie-break order");
 }
@@ -624,7 +642,7 @@ fn the_similar_reason_serializes_as_its_kind() {
 /// No more than `limit` posts are placed.
 #[test]
 fn limit_caps_the_result() {
-    let ranked = rank(&mixed_pool(), &Weights::DEFAULT, now(), 3);
+    let ranked = rank(&mixed_pool(), &Weights::DEFAULT, now(), 3, None);
     assert_eq!(ranked.len(), 3, "three posts");
 }
 
@@ -632,4 +650,152 @@ fn limit_caps_the_result() {
 #[test]
 fn an_empty_input_ranks_nothing() {
     assert!(rank_default(&[]).is_empty(), "nothing to place");
+}
+
+/// Heads whose like head follows tag affinity alone.
+fn tag_heads() -> Heads {
+    let like = Head {
+        bias: 0.0,
+        weights: [0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    };
+    Heads { like, ..EVEN_HEADS }
+}
+
+/// Posts 1 and 2 differing only in tag affinity, which post 2 has.
+fn tagged_pool() -> [Candidate; 2] {
+    [
+        candidate(1, 1),
+        Candidate {
+            tag_affinity: 5.0,
+            ..candidate(2, 2)
+        },
+    ]
+}
+
+/// The heads order the feed, while the stored score stays the hand one.
+#[test]
+fn a_learned_model_decides_the_order() {
+    let weights = Weights {
+        tag_affinity: 0.0,
+        ..Weights::DEFAULT
+    };
+    let tied = rank(&tagged_pool(), &weights, now(), 2, None);
+    assert_eq!(ids(&tied), [1, 2], "the hand weights tie");
+
+    let ranked = rank(
+        &tagged_pool(),
+        &Weights::DEFAULT,
+        now(),
+        2,
+        Some(&tag_heads()),
+    );
+
+    assert_eq!(ids(&ranked), [2, 1], "the tagged post first");
+    let hand = rank_default(&tagged_pool());
+    assert!(
+        ranked
+            .iter()
+            .zip(hand)
+            .all(|(learned, by_hand)| (learned.score - by_hand.score).abs() < 1e-9),
+        "hand-weighted scores are reported: {ranked:?}"
+    );
+}
+
+/// A slider at zero hides its feature from the heads.
+#[test]
+fn sliders_scale_the_learned_features() {
+    let weights = Weights {
+        tag_affinity: 0.0,
+        ..Weights::DEFAULT
+    };
+
+    let ranked = rank(&tagged_pool(), &weights, now(), 2, Some(&tag_heads()));
+
+    assert_eq!(ids(&ranked), [1, 2], "the tie-break order");
+}
+
+/// Certain show-less scores nothing rather than less, and still fills the feed.
+#[test]
+fn learned_scores_are_never_negative() {
+    let never = Head {
+        bias: -100.0,
+        ..EVEN_HEAD
+    };
+    let heads = Heads {
+        like: never,
+        reply: never,
+        boost: never,
+        show_less: Head {
+            bias: 100.0,
+            ..EVEN_HEAD
+        },
+        dwell: never,
+    };
+
+    let pool = mixed_pool();
+    let all = scored(&pool, &Weights::DEFAULT, now(), Some(&heads));
+    let ranked = rank(&pool, &Weights::DEFAULT, now(), 5, Some(&heads));
+
+    assert!(
+        all.iter().all(|entry| entry.score >= 0.0),
+        "no negative score: {all:?}"
+    );
+    assert_eq!(ranked.len(), 5, "the slots are filled");
+}
+
+/// A learned score is the lifted combination, discounted outside the network.
+#[test]
+fn learned_scores_are_lifted_and_discounted() {
+    let pool = [
+        Candidate {
+            reach: Reach::Followed,
+            ..candidate(1, 1)
+        },
+        candidate(2, 2),
+        Candidate {
+            is_new_author: true,
+            ..candidate(3, 3)
+        },
+    ];
+
+    let all = scored(&pool, &Weights::DEFAULT, now(), Some(&EVEN_HEADS));
+
+    // Heads at one half combine to 0.25, which the offset lifts to 3.25.
+    for (id, expected) in [(1, 3.25), (2, 3.25 * 0.7), (3, 3.25 * 0.7 * 1.25)] {
+        let entry = all
+            .iter()
+            .find(|entry| entry.candidate.status_id == Uuid::from_u128(id))
+            .expect("every post is scored");
+        assert!(
+            (entry.score - expected).abs() < 1e-9,
+            "post {id}: {}",
+            entry.score
+        );
+    }
+}
+
+/// Each slider scales its own feature, and the other four are left alone.
+#[test]
+fn slid_scales_the_slider_features() {
+    let features = [1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1];
+    let weights = Weights {
+        affinity: 2.0,
+        social_proof: 3.0,
+        velocity: 0.5,
+        tag_affinity: 0.0,
+        content: 1.5,
+        visual: 2.5,
+        ..Weights::DEFAULT
+    };
+
+    let scaled = slid(&features, &weights);
+
+    let expected = [2.0, 2.7, 0.4, 0.0, 0.9, 1.25, 0.4, 0.3, 0.2, 0.1];
+    assert!(
+        scaled
+            .iter()
+            .zip(expected)
+            .all(|(actual, wanted)| (actual - wanted).abs() < 1e-9),
+        "scaled: {scaled:?}"
+    );
 }

@@ -36,8 +36,8 @@ The vectors are for two of the Connected consents:
 
 `connected_snapshots.details` holds one `{"f": [...], "x": bool, "s": number}`
 per post of a snapshot, parallel to `status_ids`: `f` is the vector, `x`
-whether the post filled an exploration slot and `s` its score before author
-diversity. It is NULL in snapshots written before the column existed, which
+whether the post filled an exploration slot and `s` its hand-weighted score
+before author diversity, whichever score ordered it. It is NULL in snapshots written before the column existed, which
 read back as zeros.
 
 `connected_served` holds the training examples of `learning` readers only: one
@@ -69,6 +69,16 @@ newest 30 are kept). A model is activated only with at least 2000 examples, at
 least 50 engaged ones, and an AUC on the newest fifth that exceeds the hand
 weights' by more than 0.01. The admin config subkey `learned_ranking` does not
 affect training.
+
+## Ranking with the model
+
+The activated model orders the timeline of a `learning` reader while the
+`learned_ranking` subkey is on; everyone else gets the hand-weighted score. The
+reader's sliders scale features 0 to 5 (`affinity`, `social_proof`, `velocity`,
+`tag_affinity`, `content`, `visual`) before the heads see them, and `replies`
+weights the reply head. The combined score is raised by 3 so that it is never
+negative, then takes the same out-of-network discount and new-author boost as
+the hand score. Stored vectors are unscaled.
 
 ## Versioning
 
