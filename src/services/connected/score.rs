@@ -3,14 +3,19 @@
 //! [`rank`] scores each [`Candidate`] from the viewer's signals and weights,
 //! then fills the feed slot by slot: a share of slots goes to exploring
 //! accounts outside the viewer's network, and every repeat of an author is
-//! discounted. Nothing here reads the database or the clock.
+//! discounted. A score is the weighted sum of the signals, or comes from the
+//! [`learning`](super::learning) heads when [`rank`] is given some. Nothing
+//! here reads the database or the clock.
 
 use std::{cmp::Ordering, collections::HashMap};
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::features::{FeatureInputs, Features, features_of};
+use super::{
+    features::{FeatureInputs, Features, features_of},
+    learning::Heads,
+};
 use crate::{entities::status::Reason, models::connected_weights::Weights};
 
 /// The score multiplier of a new author the viewer does not follow.
@@ -31,6 +36,8 @@ pub const SIMILARITY_SPREAD_FLOOR: f64 = 1e-6;
 pub const SLOT_EPSILON: f64 = 1e-9;
 /// The most reasons one post carries.
 pub const MAX_REASONS: usize = 3;
+/// What is added to a combined learned score, whose least value is its negative.
+pub const LEARNED_OFFSET: f64 = 3.0;
 
 /// How the viewer is connected to a candidate's author.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,7 +100,9 @@ pub struct Ranked {
     pub features: Features,
     /// Whether it filled an exploration slot.
     pub is_exploration: bool,
-    /// Its weighted score, before author diversity.
+    /// Its hand-weighted score before author diversity, even when heads ranked it.
+    ///
+    /// Training measures a new model against this.
     pub score: f64,
 }
 
@@ -113,8 +122,10 @@ struct Signals {
 struct Scored<'a> {
     /// The scored candidate.
     candidate: &'a Candidate,
-    /// The weighted score, before author diversity.
+    /// The score that orders the post, before author diversity.
     score: f64,
+    /// The hand-weighted score, the same as `score` unless heads rank.
+    hand_score: f64,
     /// The signals the score and the reasons were computed from.
     signals: Signals,
     /// The feature vector of the post in this ranking.
@@ -122,14 +133,18 @@ struct Scored<'a> {
 }
 
 /// Places up to `limit` of `candidates` for a viewer with `weights` at `now`.
+///
+/// `learned` heads, when given, score the posts instead of the hand-weighted
+/// sum, on features the viewer's `weights` scale.
 #[must_use]
 pub fn rank(
     candidates: &[Candidate],
     weights: &Weights,
     now: DateTime<Utc>,
     limit: usize,
+    learned: Option<&Heads>,
 ) -> Vec<Ranked> {
-    let mut open = scored(candidates, weights, now);
+    let mut open = scored(candidates, weights, now, learned);
     let mut placed_by_author: HashMap<Uuid, usize> = HashMap::new();
     let mut ranked = Vec::new();
     let mut exploration_due = 0.0_f64;
@@ -155,7 +170,7 @@ pub fn rank(
             reasons: reasons(chosen.candidate, &chosen.signals, explored.is_some()),
             features: chosen.features,
             is_exploration: explored.is_some(),
-            score: chosen.score,
+            score: chosen.hand_score,
         });
     }
     ranked
@@ -166,6 +181,7 @@ fn scored<'a>(
     candidates: &'a [Candidate],
     weights: &Weights,
     now: DateTime<Utc>,
+    learned: Option<&Heads>,
 ) -> Vec<Scored<'a>> {
     let raw: Vec<f64> = candidates
         .iter()
@@ -197,11 +213,16 @@ fn scored<'a>(
                 image_z,
                 age_hours: age_hours(candidate.posted_at, now),
             };
+            let features = features_of(candidate, &inputs);
+            let hand_score = score_of(candidate, &signals, weights);
             Scored {
                 candidate,
-                score: score_of(candidate, &signals, weights),
+                score: learned.map_or(hand_score, |heads| {
+                    learned_score_of(candidate, &features, weights, heads)
+                }),
+                hand_score,
                 signals,
-                features: features_of(candidate, &inputs),
+                features,
             }
         })
         .collect();
@@ -260,6 +281,51 @@ fn score_of(candidate: &Candidate, signals: &Signals, weights: &Weights) -> f64 
             ),
         ),
     );
+    for_reach(candidate, total, weights)
+}
+
+/// The score `heads` give one candidate with `features`, never negative.
+fn learned_score_of(
+    candidate: &Candidate,
+    features: &Features,
+    weights: &Weights,
+    heads: &Heads,
+) -> f64 {
+    let combined = heads.combined(&slid(features, weights), weights.replies);
+    let total = (combined + LEARNED_OFFSET).max(0.0);
+    for_reach(candidate, total, weights)
+}
+
+/// `features` as the viewer's sliders scale them for learned heads.
+const fn slid(features: &Features, weights: &Weights) -> Features {
+    let [
+        affinity,
+        social,
+        velocity,
+        tags,
+        text,
+        image,
+        followed,
+        two_hop,
+        new_author,
+        age,
+    ] = *features;
+    [
+        affinity * weights.affinity,
+        social * weights.social_proof,
+        velocity * weights.velocity,
+        tags * weights.tag_affinity,
+        text * weights.content,
+        image * weights.visual,
+        followed,
+        two_hop,
+        new_author,
+        age,
+    ]
+}
+
+/// `total` after the out-of-network discount and the new-author boost.
+const fn for_reach(candidate: &Candidate, total: f64, weights: &Weights) -> f64 {
     match candidate.reach {
         Reach::Followed => total,
         Reach::TwoHop | Reach::Outside => {
