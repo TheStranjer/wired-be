@@ -745,3 +745,92 @@ async fn small_accounts_are_new_authors() {
         "the remote count wins"
     );
 }
+
+/// Logs `status` as served to `reader` `hours` ago, looked at for `dwell_ms`.
+async fn serve(pool: &PgPool, reader: &User, status: &Status, hours: i32, dwell_ms: Option<i32>) {
+    let added = sqlx::query(
+        "INSERT INTO connected_served
+             (user_id, status_id, served_at, dwell_ms, schema_version, features, score,
+              exploration)
+         VALUES ($1, $2, now() - make_interval(hours => $3), $4, 1, '{}', 0, false)",
+    )
+    .bind(reader.id)
+    .bind(status.id)
+    .bind(hours)
+    .bind(dwell_ms)
+    .execute(pool)
+    .await
+    .expect("the served row stores")
+    .rows_affected();
+    assert_eq!(added, 1, "one row");
+}
+
+/// A post served within the window is seen; an older serving is forgotten.
+#[tokio::test]
+async fn posts_served_within_a_day_are_seen() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = local_user(&pool, "alice").await;
+    let bob = local_user(&pool, "bob").await;
+    let recent = post(&pool, &bob, "just shown").await;
+    let skimmed = post(&pool, &bob, "scrolled past").await;
+    let stale = post(&pool, &bob, "shown yesterday").await;
+    let unserved = post(&pool, &bob, "never shown").await;
+    serve(&pool, &alice, &recent, 1, None).await;
+    serve(&pool, &alice, &skimmed, 1, Some(READ_DWELL_MS - 1)).await;
+    serve(&pool, &alice, &stale, 25, Some(READ_DWELL_MS)).await;
+
+    let candidates = loaded(&pool, &alice).await;
+
+    assert!(find(&candidates, &recent).is_seen, "served an hour ago");
+    assert!(find(&candidates, &skimmed).is_seen, "too short to be read");
+    assert!(!find(&candidates, &stale).is_seen, "served 25 hours ago");
+    assert!(!find(&candidates, &unserved).is_seen, "never served");
+}
+
+/// A served post the viewer dwelt on or opened anything of is left out.
+#[tokio::test]
+async fn read_posts_are_left_out() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = local_user(&pool, "alice").await;
+    let bob = local_user(&pool, "bob").await;
+    let dwelt = post(&pool, &bob, "read").await;
+    serve(&pool, &alice, &dwelt, 1, Some(READ_DWELL_MS)).await;
+    for sql in [
+        "UPDATE connected_served SET opened_thread = true WHERE status_id = $1",
+        "UPDATE connected_served SET opened_media = true WHERE status_id = $1",
+        "UPDATE connected_served SET opened_profile = true WHERE status_id = $1",
+        "UPDATE connected_served SET opened_link = true WHERE status_id = $1",
+    ] {
+        let opened = post(&pool, &bob, "opened").await;
+        serve(&pool, &alice, &opened, 1, None).await;
+        touch(&pool, sql, opened.id).await;
+    }
+    let fresh = post(&pool, &bob, "new").await;
+
+    assert_eq!(
+        pooled(&pool, &alice).await,
+        ids(&[&fresh]),
+        "only the unread post"
+    );
+}
+
+/// What another reader was served says nothing about the viewer.
+#[tokio::test]
+async fn another_readers_served_rows_do_not_count() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+    let alice = local_user(&pool, "alice").await;
+    let bob = local_user(&pool, "bob").await;
+    let carol = local_user(&pool, "carol").await;
+    let skimmed = post(&pool, &bob, "shown to carol").await;
+    let read = post(&pool, &bob, "read by carol").await;
+    serve(&pool, &carol, &skimmed, 1, None).await;
+    serve(&pool, &carol, &read, 1, Some(READ_DWELL_MS)).await;
+
+    let candidates = loaded(&pool, &alice).await;
+
+    assert!(!find(&candidates, &skimmed).is_seen, "not seen by alice");
+    assert!(!find(&candidates, &read).is_seen, "nor read by her");
+}

@@ -47,8 +47,26 @@ fn candidate(id: u128, author: u128) -> Candidate {
         tag_affinity: 0.0,
         best_tag: None,
         is_new_author: false,
+        is_seen: false,
         text_similarity: None,
         image_similarity: None,
+    }
+}
+
+/// A followed post whose score is `points` tenths of the affinity weight.
+fn liked(id: u128, points: f64) -> Candidate {
+    Candidate {
+        reach: Reach::Followed,
+        author_affinity: points,
+        ..candidate(id, id)
+    }
+}
+
+/// `post` as one the viewer was already served.
+fn seen(post: Candidate) -> Candidate {
+    Candidate {
+        is_seen: true,
+        ..post
     }
 }
 
@@ -797,5 +815,86 @@ fn slid_scales_the_slider_features() {
             .zip(expected)
             .all(|(actual, wanted)| (actual - wanted).abs() < 1e-9),
         "scaled: {scaled:?}"
+    );
+}
+
+/// A seen post yields to unseen ones above [`SEEN_FACTOR`] of its score only.
+#[test]
+fn a_seen_post_is_discounted() {
+    let pool = [seen(liked(1, 10.0)), liked(2, 4.0), liked(3, 2.0)];
+
+    let ranked = rank_default(&pool);
+
+    assert_eq!(ids(&ranked), [2, 1, 3], "between the two unseen posts");
+    let stored = ranked.get(1).expect("the seen post").score;
+    let expected = Weights::DEFAULT.affinity * SEEN_FACTOR;
+    assert!((stored - expected).abs() < 1e-9, "discounted: {stored}");
+}
+
+/// The discount never raises a post whose score is below zero.
+#[test]
+fn a_seen_post_with_a_negative_score_is_not_raised() {
+    let pool = [seen(liked(1, -10.0)), liked(2, -5.0)];
+
+    assert_eq!(ids(&rank_default(&pool)), [2, 1], "the seen one stays last");
+}
+
+/// Learned scores are discounted for a seen post too.
+#[test]
+fn a_seen_post_is_discounted_by_learned_heads() {
+    let pool = [seen(liked(1, 0.0)), liked(2, 0.0)];
+
+    let all = scored(&pool, &Weights::DEFAULT, now(), Some(&EVEN_HEADS));
+
+    let order: Vec<u128> = all
+        .iter()
+        .map(|entry| entry.candidate.status_id.as_u128())
+        .collect();
+    assert_eq!(order, [2, 1], "the unseen post first");
+    let last = all.last().expect("the seen post").score;
+    let expected = 3.25 * SEEN_FACTOR;
+    assert!((last - expected).abs() < 1e-9, "{last}");
+}
+
+/// Exploration passes over a faster outsider the viewer has seen.
+#[test]
+fn exploration_prefers_an_unseen_outsider() {
+    let fast = seen(Candidate {
+        likes: 10,
+        ..candidate(1, 1)
+    });
+    let slow = Candidate {
+        likes: 5,
+        ..candidate(2, 2)
+    };
+    let weights = Weights {
+        exploration: 1.0,
+        ..Weights::DEFAULT
+    };
+
+    let ranked = rank(&[fast, slow], &weights, now(), 2, None);
+
+    assert_eq!(ids(&ranked), [2, 1], "the unseen one explores first");
+    assert!(
+        ranked.iter().all(|post| post.is_exploration),
+        "then the seen one: {ranked:?}"
+    );
+}
+
+/// With every outsider seen, exploration still picks among them.
+#[test]
+fn exploration_falls_back_to_seen_outsiders() {
+    let outsider = seen(candidate(2, 2));
+    let weights = Weights {
+        exploration: 1.0,
+        ..Weights::DEFAULT
+    };
+
+    let ranked = rank(&[liked(1, 10.0), outsider], &weights, now(), 2, None);
+
+    assert_eq!(ids(&ranked), [2, 1], "the seen outsider explores");
+    assert!(
+        ranked.first().is_some_and(|post| post.is_exploration),
+        "in an exploration slot"
     );
 }

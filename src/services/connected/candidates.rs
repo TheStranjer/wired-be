@@ -4,7 +4,9 @@
 //! accounts from `post_rank_base`, then reads each signal for the whole pool
 //! with one `= ANY($2)` query, so a request costs a fixed number of queries
 //! however many posts there are. Text and image similarity are added by
-//! [`similarity`]. Ordering is [`score`](super::score)'s job.
+//! [`similarity`]. A post the viewer read within [`SEEN_WINDOW_HOURS`] of
+//! being served it is left out, and one only served is marked as seen.
+//! Ordering is [`score`](super::score)'s job.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -34,6 +36,10 @@ pub const FOLLOWED_POOL: i64 = 200;
 pub const NEW_AUTHOR_FOLLOWERS: i32 = 25;
 /// Tag points a followed hashtag adds.
 pub const FOLLOWED_TAG_POINTS: f64 = 5.0;
+/// How many hours after a post was first served it counts as seen.
+pub const SEEN_WINDOW_HOURS: i32 = 24;
+/// The dwell time from which a served post counts as read, in milliseconds.
+pub const READ_DWELL_MS: i32 = 4000;
 
 /// The pool: hot and followed posts the viewer `$1` may see.
 ///
@@ -118,6 +124,16 @@ const TWO_HOP_SQL: &str = "SELECT DISTINCT f2.followee_id
 const NEW_AUTHORS_SQL: &str = "SELECT id FROM users \
      WHERE id = ANY($2) AND COALESCE(remote_followers_count, followers_count) < $3";
 
+/// Which posts the viewer was served lately, and whether each was read.
+///
+/// `$3` is the dwell time that counts as reading and `$4` the window in hours.
+const SEEN_SQL: &str = "SELECT status_id,
+       (COALESCE(dwell_ms, 0) >= $3
+        OR opened_thread OR opened_media OR opened_profile OR opened_link) AS read
+  FROM connected_served
+ WHERE user_id = $1 AND status_id = ANY($2)
+   AND served_at > now() - make_interval(hours => $4)";
+
 /// One post of the pool, before the viewer's signals.
 #[derive(Debug, sqlx::FromRow)]
 struct PoolRow {
@@ -182,6 +198,8 @@ struct Signals {
     two_hop: HashSet<Uuid>,
     /// Authors with few followers.
     new_authors: HashSet<Uuid>,
+    /// Posts the viewer was served lately.
+    seen: HashSet<Uuid>,
 }
 
 impl Signals {
@@ -219,6 +237,7 @@ impl Signals {
             tag_affinity: tags.map_or(0.0, |signal| signal.affinity),
             best_tag: tags.and_then(|signal| signal.best.as_ref().map(|(_, name)| name.clone())),
             is_new_author: self.new_authors.contains(&row.author_id),
+            is_seen: self.seen.contains(&row.status_id),
             text_similarity: None,
             image_similarity: None,
         }
@@ -227,8 +246,8 @@ impl Signals {
 
 /// The scorer's candidates for `viewer`, signals attached.
 ///
-/// They come in pool order, which means nothing: ranking them is the scorer's
-/// job.
+/// Posts the viewer has read lately are not among them. They come in pool
+/// order, which means nothing: ranking them is the scorer's job.
 ///
 /// # Errors
 ///
@@ -236,7 +255,7 @@ impl Signals {
 /// [`AppError::Database`](crate::error::AppError).
 pub async fn load(pool: &PgPool, viewer: &User) -> AppResult<Vec<Candidate>> {
     let languages = kept_languages(pool, viewer).await?;
-    let rows = pool_rows(
+    let mut rows = pool_rows(
         pool,
         viewer.id,
         HOT_POOL,
@@ -244,6 +263,9 @@ pub async fn load(pool: &PgPool, viewer: &User) -> AppResult<Vec<Candidate>> {
         languages.as_deref(),
     )
     .await?;
+    let pool_ids: Vec<Uuid> = rows.iter().map(|row| row.status_id).collect();
+    let served = served_posts(pool, viewer.id, &pool_ids).await?;
+    rows.retain(|row| served.get(&row.status_id) != Some(&true));
     let status_ids: Vec<Uuid> = rows.iter().map(|row| row.status_id).collect();
     let author_ids: Vec<Uuid> = rows
         .iter()
@@ -258,6 +280,8 @@ pub async fn load(pool: &PgPool, viewer: &User) -> AppResult<Vec<Candidate>> {
         followed: followed_authors(pool, viewer.id, &author_ids).await?,
         two_hop: two_hop_authors(pool, viewer.id, &author_ids).await?,
         new_authors: new_authors(pool, viewer.id, &author_ids).await?,
+        // The read ones are gone from `rows`, so the rest are merely seen.
+        seen: served.into_keys().collect(),
     };
     let mut candidates: Vec<Candidate> =
         rows.into_iter().map(|row| signals.candidate(row)).collect();
@@ -298,6 +322,22 @@ async fn pool_rows(
         .fetch_all(pool)
         .await?;
     Ok(rows)
+}
+
+/// Whether the viewer read each post they were served lately, by post.
+async fn served_posts(
+    pool: &PgPool,
+    viewer_id: Uuid,
+    status_ids: &[Uuid],
+) -> AppResult<HashMap<Uuid, bool>> {
+    let rows: Vec<(Uuid, bool)> = sqlx::query_as(SEEN_SQL)
+        .bind(viewer_id)
+        .bind(status_ids)
+        .bind(READ_DWELL_MS)
+        .bind(SEEN_WINDOW_HOURS)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().collect())
 }
 
 /// The viewer's affinity points by author.
