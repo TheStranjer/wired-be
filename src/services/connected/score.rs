@@ -6,8 +6,9 @@
 //! discounted. A score is the weighted sum of the signals, or comes from the
 //! [`learning`](super::learning) heads when [`rank`] is given some. Either way,
 //! a post the viewer was already served is discounted by [`SEEN_FACTOR`] and
-//! explored only when no unseen outsider is left. Nothing here reads the
-//! database or the clock.
+//! explored only when no unseen outsider is left. The score also fades with age
+//! as a whole, with half-life [`FRESHNESS_HALF_LIFE_HOURS`]. Nothing here reads
+//! the database or the clock.
 
 use std::{cmp::Ordering, collections::HashMap};
 
@@ -24,6 +25,8 @@ use crate::{entities::status::Reason, models::connected_weights::Weights};
 pub const NEW_AUTHOR_BOOST: f64 = 1.25;
 /// The score multiplier of a post the viewer was already served.
 pub const SEEN_FACTOR: f64 = 0.3;
+/// Hours after which a post's whole score has halved.
+pub const FRESHNESS_HALF_LIFE_HOURS: f64 = 12.0;
 /// The score multiplier applied once per already placed post of an author.
 pub const DIVERSITY_DECAY: f64 = 0.5;
 /// The smallest multiplier author diversity applies.
@@ -107,6 +110,8 @@ pub struct Ranked {
     /// Whether it filled an exploration slot.
     pub is_exploration: bool,
     /// Its hand-weighted score before author diversity, even when heads ranked it.
+    ///
+    /// The seen discount and the fade with age are already applied.
     ///
     /// Training measures a new model against this.
     pub score: f64,
@@ -213,18 +218,22 @@ fn scored<'a>(
                 content: text_z.max(0.0),
                 visual: image_z.max(0.0),
             };
+            let age_h = age_hours(candidate.posted_at, now);
             let inputs = FeatureInputs {
                 velocity: signals.velocity,
                 text_z,
                 image_z,
-                age_hours: age_hours(candidate.posted_at, now),
+                age_hours: age_h,
             };
             let features = features_of(candidate, &inputs);
-            let hand_score = score_of(candidate, &signals, weights);
+            let hand_score = for_age(score_of(candidate, &signals, weights), age_h);
             Scored {
                 candidate,
                 score: learned.map_or(hand_score, |heads| {
-                    learned_score_of(candidate, &features, weights, heads)
+                    for_age(
+                        learned_score_of(candidate, &features, weights, heads),
+                        age_h,
+                    )
                 }),
                 hand_score,
                 signals,
@@ -356,6 +365,13 @@ const fn for_seen(candidate: &Candidate, total: f64) -> f64 {
     }
 }
 
+/// `total` after the fade of a post `age_h` hours old.
+///
+/// A negative total stays as it is, like in [`for_seen`].
+fn for_age(total: f64, age_h: f64) -> f64 {
+    total.min(total * freshness(age_h))
+}
+
 /// The order of equally ranked posts: newest first, then by id.
 fn tie_break(left: &Candidate, right: &Candidate) -> Ordering {
     right
@@ -463,6 +479,12 @@ fn reasons(candidate: &Candidate, signals: &Signals, is_exploration: bool) -> Ve
 fn age_hours(posted_at: DateTime<Utc>, now: DateTime<Utc>) -> f64 {
     let seconds = (now - posted_at).num_seconds().max(0);
     f64::from(i32::try_from(seconds).unwrap_or(i32::MAX)) / 3600.0
+}
+
+/// The share of its score a post keeps at `age_h` hours old: 1 when new, ½ after a half-life.
+#[must_use]
+pub fn freshness(age_h: f64) -> f64 {
+    0.5_f64.powf(age_h.max(0.0) / FRESHNESS_HALF_LIFE_HOURS)
 }
 
 /// The gravity decay `1 / (age_h + 2)^1.5`.

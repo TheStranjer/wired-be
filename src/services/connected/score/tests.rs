@@ -1,5 +1,7 @@
 //! Tests for the Connected feed's ranking.
 
+mod freshness;
+
 use chrono::TimeDelta;
 use serde_json::json;
 

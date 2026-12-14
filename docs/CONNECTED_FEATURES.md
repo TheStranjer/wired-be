@@ -51,7 +51,8 @@ else gets a 403. `limit` is 1 to 1000, 500 by default, and outside that is a
 ```
 
 The order is the server's ranking by the hand weights and the reader's sliders,
-never a learned model; apps fetch the posts with `GET /api/v1/statuses?id[]=…`
+never a learned model. `server_score` includes the fade with age described under
+"Ranking with the model". Apps fetch the posts with `GET /api/v1/statuses?id[]=…`
 (40 per call). Nothing is stored or logged, and while the Connected mode is off
 `candidates` is empty.
 
@@ -106,6 +107,9 @@ reader's sliders scale features 0 to 5 (`affinity`, `social_proof`, `velocity`,
 weights the reply head. The combined score is raised by 3 so that it is never
 negative, then takes the same out-of-network discount and new-author boost as
 the hand score. Stored vectors are unscaled.
+
+Either score, after the discount of a served post, halves with every 12 hours of
+the post's age (a negative one is left as it is). The vector is unchanged.
 
 ## Discovery
 
