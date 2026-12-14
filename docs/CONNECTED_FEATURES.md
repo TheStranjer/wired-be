@@ -80,6 +80,15 @@ weights the reply head. The combined score is raised by 3 so that it is never
 negative, then takes the same out-of-network discount and new-author boost as
 the hand score. Stored vectors are unscaled.
 
+## Discovery
+
+A follow made through `POST /api/v1/accounts/{id}/follow` or
+`POST /api/v1/follows` is recorded in `connected_discoveries` when a Connected
+ranking of the follower from the last two hours held a post by the followed
+account. Repeat follows of an account already followed or requested are not
+recorded. A row is kept 30 days and goes when either account is deleted. The
+admin status answers the count as `discovery.follows_from_connected_30d`.
+
 ## Versioning
 
 A change of order, formula or count bumps `SCHEMA_VERSION`. Models trained on

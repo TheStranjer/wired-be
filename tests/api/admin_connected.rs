@@ -1,20 +1,27 @@
 //! `GET /api/v1/wired/admin/connected`: the mode, each embedding kind's model,
-//! vectors and last run, and the gates.
+//! vectors and last run, the learning and discovery blocks, and the gates.
 
 #![cfg(test)]
 
 use axum::{Router, http::StatusCode};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use wired_be::{
     models::{
+        connected_model::{self, TrainingRecord},
         embedding_run::{self, EmbeddingRun},
         status::Visibility,
         status_embedding::{self, EmbeddingKind},
         user::User,
     },
-    services::runtime_config,
+    services::{
+        connected::{
+            features::FEATURE_COUNT,
+            learning::{Head, Heads},
+        },
+        runtime_config,
+    },
 };
 
 use crate::common;
@@ -31,6 +38,16 @@ fn untouched() -> Value {
         "embedded": 0,
         "last_run": null,
     })
+}
+
+/// The learning block of a server that never trained, switched off.
+fn untrained() -> Value {
+    json!({"enabled": false, "active_model": null, "last_training": null})
+}
+
+/// The discovery block with no follows.
+fn undiscovered() -> Value {
+    json!({"follows_from_connected_30d": 0})
 }
 
 /// A new admin and a token of theirs holding `scopes`.
@@ -91,7 +108,13 @@ async fn a_fresh_server_reports_passive_with_nothing_configured() {
 
     assert_eq!(
         status_of(&app, &token).await,
-        json!({"mode": "passive", "text": untouched(), "image": untouched()}),
+        json!({
+            "mode": "passive",
+            "text": untouched(),
+            "image": untouched(),
+            "learning": untrained(),
+            "discovery": undiscovered(),
+        }),
     );
 }
 
@@ -147,6 +170,8 @@ async fn configured_and_switched_on_text_with_vectors_and_a_run() {
                 },
             },
             "image": untouched(),
+            "learning": untrained(),
+            "discovery": undiscovered(),
         }),
     );
 }
@@ -192,7 +217,109 @@ async fn a_failed_run_shows_its_error() {
                     "error": "model.safetensors is missing",
                 },
             },
+            "learning": untrained(),
+            "discovery": undiscovered(),
         }),
+    );
+}
+
+/// Heads with no weight on anything.
+fn flat_heads() -> Heads {
+    let head = Head {
+        bias: 0.0,
+        weights: [0.0; FEATURE_COUNT],
+    };
+    Heads {
+        like: head,
+        reply: head,
+        boost: head,
+        show_less: head,
+        dwell: head,
+    }
+}
+
+/// Stores a training attempt, with heads when it was activated.
+async fn train(pool: &PgPool, record: TrainingRecord) {
+    let heads = record.activated.then(flat_heads);
+    let _id = connected_model::insert(pool, &record, heads.as_ref())
+        .await
+        .expect("the attempt stores");
+}
+
+/// Stores that `follower` discovered `target` `days` ago.
+async fn discovery(pool: &PgPool, follower: &User, target: &User, days: i32) {
+    let stored = sqlx::query(
+        "INSERT INTO connected_discoveries (follower_id, followee_id, followed_at)
+         VALUES ($1, $2, now() - make_interval(days => $3))",
+    )
+    .bind(follower.id)
+    .bind(target.id)
+    .bind(days)
+    .execute(pool)
+    .await
+    .expect("the discovery stores")
+    .rows_affected();
+    assert_eq!(stored, 1, "one discovery");
+}
+
+/// The model in force and a newer failed attempt show apart, with the follows.
+#[tokio::test]
+async fn learning_and_discovery_are_reported() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let (admin, token) = admin_token(&pool, "admin:read").await;
+    let bob = common::create_local_user(&pool, "bob").await;
+    let carol = common::create_local_user(&pool, "carol").await;
+    let app = common::test_app(pool.clone());
+    store_settings(&pool, &json!({"learned_ranking": true})).await;
+    let trained = TrainingRecord {
+        trained_at: ran_at(),
+        examples: 4821,
+        positives: 300,
+        auc_model: Some(0.71),
+        auc_baseline: Some(0.66),
+        activated: true,
+    };
+    train(&pool, trained).await;
+    train(
+        &pool,
+        TrainingRecord {
+            trained_at: ran_at() + TimeDelta::days(1),
+            examples: 12,
+            positives: 1,
+            auc_model: None,
+            auc_baseline: None,
+            activated: false,
+        },
+    )
+    .await;
+    discovery(&pool, &admin, &bob, 0).await;
+    discovery(&pool, &admin, &carol, 31).await;
+
+    let answer = status_of(&app, &token).await;
+
+    assert_eq!(
+        answer.get("learning"),
+        Some(&json!({
+            "enabled": true,
+            "active_model": {
+                "trained_at": "2026-12-13T10:00:00Z",
+                "rows": 4821,
+                "auc_model": 0.71,
+                "auc_baseline": 0.66,
+            },
+            "last_training": {
+                "trained_at": "2026-12-14T10:00:00Z",
+                "rows": 12,
+                "auc_model": null,
+                "auc_baseline": null,
+                "activated": false,
+            },
+        })),
+    );
+    assert_eq!(
+        answer.get("discovery"),
+        Some(&json!({"follows_from_connected_30d": 1})),
     );
 }
 

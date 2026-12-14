@@ -27,7 +27,7 @@ pub const PRUNE_BATCH: i64 = 5000;
 /// window, so dropping it cannot bring the post back. The embeddings go after
 /// the rank rows, so a post that just left the window loses its vector in the
 /// same run unless a local user engaged with it in the last 30 days.
-const PRUNES: [(&str, &str); 6] = [
+const PRUNES: [(&str, &str); 7] = [
     (
         "rank",
         "DELETE FROM post_rank_base WHERE status_id IN (
@@ -45,6 +45,12 @@ const PRUNES: [(&str, &str); 6] = [
         "DELETE FROM connected_snapshots WHERE token IN (
     SELECT token FROM connected_snapshots
      WHERE created_at < now() - interval '15 minutes' LIMIT $1)",
+    ),
+    (
+        "discoveries",
+        "DELETE FROM connected_discoveries WHERE (follower_id, followee_id) IN (
+    SELECT follower_id, followee_id FROM connected_discoveries
+     WHERE followed_at < now() - interval '30 days' LIMIT $1)",
     ),
     (
         "author_affinity",
@@ -134,5 +140,7 @@ async fn delete_batch(pool: &PgPool, name: &str, sql: &'static str, batch: i64) 
     Ok(deleted)
 }
 
+#[cfg(test)]
+mod discovery_tests;
 #[cfg(test)]
 mod tests;

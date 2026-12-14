@@ -29,7 +29,9 @@
 //! module's `after_follow_changed` hook lands the
 //! [`notify`] module's follow telling — and the moment a REMOTE followee is
 //! told too: the same hook hands the pair's `Follow` (or the `Undo` of it)
-//! to [`crate::services::federation_out`], which queues the delivery.
+//! to [`crate::services::federation_out`], which queues the delivery. A new
+//! follow from either route is also checked against the caller's recent
+//! Connected rankings ([`connected_discovery`]).
 //!
 //! `POST /api/v1/follows` is Pleroma's `AccountController.follow_by_uri`
 //! (`lib/pleroma/web/mastodon_api/controllers/account_controller.ex`): the
@@ -59,7 +61,8 @@ use axum::{
     extract::{Path, State},
 };
 use serde::Deserialize;
-use tracing::debug;
+use tracing::{debug, warn};
+use uuid::Uuid;
 
 use crate::{
     api::{
@@ -75,6 +78,7 @@ use crate::{
         webfinger_client::strip_finger_prefixes,
     },
     models::{
+        connected_discovery,
         follow::{self, Follow, FollowState, FollowToggles},
         user::User,
     },
@@ -154,8 +158,7 @@ pub(super) async fn follow_account(
     auth.require_any(&[WRITE_FOLLOWS, FOLLOW])?;
     let target = visible_account_or_404(&state, &id, Some(&auth.0)).await?;
     let toggles = params.into_toggles();
-    let created = follow::follow(&state.db, &state.config.base_url, &auth.0, &target).await?;
-    let stored = store_toggles(&state, created, toggles).await?;
+    let stored = write_follow(&state, &auth.0, &target, toggles).await?;
     debug!(
         follow = %stored.id,
         user = %auth.0.id,
@@ -169,6 +172,40 @@ pub(super) async fn follow_account(
     Ok(Json(
         Relationship::load_one(&state.db, auth.0.id, target.id).await?,
     ))
+}
+
+/// The write of both follow routes: the follow, its toggles and its discovery.
+///
+/// Only a follow that opens the relationship can be a Connected discovery; a
+/// repeat follow of a pending or accepted pair is how toggles are rewritten.
+///
+/// # Errors
+///
+/// Those of [`follow::follow`] and [`store_toggles`].
+async fn write_follow(
+    state: &AppState,
+    follower: &User,
+    target: &User,
+    toggles: FollowToggles,
+) -> AppResult<Follow> {
+    let was_open = follow::get(&state.db, follower.id, target.id)
+        .await?
+        .is_some_and(|row| row.state != FollowState::Rejected);
+    let created = follow::follow(&state.db, &state.config.base_url, follower, target).await?;
+    let stored = store_toggles(state, created, toggles).await?;
+    if !was_open {
+        note_discovery(state, follower.id, target.id).await;
+    }
+    Ok(stored)
+}
+
+/// Records a follow that started from Connected, only warning on a failure.
+async fn note_discovery(state: &AppState, follower_id: Uuid, target_id: Uuid) {
+    let recorded =
+        connected_discovery::record_if_discovered(&state.db, follower_id, target_id).await;
+    if let Err(error) = recorded {
+        warn!(%error, "the Connected discovery was not recorded");
+    }
 }
 
 /// Writes the toggles a follow named onto the row [`follow::follow`] returned
@@ -268,8 +305,7 @@ pub(super) async fn follow_by_uri(
     };
     let target = resolve_actor_or_fetch(&state, uri, Some(&auth.0)).await?;
     let toggles = params.into_toggles();
-    let created = follow::follow(&state.db, &state.config.base_url, &auth.0, &target).await?;
-    let stored = store_toggles(&state, created, toggles).await?;
+    let stored = write_follow(&state, &auth.0, &target, toggles).await?;
     debug!(
         follow = %stored.id,
         user = %auth.0.id,
@@ -414,6 +450,14 @@ mod tests {
             .map(|(key, value)| ((*key).to_owned(), json!(value)))
             .collect::<Map<String, Value>>();
         serde_json::from_value(Value::Object(map)).expect("the fixture params parse")
+    }
+
+    /// A database that fails the discovery record does not fail the follow.
+    #[tokio::test]
+    async fn a_failed_discovery_record_is_swallowed() {
+        let state = crate::test_support::broken_state().await;
+
+        note_discovery(&state, Uuid::now_v7(), Uuid::now_v7()).await;
     }
 
     #[test]
