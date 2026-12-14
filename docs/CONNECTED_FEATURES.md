@@ -61,6 +61,15 @@ matched a row served to the reader in the last 48 hours; other ids are ignored.
 Dwell time adds up across reports, to at most one hour per row, and an opened
 flag stays set. While the Connected mode is off, nothing is accepted.
 
+## Training
+
+Once a day, unless the Connected mode is off, the server trains on the served
+rows that are 1 to 30 days old and stores the attempt in `connected_models` (the
+newest 30 are kept). A model is activated only with at least 2000 examples, at
+least 50 engaged ones, and an AUC on the newest fifth that exceeds the hand
+weights' by more than 0.01. The admin config subkey `learned_ranking` does not
+affect training.
+
 ## Versioning
 
 A change of order, formula or count bumps `SCHEMA_VERSION`. Models trained on

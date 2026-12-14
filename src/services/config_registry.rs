@@ -30,8 +30,8 @@
 //!   frontend, keyed by frontend name (`soapbox_fe`, `pleroma_fe`, …); a
 //!   write replaces each named subkey's whole object;
 //! - `:wired` `:connected`: the Connected feed's mode (`off`, `passive`,
-//!   `crawl`) and its `text_embeddings` and `image_embeddings` switches
-//!   (Wired's own key);
+//!   `crawl`) and its `text_embeddings`, `image_embeddings` and
+//!   `learned_ranking` switches (Wired's own key);
 //! - `:wired` `:peer_crawl` — the Connected feed's peer crawl budgets
 //!   (Wired's own key).
 //!

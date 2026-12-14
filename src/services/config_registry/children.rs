@@ -241,7 +241,7 @@ pub(super) const OAUTH_TOKEN_TTL_CHILDREN: [ChildDescription; 3] = [
 ];
 
 /// The children of `:wired` `:connected`.
-pub(super) const CONNECTED_CHILDREN: [ChildDescription; 3] = [
+pub(super) const CONNECTED_CHILDREN: [ChildDescription; 4] = [
     hinted(
         "mode",
         ValueKind::String,
@@ -258,6 +258,12 @@ pub(super) const CONNECTED_CHILDREN: [ChildDescription; 3] = [
         "image_embeddings",
         ValueKind::Boolean,
         "Rank Connected by what post images show, using the image model in WIRED_IMAGE_MODEL_DIR.",
+        &[Suggestion::Flag(false)],
+    ),
+    hinted(
+        "learned_ranking",
+        ValueKind::Boolean,
+        "Rank Connected with the nightly learned model when it beats the hand weights.",
         &[Suggestion::Flag(false)],
     ),
 ];

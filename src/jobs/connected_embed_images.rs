@@ -210,7 +210,7 @@ async fn embed_images(state: &AppState, load: Loader) -> AppResult<()> {
 async fn gate(state: &AppState) -> AppResult<Option<PathBuf>> {
     let settings = connected_settings(&state.db).await?;
     let dir = state.config.embeddings.image_model_dir.as_ref();
-    let closed = match (settings.mode.is_on(), settings.image_embeddings, dir) {
+    let closed = match (settings.mode.is_on(), settings.embeddings.image, dir) {
         (false, _, _) => "the mode is off",
         (true, false, _) => "image_embeddings is false",
         (true, true, None) => "no image model directory is set",

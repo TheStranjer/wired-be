@@ -108,6 +108,10 @@ const JOB_HANDLERS: &[(&str, HandlerFn)] = &[
         jobs::connected_profiles::handle_profiles,
     ),
     (
+        jobs::connected_train::KIND_TRAIN,
+        jobs::connected_train::handle_train,
+    ),
+    (
         jobs::connected_backfill::KIND_BACKFILL,
         jobs::connected_backfill::handle_backfill,
     ),

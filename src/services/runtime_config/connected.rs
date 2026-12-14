@@ -1,5 +1,6 @@
 //! The `:wired` `:connected` entry: how much of the Connected feed runs, which
-//! embeddings it uses, and the check an admin's write must pass.
+//! embeddings it uses, whether a learned model ranks it, and the check an
+//! admin's write must pass.
 
 use serde_json::Value;
 use sqlx::PgPool;
@@ -59,37 +60,51 @@ impl ConnectedMode {
     }
 }
 
+/// Which embedding models run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EmbeddingSwitches {
+    /// Whether post text is embedded.
+    pub text: bool,
+    /// Whether post images are embedded.
+    pub image: bool,
+}
+
 /// The Connected settings in force.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConnectedSettings {
     /// The instance's mode.
     pub mode: ConnectedMode,
-    /// Whether Connected ranks by what posts say.
-    pub text_embeddings: bool,
-    /// Whether Connected ranks by what post images show.
-    pub image_embeddings: bool,
+    /// Which embeddings Connected ranks by.
+    pub embeddings: EmbeddingSwitches,
+    /// Whether an activated learned model ranks the Connected timeline.
+    pub learned_ranking: bool,
 }
 
 impl ConnectedSettings {
     /// What applies while nothing is stored.
     pub const DEFAULT: Self = Self {
         mode: ConnectedMode::Passive,
-        text_embeddings: false,
-        image_embeddings: false,
+        embeddings: EmbeddingSwitches {
+            text: false,
+            image: false,
+        },
+        learned_ranking: false,
     };
 
     /// The defaults overlaid with the stored `row`.
     fn overlaid(row: &Value) -> Self {
         let default = Self::DEFAULT;
+        let switch = |name, fallback| field(row, name, Value::as_bool).unwrap_or(fallback);
         Self {
             mode: field(row, "mode", |value| {
                 value.as_str().and_then(ConnectedMode::parse)
             })
             .unwrap_or(default.mode),
-            text_embeddings: field(row, "text_embeddings", Value::as_bool)
-                .unwrap_or(default.text_embeddings),
-            image_embeddings: field(row, "image_embeddings", Value::as_bool)
-                .unwrap_or(default.image_embeddings),
+            embeddings: EmbeddingSwitches {
+                text: switch("text_embeddings", default.embeddings.text),
+                image: switch("image_embeddings", default.embeddings.image),
+            },
+            learned_ranking: switch("learned_ranking", default.learned_ranking),
         }
     }
 }
@@ -140,7 +155,7 @@ fn check_setting(name: &str, setting: &Value) -> Result<(), String> {
             .and_then(ConnectedMode::parse)
             .map(drop)
             .ok_or_else(|| "mode must be off, passive or crawl".to_owned()),
-        "text_embeddings" | "image_embeddings" => setting
+        "text_embeddings" | "image_embeddings" | "learned_ranking" => setting
             .is_boolean()
             .then_some(())
             .ok_or_else(|| format!("{name} must be a boolean")),
@@ -245,8 +260,23 @@ mod tests {
             ),
         ] {
             let settings = settings_from(&value).await;
-            assert_eq!(settings.text_embeddings, text, "{value}");
-            assert_eq!(settings.image_embeddings, image, "{value}");
+            assert_eq!(settings.embeddings.text, text, "{value}");
+            assert_eq!(settings.embeddings.image, image, "{value}");
+            assert!(!settings.learned_ranking, "{value}");
+        }
+    }
+
+    /// Learned ranking is off until stored, and a stored value is read.
+    #[tokio::test]
+    async fn stored_learned_ranking_is_answered() {
+        for (value, expected) in [
+            (json!({}), false),
+            (json!({"learned_ranking": true}), true),
+            (json!({"learned_ranking": false}), false),
+            (json!({"learned_ranking": "yes"}), false),
+        ] {
+            let settings = settings_from(&value).await;
+            assert_eq!(settings.learned_ranking, expected, "{value}");
         }
     }
 
@@ -261,19 +291,22 @@ mod tests {
             settings,
             ConnectedSettings {
                 mode: ConnectedMode::Crawl,
-                text_embeddings: false,
-                image_embeddings: true,
+                embeddings: EmbeddingSwitches {
+                    text: false,
+                    image: true,
+                },
+                learned_ranking: false,
             }
         );
         let other = settings_from(&json!({"mode": 2, "text_embeddings": true})).await;
         assert_eq!(other.mode, ConnectedMode::Passive, "the default mode");
-        assert!(other.text_embeddings, "the good switch stands");
+        assert!(other.embeddings.text, "the good switch stands");
     }
 
-    /// Both switches take either boolean in wire form, and nothing else.
+    /// Every switch takes either boolean in wire form, and nothing else.
     #[test]
     fn check_value_judges_the_switches() {
-        for name in ["text_embeddings", "image_embeddings"] {
+        for name in ["text_embeddings", "image_embeddings", "learned_ranking"] {
             let keyword = format!(":{name}");
             for flag in [true, false] {
                 let value = json!([{"tuple": [keyword, flag]}]);
@@ -306,8 +339,9 @@ mod tests {
             defaults,
             json!({
                 "mode": fallback.mode.name(),
-                "text_embeddings": fallback.text_embeddings,
-                "image_embeddings": fallback.image_embeddings,
+                "text_embeddings": fallback.embeddings.text,
+                "image_embeddings": fallback.embeddings.image,
+                "learned_ranking": fallback.learned_ranking,
             }),
             "the registry and the reader agree"
         );

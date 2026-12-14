@@ -112,7 +112,7 @@ async fn embed_text(state: &AppState) -> AppResult<()> {
 async fn gate(state: &AppState) -> AppResult<Option<PathBuf>> {
     let settings = connected_settings(&state.db).await?;
     let dir = state.config.embeddings.text_model_dir.as_ref();
-    let closed = match (settings.mode.is_on(), settings.text_embeddings, dir) {
+    let closed = match (settings.mode.is_on(), settings.embeddings.text, dir) {
         (false, _, _) => "the mode is off",
         (true, false, _) => "text_embeddings is false",
         (true, true, None) => "no text model directory is set",

@@ -120,6 +120,38 @@ async fn an_admin_can_switch_text_embeddings_on() {
     );
 }
 
+/// Learned ranking is off until an admin stores it, which reads back.
+#[tokio::test]
+async fn an_admin_can_switch_learned_ranking_on() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let app = common::test_app(pool.clone());
+    let token = config_admin(&pool, "learnstore").await;
+    assert_eq!(
+        effective(&app, &token, ":learned_ranking").await,
+        json!(false),
+        "the default"
+    );
+
+    let posted = post_configs(
+        &app,
+        &token,
+        json!([{
+            "group": ":wired",
+            "key": ":connected",
+            "value": [{"tuple": [":learned_ranking", true]}],
+        }]),
+    )
+    .await;
+    common::assert_answer(&posted, StatusCode::OK, "the write");
+
+    assert_eq!(
+        effective(&app, &token, ":learned_ranking").await,
+        json!(true),
+        "the row wins"
+    );
+}
+
 /// A switch that is not a boolean is a 422.
 #[tokio::test]
 async fn a_non_boolean_switch_is_422() {

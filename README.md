@@ -76,7 +76,12 @@ plus the peer crawl). The advertised features follow it:
 boolean subkeys `text_embeddings` and `image_embeddings` (default `false`)
 switch on the embedding models that rank Connected by what posts say and by
 what their images show (see `WIRED_TEXT_MODEL_DIR` and
-`WIRED_IMAGE_MODEL_DIR`); any other subkey or value is a 422.
+`WIRED_IMAGE_MODEL_DIR`). The boolean subkey `learned_ranking` (default
+`false`) lets an activated learned model rank Connected; a nightly job trains
+one from the posts served to learning readers and activates it only when it
+beats the hand weights (see
+[`docs/CONNECTED_FEATURES.md`](docs/CONNECTED_FEATURES.md)). Any other subkey
+or value is a 422.
 `:wired/:peer_crawl` holds the crawl's budgets:
 `hourly_budget` (peer polls per hour,
 `120`, 0 to 10000), `frontier_cap` (known peers kept, `5000`, 0 to 100000),
