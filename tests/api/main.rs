@@ -187,6 +187,9 @@ mod collections;
 /// admin reads.
 mod admin_connected;
 
+/// `GET /api/v1/wired/timelines/connected/candidates`: the batch a device
+/// reader ranks.
+mod connected_candidates;
 /// Which lookups and listings keep a discovery-only post.
 mod connected_discovery_lookups;
 /// `POST /api/v1/wired/timelines/connected/impressions`: dwell time and opens
