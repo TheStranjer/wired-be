@@ -170,7 +170,12 @@ static REGISTRY: [RegistryEntry; 11] = [
         kind: ValueKind::Group,
         description: "Connected feed: whether it runs, and whether it crawls peers",
         children: &CONNECTED_CHILDREN,
-        subkeys: &["mode", "text_embeddings", "image_embeddings"],
+        subkeys: &[
+            "mode",
+            "text_embeddings",
+            "image_embeddings",
+            "learned_ranking",
+        ],
         requires_restart: false,
         defaults: connected_defaults,
     },
@@ -224,9 +229,14 @@ fn token_ttl_defaults(config: &Config) -> Value {
     json!({ "admin": ttls.admin, "bot": ttls.bot, "user": ttls.user })
 }
 
-/// The `:connected` fallback: passive, with both embeddings off.
+/// The `:connected` fallback: passive, with every switch off.
 fn connected_defaults(_config: &Config) -> Value {
-    json!({ "mode": "passive", "text_embeddings": false, "image_embeddings": false })
+    json!({
+        "mode": "passive",
+        "text_embeddings": false,
+        "image_embeddings": false,
+        "learned_ranking": false,
+    })
 }
 
 /// The `:peer_crawl` fallback: fixed values, no environment variable.

@@ -269,6 +269,12 @@ fn descriptions_document_every_whitelisted_key() {
                 "description": "Rank Connected by what post images show, using the image model in WIRED_IMAGE_MODEL_DIR.",
                 "suggestions": [false],
             },
+            {
+                "key": "learned_ranking",
+                "type": "boolean",
+                "description": "Rank Connected with the nightly learned model when it beats the hand weights.",
+                "suggestions": [false],
+            },
         ]),
         "the :connected children"
     );

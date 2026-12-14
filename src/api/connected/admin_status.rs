@@ -118,14 +118,14 @@ pub(super) async fn show(
         &state.db,
         EmbeddingKind::Text,
         dirs.text_model_dir.as_deref(),
-        settings.text_embeddings,
+        settings.embeddings.text,
     )
     .await?;
     let image = embedding_status(
         &state.db,
         EmbeddingKind::Image,
         dirs.image_model_dir.as_deref(),
-        settings.image_embeddings,
+        settings.embeddings.image,
     )
     .await?;
     Ok(Json(AdminConnectedEntity {

@@ -31,6 +31,7 @@ pub mod connected_profiles;
 pub mod connected_prune;
 pub mod connected_pull;
 pub mod connected_refresh;
+pub mod connected_train;
 pub mod deletion;
 pub mod idempotency;
 pub mod imports;

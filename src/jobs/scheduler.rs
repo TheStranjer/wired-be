@@ -15,8 +15,8 @@
 //! the fifteen-minute Connected trend pull, the daily Connected frontier seed
 //! the hourly Connected prune, the hourly Connected discovery prune, the
 //! five-minute Connected text embeddings, the ten-minute Connected image
-//! embeddings and the hourly Connected interest profiles; later tickets append
-//! one line per entry),
+//! embeddings, the hourly Connected interest profiles and the daily Connected
+//! ranking training; later tickets append one line per entry),
 //! and [`run`] ticks every
 //! ten seconds, enqueueing each registry job with the
 //! `unique_key` `periodic:<kind>:<bucket>` — where [`bucket`] is
@@ -64,7 +64,7 @@ pub struct PeriodicJob {
 }
 
 /// The Connected feed's recurring jobs, all on the low-priority lane.
-const CONNECTED_JOBS: [PeriodicJob; 9] = [
+const CONNECTED_JOBS: [PeriodicJob; 10] = [
     PeriodicJob {
         kind: super::connected_crawl::KIND_CRAWL,
         queue: super::QUEUE_CONNECTED,
@@ -109,6 +109,11 @@ const CONNECTED_JOBS: [PeriodicJob; 9] = [
         kind: super::connected_profiles::KIND_PROFILES,
         queue: super::QUEUE_CONNECTED,
         every: Duration::from_hours(1),
+    },
+    PeriodicJob {
+        kind: super::connected_train::KIND_TRAIN,
+        queue: super::QUEUE_CONNECTED,
+        every: Duration::from_hours(24),
     },
 ];
 
@@ -205,8 +210,10 @@ const CONNECTED_JOBS: [PeriodicJob; 9] = [
 /// ([`connected.embed_text`](super::connected_embed_text::KIND_EMBED_TEXT))
 /// and of their pictures every ten
 /// ([`connected.embed_images`](super::connected_embed_images::KIND_EMBED_IMAGES)),
-/// and the hourly interest profile of each local reader
-/// ([`connected.profiles`](super::connected_profiles::KIND_PROFILES)).
+/// the hourly interest profile of each local reader
+/// ([`connected.profiles`](super::connected_profiles::KIND_PROFILES)) and the
+/// daily training of the learned ranking
+/// ([`connected.train`](super::connected_train::KIND_TRAIN)).
 #[must_use]
 pub fn periodic_jobs() -> Vec<PeriodicJob> {
     let mut jobs = vec![

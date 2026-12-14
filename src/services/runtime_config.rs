@@ -54,7 +54,7 @@ mod view;
 mod wire;
 
 pub use self::{
-    connected::{ConnectedMode, ConnectedSettings, connected_settings},
+    connected::{ConnectedMode, ConnectedSettings, EmbeddingSwitches, connected_settings},
     frontend::{decode_frontend_configurations, wire_of},
     peer_crawl::{PeerCrawlSettings, peer_crawl_settings},
     storage::{all, db_keys, remove, stored, write},
