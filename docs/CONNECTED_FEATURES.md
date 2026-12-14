@@ -32,6 +32,29 @@ The vectors are for two of the Connected consents:
 - `learning`: the models are trained on the server.
 - `device`: the model runs on the phone, which receives the same vectors.
 
+## Candidates for the device
+
+`GET /api/v1/wired/timelines/connected/candidates?limit=500` (scope
+`read:statuses`) serves `device` readers the batch their phone reranks; anyone
+else gets a 403. `limit` is 1 to 1000, 500 by default, and outside that is a
+422.
+
+```json
+{"schema": 1,
+ "feature_names": ["affinity", "social_proof", "velocity", "tag_affinity",
+                   "text_similarity", "image_similarity", "followed", "two_hop",
+                   "new_author", "age"],
+ "candidates": [{"id": "…",
+                 "features": [0.1, 0, 0.4, 0, 0.3, 0, 1, 0, 0, 0.2],
+                 "server_score": 0.83, "exploration": false,
+                 "reasons": [{"kind": "followed"}]}]}
+```
+
+The order is the server's ranking by the hand weights and the reader's sliders,
+never a learned model; apps fetch the posts with `GET /api/v1/statuses?id[]=…`
+(40 per call). Nothing is stored or logged, and while the Connected mode is off
+`candidates` is empty.
+
 ## Where it is kept
 
 `connected_snapshots.details` holds one `{"f": [...], "x": bool, "s": number}`

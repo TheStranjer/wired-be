@@ -3,6 +3,7 @@
 //! (`docs/ARCHITECTURE.md` decision 17).
 
 mod admin_status;
+mod candidates;
 mod impressions;
 mod preferences;
 mod show_less;
@@ -24,6 +25,10 @@ pub(super) fn router() -> Router<AppState> {
         .route(
             "/wired/timelines/connected",
             get(timeline::connected_timeline),
+        )
+        .route(
+            "/wired/timelines/connected/candidates",
+            get(candidates::connected_candidates),
         )
         .route(
             "/wired/timelines/connected/weights",

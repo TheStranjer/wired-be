@@ -187,6 +187,9 @@ mod collections;
 /// admin reads.
 mod admin_connected;
 
+/// `GET /api/v1/wired/timelines/connected/candidates`: the batch a device
+/// reader ranks.
+mod connected_candidates;
 /// Follows that started from Connected, recorded by the follow routes.
 mod connected_discovery;
 /// Which lookups and listings keep a discovery-only post.
