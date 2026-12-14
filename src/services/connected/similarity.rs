@@ -124,6 +124,7 @@ mod tests {
             tag_affinity: 0.0,
             best_tag: None,
             is_new_author: false,
+            is_seen: false,
             text_similarity: None,
             image_similarity: None,
         }

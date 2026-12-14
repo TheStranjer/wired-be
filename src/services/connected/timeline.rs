@@ -220,6 +220,7 @@ mod tests {
         models::{
             connected_model::TrainingRecord,
             connected_preferences::{ConnectedPreferences, put},
+            connected_served,
             favourite::favourite,
             follow::follow,
             status::{NewStatus, insert},
@@ -372,6 +373,46 @@ mod tests {
             .iter()
             .map(|placed| placed.status_id)
             .collect()
+    }
+
+    /// Posts served by one build rank lower in the next.
+    #[tokio::test]
+    async fn build_pushes_down_what_was_served() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool().clone();
+        let alice = local_user(&pool, "alice").await;
+        let bob = local_user(&pool, "bob").await;
+        let carol = local_user(&pool, "carol").await;
+        let dave = local_user(&pool, "dave").await;
+        let erin = local_user(&pool, "erin").await;
+        for author in [&bob, &carol] {
+            follow(&pool, TEST_BASE_URL, &alice, author)
+                .await
+                .map(drop)
+                .expect("the follow stores");
+        }
+        let hot = post(&pool, &bob, "twice liked").await;
+        let warm = post(&pool, &carol, "liked once").await;
+        // Neither liker is followed, so the likes are engagement and nothing more.
+        for (liker, liked) in [(&dave, hot), (&erin, hot), (&dave, warm)] {
+            favourite(&pool, TEST_BASE_URL, liker.id, liked)
+                .await
+                .map(drop)
+                .expect("the favourite stores");
+        }
+        let first = build(&app_state(&pool), &alice)
+            .await
+            .expect("the snapshot builds");
+        let top = first.ranked.get(..1).expect("a top post");
+        let logged = connected_served::record_page(&pool, alice.id, top)
+            .await
+            .expect("the page records");
+        assert_eq!(logged, 1, "the top post is logged");
+
+        let second = built_order(&pool, &alice).await;
+
+        assert_eq!(top.first().map(|placed| placed.status_id), Some(hot));
+        assert_eq!(second, [warm, hot], "the served post drops");
     }
 
     /// With the switch, a model and the learning tier, the heads decide.

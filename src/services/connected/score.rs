@@ -4,8 +4,10 @@
 //! then fills the feed slot by slot: a share of slots goes to exploring
 //! accounts outside the viewer's network, and every repeat of an author is
 //! discounted. A score is the weighted sum of the signals, or comes from the
-//! [`learning`](super::learning) heads when [`rank`] is given some. Nothing
-//! here reads the database or the clock.
+//! [`learning`](super::learning) heads when [`rank`] is given some. Either way,
+//! a post the viewer was already served is discounted by [`SEEN_FACTOR`] and
+//! explored only when no unseen outsider is left. Nothing here reads the
+//! database or the clock.
 
 use std::{cmp::Ordering, collections::HashMap};
 
@@ -20,6 +22,8 @@ use crate::{entities::status::Reason, models::connected_weights::Weights};
 
 /// The score multiplier of a new author the viewer does not follow.
 pub const NEW_AUTHOR_BOOST: f64 = 1.25;
+/// The score multiplier of a post the viewer was already served.
+pub const SEEN_FACTOR: f64 = 0.3;
 /// The score multiplier applied once per already placed post of an author.
 pub const DIVERSITY_DECAY: f64 = 0.5;
 /// The smallest multiplier author diversity applies.
@@ -83,6 +87,8 @@ pub struct Candidate {
     pub best_tag: Option<String>,
     /// Whether the author has fewer than 25 followers.
     pub is_new_author: bool,
+    /// Whether the reader was served it within the last day.
+    pub is_seen: bool,
     /// Cosine similarity of the post's text to the viewer's interests, when both have vectors.
     pub text_similarity: Option<f64>,
     /// Cosine similarity of the post's image to the viewer's interests, when both have vectors.
@@ -281,7 +287,7 @@ fn score_of(candidate: &Candidate, signals: &Signals, weights: &Weights) -> f64 
             ),
         ),
     );
-    for_reach(candidate, total, weights)
+    for_seen(candidate, for_reach(candidate, total, weights))
 }
 
 /// The score `heads` give one candidate with `features`, never negative.
@@ -293,7 +299,7 @@ fn learned_score_of(
 ) -> f64 {
     let combined = heads.combined(&slid(features, weights), weights.replies);
     let total = (combined + LEARNED_OFFSET).max(0.0);
-    for_reach(candidate, total, weights)
+    for_seen(candidate, for_reach(candidate, total, weights))
 }
 
 /// `features` as the viewer's sliders scale them for learned heads.
@@ -339,6 +345,17 @@ const fn for_reach(candidate: &Candidate, total: f64, weights: &Weights) -> f64 
     }
 }
 
+/// `total` after the discount of an already served post.
+///
+/// A negative total stays as it is: multiplying it would raise the post.
+const fn for_seen(candidate: &Candidate, total: f64) -> f64 {
+    if candidate.is_seen {
+        total.min(total * SEEN_FACTOR)
+    } else {
+        total
+    }
+}
+
 /// The order of equally ranked posts: newest first, then by id.
 fn tie_break(left: &Candidate, right: &Candidate) -> Ordering {
     right
@@ -347,16 +364,19 @@ fn tie_break(left: &Candidate, right: &Candidate) -> Ordering {
         .then_with(|| left.status_id.cmp(&right.status_id))
 }
 
-/// Where in `open` the next exploration pick is: the fastest outsider.
+/// Where in `open` the next exploration pick is: the fastest unseen outsider.
+///
+/// A seen outsider explores only when no unseen one is left.
 fn exploration_position(open: &[Scored<'_>]) -> Option<usize> {
     open.iter()
         .enumerate()
         .filter(|(_, entry)| entry.candidate.reach == Reach::Outside)
         .min_by(|(_, left), (_, right)| {
-            right
-                .signals
-                .velocity
-                .total_cmp(&left.signals.velocity)
+            // `false` sorts first, so every unseen post beats every seen one.
+            left.candidate
+                .is_seen
+                .cmp(&right.candidate.is_seen)
+                .then_with(|| right.signals.velocity.total_cmp(&left.signals.velocity))
                 .then_with(|| tie_break(left.candidate, right.candidate))
         })
         .map(|(position, _)| position)

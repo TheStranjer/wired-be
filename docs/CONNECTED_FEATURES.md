@@ -69,6 +69,10 @@ vector, `schema_version`, score and exploration flag. A row is kept 30 days, and
 goes when its reader leaves the learning tier or deletes the account, when its
 post is deleted, or when the Connected mode is turned off.
 
+The same rows keep a refresh fresh. For 24 hours after a row is written, a post
+its reader dwelt on for 4 seconds or opened anything of is left out of their
+ranking, and any other is ranked at 0.3 of its score. The vector is unchanged.
+
 Apps add what the reader did with
 `POST /api/v1/wired/timelines/connected/impressions` (scope `write:accounts`,
 `learning` readers only, anyone else gets a 403):
