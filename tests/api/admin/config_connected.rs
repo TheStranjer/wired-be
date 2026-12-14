@@ -246,10 +246,11 @@ async fn deleting_a_crawl_mode_queues_a_cleanup() {
     let token = config_admin(&pool, "modedelete").await;
     let crawl = post_configs(&app, &token, mode_item("crawl")).await;
     common::assert_answer(&crawl, StatusCode::OK, "crawl");
+    let seed = ("connected.seed_peers".to_owned(), json!({}));
     assert_eq!(
         connected_jobs(&pool).await,
-        vec![],
-        "raising queues nothing"
+        vec![seed.clone()],
+        "raising to crawl queues a seed"
     );
 
     let deleted = post_configs(
@@ -262,10 +263,13 @@ async fn deleting_a_crawl_mode_queues_a_cleanup() {
 
     assert_eq!(
         connected_jobs(&pool).await,
-        vec![(
-            "connected.mode_cleanup".to_owned(),
-            json!({"from": "crawl", "to": "passive"}),
-        )]
+        vec![
+            (
+                "connected.mode_cleanup".to_owned(),
+                json!({"from": "crawl", "to": "passive"}),
+            ),
+            seed,
+        ]
     );
 }
 

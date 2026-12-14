@@ -511,3 +511,24 @@ async fn seed_runs_daily_from_known_domains() {
         "the crawl runs every five minutes, the seed daily"
     );
 }
+
+/// A second on-demand seed adds nothing while the first is still live.
+#[tokio::test]
+async fn enqueue_seed_twice_leaves_one_live_job() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool().clone();
+
+    enqueue_seed(&pool).await.expect("the first enqueue");
+    enqueue_seed(&pool).await.expect("the second enqueue");
+
+    let jobs =
+        sqlx::query_as::<_, (String, String, i32)>("SELECT queue, kind, max_attempts FROM jobs")
+            .fetch_all(&pool)
+            .await
+            .expect("the jobs read");
+    assert_eq!(
+        jobs,
+        [(QUEUE_CONNECTED.to_owned(), KIND_SEED.to_owned(), 1)],
+        "one seed waits"
+    );
+}

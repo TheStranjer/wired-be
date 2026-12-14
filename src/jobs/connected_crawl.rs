@@ -2,27 +2,31 @@
 //! feed's walk through the peer graph.
 //!
 //! The frontier ([`crawl_peer`]) starts from the hosts this instance already
-//! knows ([`KIND_SEED`], daily). Every five minutes [`KIND_CRAWL`] visits the
+//! knows ([`KIND_SEED`], daily and on a switch to crawl mode). Every five
+//! minutes [`KIND_CRAWL`] visits the
 //! due hosts of highest [`peer_priority`], reads their `NodeInfo` and peers
 //! list, and adds the unseen domains, so the walk goes breadth-first through
 //! the whole graph until the configured frontier cap. A fixed share of each
 //! run goes to never-polled or unengaged hosts, so discovery is not starved by
 //! the instances visited most.
 //!
-//! Both run on [`QUEUE_CONNECTED`](super::QUEUE_CONNECTED). The crawl asks
+//! Both run on [`QUEUE_CONNECTED`]. The crawl asks
 //! [`load::should_yield`] before every host and fetches only under a
 //! background permit.
 
 use chrono::{DateTime, TimeDelta, Utc};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use tracing::debug;
 
 use crate::{
     error::AppResult,
     federation::mrf,
-    jobs::{AttemptInfo, HandlerFuture, JobErrorExt as _},
-    models::crawl_peer::{self, CrawlPeer},
+    jobs::{AttemptInfo, HandlerFuture, JobErrorExt as _, QUEUE_CONNECTED},
+    models::{
+        crawl_peer::{self, CrawlPeer},
+        job::{self, NewJob},
+    },
     services::{
         connected::{
             fetch::BackgroundFetchError,
@@ -37,7 +41,7 @@ use crate::{
 
 /// The crawl job kind (every 5 minutes).
 pub const KIND_CRAWL: &str = "connected.crawl";
-/// The daily frontier seed job kind.
+/// The frontier seed job kind (daily, and on a switch to crawl mode).
 pub const KIND_SEED: &str = "connected.seed_peers";
 /// Crawl runs per hour (the job period is 5 minutes).
 pub const RUNS_PER_HOUR: i64 = 12;
@@ -142,6 +146,23 @@ pub fn handle_crawl(state: AppState, _attempt: AttemptInfo, _args: Value) -> Han
 /// The registry handler for [`KIND_SEED`].
 pub fn handle_seed(state: AppState, _attempt: AttemptInfo, _args: Value) -> HandlerFuture {
     Box::pin(async move { seed(&state).await.job_retry("connected peer seed") })
+}
+
+/// Queues a frontier seed run now, unless one is already queued.
+///
+/// # Errors
+///
+/// Any database failure arrives as [`AppError::Database`](crate::error::AppError).
+pub async fn enqueue_seed(pool: &PgPool) -> AppResult<()> {
+    let new_job = NewJob {
+        queue: QUEUE_CONNECTED,
+        kind: KIND_SEED,
+        args: json!({}),
+        run_at: None,
+        max_attempts: Some(1),
+        unique_key: Some("connected.seed_peers.mode_change"),
+    };
+    job::enqueue(pool, new_job).await.map(drop)
 }
 
 /// Seeds the frontier from the known hosts, in crawl mode only.
