@@ -662,9 +662,10 @@ async fn a_deactivated_user_resolves_as_suspended_and_a_deleted_one_is_gone() {
     );
 }
 
-/// The Atom/RSS feed addresses are not served: the account feed in its three
-/// spellings and the tag feed fall through to the app-wide JSON 404 (marked
+/// The Atom/RSS account feed addresses are not served: the account feed in
+/// its three spellings falls through to the app-wide JSON 404 (marked
 /// `x-wired-fallback: 1`), whatever `Accept` says, for a user that exists.
+/// (`/tags/{name}` is a page redirect to the frontend since WBE-1231.)
 #[tokio::test]
 async fn the_feed_addresses_fall_through_to_the_fallback() {
     let db = common::test_db().await;
@@ -675,7 +676,6 @@ async fn the_feed_addresses_fall_through_to_the_fallback() {
         "/users/alice/feed.atom",
         "/users/alice/feed.rss",
         "/users/alice/feed",
-        "/tags/rust.rss",
     ] {
         let response = common::TestRequest::get(path).send(&app).await;
         assert_eq!(

@@ -49,6 +49,7 @@ use wired_be::{
 use crate::common;
 
 mod page_redirects;
+mod tag_pages;
 
 /// The media type of an `ActivityPub` document, charset included.
 const ACTIVITY_JSON: &str = "application/activity+json; charset=utf-8";

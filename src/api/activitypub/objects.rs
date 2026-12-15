@@ -11,6 +11,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri, header},
     response::{IntoResponse as _, Response},
 };
+use url::form_urlencoded;
 use uuid::Uuid;
 
 use crate::{
@@ -179,6 +180,27 @@ pub(super) async fn get_notice(
         object_core(&state, &id, None, &headers, &uri).await
     } else if wants_page(&headers) {
         frontend_redirect(&state.config, &format!("notice/{id}"))
+    } else {
+        Err(AppError::RouteNotFound)
+    };
+    with_vary(outcome)
+}
+
+/// `GET /tags/{name}`: a page ask goes to the frontend's tag page.
+///
+/// Hashtag links in post HTML and the featured `Hashtag` hrefs point here.
+/// `text/html`, `*/*`, `text/*` and a missing `Accept` (see [`wants_page`])
+/// get the 302 to `{FRONTEND_BASE_URL}/tags/{name}`; anything else is the
+/// plain 404. The tag is not looked up: the frontend decides what an
+/// unknown tag shows.
+pub(super) async fn get_tag_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    let outcome = if wants_page(&headers) {
+        let encoded: String = form_urlencoded::byte_serialize(name.as_bytes()).collect();
+        frontend_redirect(&state.config, &format!("tags/{encoded}"))
     } else {
         Err(AppError::RouteNotFound)
     };
