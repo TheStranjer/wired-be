@@ -193,7 +193,7 @@ use self::{
     negotiation::{
         frontend_redirect, wants_activity_json, wants_collection_json, wants_html, wants_page,
     },
-    objects::{get_context, get_notice, get_object, get_replies, get_scoped_object},
+    objects::{get_context, get_notice, get_object, get_replies, get_scoped_object, get_tag_page},
     outbox_create::update_outbox,
     quote_authorizations::get_quote_authorization,
 };
@@ -310,6 +310,7 @@ pub fn router(config: &Config) -> Router<AppState> {
         .route("/objects/{uuid}", get(get_object))
         .route("/users/{nickname}/statuses/{uuid}", get(get_scoped_object))
         .route("/notice/{id}", get(get_notice))
+        .route("/tags/{name}", get(get_tag_page))
         .route("/activities/{uuid}", get(get_activity))
         .route("/quote_authorizations/{uuid}", get(get_quote_authorization))
         .route(

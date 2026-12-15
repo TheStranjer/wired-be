@@ -112,6 +112,11 @@ pub(super) const ROWS: &[RouteSpec] = &[
     },
     RouteSpec {
         method: "GET",
+        path: "/tags/:tag",
+        auth: AuthClass::Public,
+    },
+    RouteSpec {
+        method: "GET",
         path: "/api/ap/whoami",
         auth: AuthClass::User,
     },
