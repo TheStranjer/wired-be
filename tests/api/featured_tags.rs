@@ -353,10 +353,19 @@ async fn the_actor_advertises_and_serves_its_featured_tags() {
             {"type": "Hashtag", "href": "https://test.example/tags/rust", "name": "#rust"},
         ])
     );
-    let browser = common::TestRequest::get("/users/alice/collections/tags")
+    let plain_text = common::TestRequest::get("/users/alice/collections/tags")
+        .header("accept", "text/plain")
         .send(&app)
         .await;
-    assert_eq!(browser.status, StatusCode::NOT_FOUND, "ActivityPub only");
+    assert_eq!(
+        plain_text.status,
+        StatusCode::NOT_FOUND,
+        "a format that is neither ActivityPub nor JSON"
+    );
+    let bare = common::TestRequest::get("/users/alice/collections/tags")
+        .send(&app)
+        .await;
+    assert_eq!(bare.status, StatusCode::OK, "no Accept takes the JSON");
 }
 
 #[tokio::test]

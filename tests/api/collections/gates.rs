@@ -139,7 +139,20 @@ async fn collections_negotiate_content() {
         assert_eq!(browser.header("vary"), Some("Accept"), "{path} varies");
     }
 
-    let strangers = ["*/*", "application/json", "text/plain"];
+    for accept in ["*/*", "application/json"] {
+        let response = common::TestRequest::get("/users/alice/following")
+            .header("accept", accept)
+            .send(&app)
+            .await;
+        common::assert_answer(&response, StatusCode::OK, accept);
+        assert_eq!(
+            response.header("content-type"),
+            Some(ACTIVITY_JSON),
+            "{accept} gets the collection as ActivityPub JSON"
+        );
+    }
+
+    let strangers = ["text/plain"];
     for accept in strangers {
         let response = common::TestRequest::get("/users/alice/following")
             .header("accept", accept)
@@ -241,5 +254,28 @@ async fn authorized_fetch_gates_every_collection_route() {
             StatusCode::OK,
             "{path} opens to its signature"
         );
+    }
+}
+
+/// With `AUTHORIZED_FETCH` on, a plain `application/json` ask is gated too.
+///
+/// The gate runs before the account lookup, so an unknown nickname is the
+/// same 401 and no existence leaks.
+#[tokio::test]
+async fn authorized_fetch_gates_json_asks_too() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let _alice = common::create_local_user(&pool, "alice").await;
+    let mut config = common::test_config();
+    config.fetch.authorized_fetch = Toggle::new(true);
+    let app = common::test_app_with_config(pool, config);
+
+    for path in ["/users/alice/followers", "/users/nobody/followers"] {
+        let response = common::TestRequest::get(path)
+            .header("accept", "application/json")
+            .send(&app)
+            .await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{path} is gated");
+        assert_eq!(response.json_value()["error"], REFUSAL, "{path} says why");
     }
 }
