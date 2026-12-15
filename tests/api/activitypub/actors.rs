@@ -6,7 +6,7 @@
 //! browsers and everyone else, and the 404 and 410 answers for accounts
 //! this route does not serve.
 
-use axum::http::StatusCode;
+use axum::{Router, http::StatusCode};
 use serde_json::{Value, json};
 use wired_be::{
     config::Toggle,
@@ -898,29 +898,86 @@ async fn a_nickname_no_location_header_can_carry_is_the_plain_404() {
     }
 }
 
-/// The collections keep the 404 for `*/*` and `application/json`, with no redirect.
+/// The five collection paths of `alice`.
+const COLLECTION_PATHS: [&str; 5] = [
+    "/users/alice/outbox",
+    "/users/alice/followers",
+    "/users/alice/following",
+    "/users/alice/collections/featured",
+    "/users/alice/collections/tags",
+];
+
+/// `GET`s `path` with `accept` as its `Accept`, or with none when `accept` is `None`.
+async fn get_collection(app: &Router, path: &str, accept: Option<&str>) -> common::TestResponse {
+    let request = common::TestRequest::get(path);
+    match accept {
+        Some(value) => request.header("accept", value).send(app).await,
+        None => request.send(app).await,
+    }
+}
+
+/// `application/json`, wildcard, blank and absent asks get every collection as JSON.
 ///
-/// Unlike the actor document, Pleroma answers `*/*` on its collections with
-/// the JSON collection, not a page, so only `text/html` is redirected there.
+/// Pleroma's `accepts ["activity+json", "json"]` picks JSON for these, so
+/// the collection is the same document an `ActivityPub` `Accept` gets.
 #[tokio::test]
-async fn a_non_browser_accept_is_the_404_on_every_actor_collection() {
+async fn json_and_wildcard_asks_get_every_actor_collection() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let _alice = common::create_local_user(&pool, "alice").await;
     let app = common::test_app(pool);
 
-    for path in [
-        "/users/alice/outbox",
-        "/users/alice/followers",
-        "/users/alice/following",
-        "/users/alice/collections/featured",
-        "/users/alice/collections/tags",
-    ] {
-        for accept in ["*/*", "application/json"] {
-            let response = common::TestRequest::get(path)
-                .header("accept", accept)
-                .send(&app)
-                .await;
+    let accepts = [
+        Some("application/json"),
+        Some("*/*"),
+        Some("application/*"),
+        Some("application/json, */*;q=0.8"),
+        Some(""),
+        None,
+    ];
+    for path in COLLECTION_PATHS {
+        for accept in accepts {
+            let response = get_collection(&app, path, accept).await;
+            assert_eq!(
+                response.status,
+                StatusCode::OK,
+                "{path} with {accept:?} is served"
+            );
+            assert_eq!(
+                response.header("content-type"),
+                Some("application/activity+json; charset=utf-8"),
+                "{path} with {accept:?} is ActivityPub JSON"
+            );
+            assert_eq!(
+                response.header("vary"),
+                Some("Accept"),
+                "{path} with {accept:?} varies"
+            );
+            assert_eq!(
+                response.header("location"),
+                None,
+                "{path} with {accept:?} does not redirect"
+            );
+            let id = response.json_value()["id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            assert!(id.ends_with(path), "{path} with {accept:?} has id {id}");
+        }
+    }
+}
+
+/// Other non-`ActivityPub` asks keep the 404 on the collections, with no redirect.
+#[tokio::test]
+async fn other_non_activitypub_asks_stay_404_on_collections() {
+    let db = common::test_db().await;
+    let pool = db.pool().clone();
+    let _alice = common::create_local_user(&pool, "alice").await;
+    let app = common::test_app(pool);
+
+    for path in COLLECTION_PATHS {
+        for accept in ["text/plain", "application/xml", "text/*"] {
+            let response = get_collection(&app, path, Some(accept)).await;
             assert_eq!(
                 response.status,
                 StatusCode::NOT_FOUND,
@@ -930,6 +987,11 @@ async fn a_non_browser_accept_is_the_404_on_every_actor_collection() {
                 response.header("location"),
                 None,
                 "{path} with {accept} does not redirect"
+            );
+            assert_eq!(
+                response.json_value(),
+                json!({"error": "Not found"}),
+                "{path} with {accept} keeps the fallback body"
             );
         }
     }

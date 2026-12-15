@@ -190,7 +190,9 @@ use self::{
     },
     c2s_misc::{ap_upload_media, whoami},
     inbox::{inbox, read_inbox, user_inbox},
-    negotiation::{frontend_redirect, wants_activity_json, wants_html, wants_page},
+    negotiation::{
+        frontend_redirect, wants_activity_json, wants_collection_json, wants_html, wants_page,
+    },
     objects::{get_context, get_notice, get_object, get_replies, get_scoped_object},
     outbox_create::update_outbox,
     quote_authorizations::get_quote_authorization,
@@ -368,8 +370,9 @@ enum ActorRoute {
     /// The outbox, followers, following, featured and tags collections.
     ///
     /// Only `text/html` ([`wants_html`]) gets the frontend redirect, since
-    /// Pleroma answers `*/*` there with the JSON collection, and a
-    /// deactivated account is the 410.
+    /// Pleroma answers `*/*` there with the JSON collection: a
+    /// [`wants_collection_json`] ask gets it too, and a deactivated account
+    /// is the 410.
     Collection,
 }
 
@@ -377,9 +380,10 @@ enum ActorRoute {
 ///
 /// Covers the outbox, followers, following, featured and tags collections:
 /// content negotiation (a browser's `text/html` leaves with the frontend
-/// redirect; anyone else, `*/*` included, with the 404), the
+/// redirect; `application/json`, `*/*` and a missing `Accept` get the
+/// collection like an `ActivityPub` ask; anyone else gets the 404), the
 /// `AUTHORIZED_FETCH` gate (after the negotiation, before the account is
-/// read, so a client that never speaks `ActivityPub` stays a 404 and no
+/// read, so a client that asks for another format stays a 404 and no
 /// existence leaks to an unsigned caller), and the account checks: unknown
 /// or remote is the 404, deactivated the 410.
 pub(super) async fn gate_actor_read(
@@ -411,7 +415,8 @@ pub(super) async fn gate_actor_document_read(
 ///
 /// [`ActorRoute::Document`] redirects every [`wants_page`] ask and keeps a
 /// deactivated account readable; [`ActorRoute::Collection`] redirects only
-/// [`wants_html`] and makes a deactivated account the 410.
+/// [`wants_html`], serves a [`wants_collection_json`] ask like an
+/// `ActivityPub` one, and makes a deactivated account the 410.
 async fn gate(
     state: &AppState,
     nickname: &str,
@@ -428,7 +433,10 @@ async fn gate(
             let redirect = frontend_redirect(&state.config, &format!("users/{nickname}"))?;
             return Ok(Reader::Redirect(redirect));
         }
-        return Err(AppError::RouteNotFound);
+        let plain_json = matches!(route, ActorRoute::Collection) && wants_collection_json(headers);
+        if !plain_json {
+            return Err(AppError::RouteNotFound);
+        }
     }
     fetch_allowed(state, &Method::GET, uri, headers).await?;
     let user = match route {

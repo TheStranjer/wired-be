@@ -67,6 +67,23 @@ pub(super) fn wants_page(headers: &HeaderMap) -> bool {
     folded.is_empty() || folded.contains("*/*") || folded.contains("text/*")
 }
 
+/// Whether `headers` take a collection as plain JSON: `application/json`, `application/*`, `*/*`, or no usable `Accept`.
+///
+/// Pleroma's `accepts ["activity+json", "json"]` picks JSON for these, so
+/// a missing, unreadable or blank header counts, like in [`wants_page`].
+/// `text/plain`, `application/xml`, `text/*` and `image/png` do not.
+/// Callers test [`wants_html`] first, so a browser still gets its redirect.
+pub(super) fn wants_collection_json(headers: &HeaderMap) -> bool {
+    let Some(accept) = accept_text(headers) else {
+        return true;
+    };
+    let folded = accept.trim().to_ascii_lowercase();
+    folded.is_empty()
+        || folded.contains("application/json")
+        || folded.contains("application/*")
+        || folded.contains("*/*")
+}
+
 /// The readable `Accept` header value: `None` when the header is absent
 /// or holds bytes that are not text.
 fn accept_text(headers: &HeaderMap) -> Option<&str> {
@@ -320,6 +337,48 @@ mod tests {
         ] {
             let headers = headers_with_accept(Some(accept));
             assert!(!wants_page(&headers), "{accept} names another format");
+        }
+    }
+
+    #[test]
+    fn json_wildcard_blank_and_absent_accepts_take_a_collection() {
+        for accept in [
+            "",
+            "   ",
+            "*/*",
+            "application/*",
+            "application/json",
+            "Application/JSON; charset=utf-8",
+            "application/json, */*;q=0.8",
+        ] {
+            let headers = headers_with_accept(Some(accept));
+            assert!(
+                wants_collection_json(&headers),
+                "{accept:?} takes a collection as JSON"
+            );
+        }
+        assert!(
+            wants_collection_json(&headers_with_accept(None)),
+            "a request that states nothing takes the collection"
+        );
+
+        let mut unreadable = HeaderMap::new();
+        let previous = unreadable.insert(
+            header::ACCEPT,
+            HeaderValue::from_bytes(b"text/plain\xff").unwrap(),
+        );
+        drop(previous);
+        assert!(
+            wants_collection_json(&unreadable),
+            "an Accept that is not text leaves the format open"
+        );
+
+        for accept in ["text/plain", "text/*", "application/xml", "text/html"] {
+            let headers = headers_with_accept(Some(accept));
+            assert!(
+                !wants_collection_json(&headers),
+                "{accept} names another format"
+            );
         }
     }
 
