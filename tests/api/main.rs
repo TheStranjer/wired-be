@@ -726,6 +726,10 @@ mod webhooks;
 /// WebFinger and host-meta (`/.well-known/webfinger`, `/.well-known/host-meta`).
 mod well_known;
 
+/// WebFinger answering the instance origin and `domain@domain` with the
+/// instance actor (WBE-1232).
+mod well_known_instance_actor;
+
 /// `GET /api/v1/wired/protocols` (WBE-856): the account's identity on each
 /// enabled protocol, with a suggested ID where it has none.
 mod wired;
