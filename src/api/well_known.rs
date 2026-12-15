@@ -91,8 +91,9 @@ struct WebFingerQuery {
 }
 
 /// `GET /.well-known/webfinger?resource=…` — the `WebFinger` answer about a
-/// local account. No authentication: this is how other instances and
-/// clients find actors.
+/// local account or the instance actor.
+///
+/// No authentication: this is how other instances and clients find actors.
 ///
 /// # Errors
 ///
@@ -136,11 +137,17 @@ async fn host_meta(State(state): State<AppState>) -> Response {
     ))
 }
 
-/// How a `WebFinger` `resource` names the account it asks about, the two
-/// branches Pleroma's controller walks: its `acct` regex first, the
-/// verbatim actor-id lookup as fallback.
+/// How a `WebFinger` `resource` names the account it asks about.
+///
+/// The instance actor first (Mastodon's `WebfingerResource`, FEP-d556),
+/// then the two branches Pleroma's controller walks: its `acct` regex, and
+/// the verbatim actor-id lookup as fallback.
 #[derive(Debug, PartialEq, Eq)]
 enum Resource<'a> {
+    /// The instance itself: its origin (`https://host`, with or without the
+    /// scheme or a trailing `/`) or `acct:domain@domain`, on either local
+    /// domain.
+    InstanceActor,
     /// The `acct:nickname@domain` (or bare `nickname@domain`) form whose
     /// domain is either of this instance's (the handle domain or the web
     /// host), case-insensitively: the part before the `@` is a local
@@ -151,25 +158,56 @@ enum Resource<'a> {
     ActorId(&'a str),
 }
 
-/// Classifies `resource` against this instance's domains. An `acct` form
-/// on a domain that is neither the handle domain nor the web host is
-/// deliberately not a [`Resource::Nickname`]: it falls through to the
-/// actor-id lookup, where no row matches it, which is how Pleroma answers a
-/// foreign `acct:` on this host (404).
+/// Classifies `resource` as the instance actor, a nickname or an actor id.
+///
+/// An `acct` form on a domain that is neither the handle domain nor the web
+/// host is deliberately not a [`Resource::Nickname`]: it falls through to
+/// the actor-id lookup, where no row matches it, which is how Pleroma
+/// answers a foreign `acct:` on this host (404).
 fn parse_resource<'a>(resource: &'a str, config: &Config) -> Resource<'a> {
+    if is_instance_origin(resource, config) {
+        return Resource::InstanceActor;
+    }
     let account = resource.strip_prefix("acct:").unwrap_or(resource);
     let Some((nickname, host)) = account.split_once('@') else {
         return Resource::ActorId(resource);
     };
-    if !nickname.is_empty() && config.is_local_domain(host) {
+    if config.is_local_domain(nickname) && config.is_local_domain(host) {
+        Resource::InstanceActor
+    } else if !nickname.is_empty() && config.is_local_domain(host) {
         Resource::Nickname(nickname)
     } else {
         Resource::ActorId(resource)
     }
 }
 
-/// The user `resource` names, `None` when that is no local account: the
-/// lookup follows [`parse_resource`], and remote mirrors are filtered out.
+/// Whether `resource` is a local domain, as an origin or a bare host.
+///
+/// An `https://` or `http://` prefix (any case) and one trailing `/` are
+/// dropped first; what is left must hold no `/`, `@`, `?` or `#`.
+fn is_instance_origin(resource: &str, config: &Config) -> bool {
+    let rest = strip_scheme(resource);
+    let host = rest.strip_suffix('/').unwrap_or(rest);
+    !host.is_empty() && !host.contains(['/', '@', '?', '#']) && config.is_local_domain(host)
+}
+
+/// `resource` without a leading `https://` or `http://`, in any case.
+fn strip_scheme(resource: &str) -> &str {
+    for scheme in ["https://", "http://"] {
+        let matches = resource
+            .get(..scheme.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(scheme));
+        if matches && let Some(rest) = resource.get(scheme.len()..) {
+            return rest;
+        }
+    }
+    resource
+}
+
+/// The user `resource` names, `None` when that is no local account.
+///
+/// The lookup follows [`parse_resource`] (the instance actor is provisioned
+/// on first use), and remote mirrors are filtered out.
 ///
 /// A deactivated or suspended account still resolves, as it does on the
 /// actor route (whose document says `suspended`); only an account whose
@@ -181,6 +219,11 @@ fn parse_resource<'a>(resource: &'a str, config: &Config) -> Resource<'a> {
 /// database failure arrives as [`AppError::Database`].
 async fn find_local_resolvable_user(state: &AppState, resource: &str) -> AppResult<Option<User>> {
     let user = match parse_resource(resource, &state.config) {
+        Resource::InstanceActor => {
+            crate::services::instance_actor::ensure_instance_actor(&state.db, &state.config)
+                .await
+                .map(Some)?
+        }
         Resource::Nickname(nickname) => get_by_nickname(&state.db, nickname).await?,
         Resource::ActorId(ap_id) => get_by_ap_id(&state.db, ap_id).await?,
     };
@@ -525,6 +568,71 @@ mod tests {
             parse_resource("acct:alice@other.example", &config),
             Resource::ActorId("acct:alice@other.example"),
             "a foreign domain is still no nickname"
+        );
+    }
+
+    #[test]
+    fn the_instance_origin_is_the_instance_actor() {
+        let config = Config::for_tests();
+        for resource in [
+            "https://test.example",
+            "https://test.example/",
+            "HTTPS://TEST.example",
+            "http://test.example",
+            "test.example",
+            "acct:test.example@test.example",
+        ] {
+            assert_eq!(
+                parse_resource(resource, &config),
+                Resource::InstanceActor,
+                "{resource} names the instance"
+            );
+        }
+        let mut split = Config::for_tests();
+        split.local_domain = "whatever.com".to_owned();
+        for resource in [
+            "https://whatever.com",
+            "acct:whatever.com@whatever.com",
+            "acct:test.example@whatever.com",
+            "acct:whatever.com@test.example",
+        ] {
+            assert_eq!(
+                parse_resource(resource, &split),
+                Resource::InstanceActor,
+                "{resource} names the instance on a split config"
+            );
+        }
+    }
+
+    #[test]
+    fn resources_beside_the_instance_origin_keep_their_parse() {
+        let config = Config::for_tests();
+        for resource in [
+            "https://test.example/users/alice",
+            "https://test.example//",
+            "https://test.example?x=1",
+            "https://test.example#top",
+            "https://other.example",
+            "@test.example",
+            "https:/",
+            "https://",
+            "",
+        ] {
+            assert_eq!(
+                parse_resource(resource, &config),
+                Resource::ActorId(resource),
+                "{resource} is no instance origin"
+            );
+        }
+        assert_eq!(
+            parse_resource("acct:alice@test.example", &config),
+            Resource::Nickname("alice"),
+            "a user's acct stays a nickname"
+        );
+        assert_eq!(
+            parse_resource("acct:other.example@test.example", &config),
+            Resource::Nickname("other.example"),
+            "a foreign name on a local domain is still a nickname lookup"
         );
     }
 
