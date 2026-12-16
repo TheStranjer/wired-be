@@ -35,7 +35,11 @@ jobs:
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
     services:
       postgres:
-        image: postgres:16
+        # The Docker Official Image, pulled from AWS ECR Public's mirror of
+        # Docker Hub's `library/` namespace: anonymous Docker Hub pulls from
+        # shared runner IPs get rate-limited (429 on auth.docker.io/token),
+        # which fails the job before it starts.
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
