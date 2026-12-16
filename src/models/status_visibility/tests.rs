@@ -13,6 +13,8 @@ use crate::{
     test_fixtures::{local_new, local_user as local, remote_user as remote},
 };
 
+/// Rule 2: a blocker's statuses, and the addressed-to exception.
+mod blocked_by;
 /// Rule 1b: a deactivated author's statuses are visible to nobody.
 mod deactivated;
 
@@ -454,10 +456,10 @@ async fn local_visibility_needs_a_local_viewer() {
     );
 }
 
-/// Rule 2 through both readers: alice's block shuts carol out of
-/// everything alice posted — public posts and a mention-scoped direct
-/// alike, because the block is judged before the visibility — while
-/// carol keeps her own posts and alice keeps carol's.
+/// Rule 2 through both readers: alice's block shuts carol out of what
+/// alice posted without addressing her — a mention-scoped direct to her
+/// stays, by rule 2's exception — while carol keeps her own posts and
+/// alice keeps carol's.
 #[tokio::test]
 async fn a_blocked_viewer_sees_nothing_of_the_author() {
     let db = crate::test_db::test_db().await.expect("test database slot");
@@ -480,8 +482,8 @@ async fn a_blocked_viewer_sees_nothing_of_the_author() {
         "the block outranks public visibility"
     );
     assert!(
-        !can_view(&pool, &dm, Some(&carol)).await.unwrap(),
-        "and it outranks the mention that would have admitted her"
+        can_view(&pool, &dm, Some(&carol)).await.unwrap(),
+        "but the message addressed to her stays"
     );
     assert!(
         can_view(&pool, &hers, Some(&carol)).await.unwrap(),
@@ -494,8 +496,8 @@ async fn a_blocked_viewer_sees_nothing_of_the_author() {
 
     assert_eq!(
         id_set(&clause_ids(&pool, Some(&carol)).await),
-        id_set(&[hers.id]),
-        "the clause keeps carol to her own row"
+        id_set(&[dm.id, hers.id]),
+        "the clause keeps carol to the message to her and her own row"
     );
     assert_eq!(
         id_set(&clause_ids(&pool, Some(&alice)).await),
@@ -558,10 +560,10 @@ async fn a_private_status_stays_hidden_from_an_unmentioned_non_follower() {
     );
 }
 
-/// Rule 2 still outranks the mention: alice blocked bob, so her private
-/// post mentioning him is invisible to him.
+/// Rule 2's exception: alice blocked bob, but her private post mentioning him
+/// is addressed to him, so he sees it.
 #[tokio::test]
-async fn a_mentioned_viewer_blocked_by_the_author_still_sees_nothing() {
+async fn a_mentioned_viewer_blocked_by_the_author_still_sees_the_mention() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let pool = db.pool().clone();
     let alice = local(&pool, "alice").await;
@@ -571,11 +573,15 @@ async fn a_mentioned_viewer_blocked_by_the_author_still_sees_nothing() {
         .expect("alice's block of bob stores");
     let reply = private_mentioning(&pool, &alice, &[&bob]).await;
 
-    assert!(!can_view(&pool, &reply, Some(&bob)).await.unwrap());
-    let kept = filter_visible(&pool, vec![reply], Some(&bob))
+    assert!(can_view(&pool, &reply, Some(&bob)).await.unwrap());
+    let kept = filter_visible(&pool, vec![reply.clone()], Some(&bob))
         .await
         .expect("the batch filter runs");
-    assert!(kept.is_empty(), "the block wins in the batch filter too");
+    assert_eq!(
+        ids_of(&kept.iter().collect::<Vec<_>>()),
+        vec![reply.id],
+        "the batch filter keeps it too"
+    );
 }
 
 /// Rule 7 with a mentioned viewer: carol's public reblog of alice's

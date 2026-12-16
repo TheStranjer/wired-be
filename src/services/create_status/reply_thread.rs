@@ -11,6 +11,7 @@ mod tests {
 
     use crate::{
         models::{
+            block,
             status::{self, NewStatus},
             user::User,
         },
@@ -436,6 +437,52 @@ mod tests {
             before.len() + 1,
             "and the blank is the only row the whole test wrote"
         );
+    }
+
+    /// A blocker's reply to the replier's own post is addressed to them, so
+    /// it can still be answered.
+    #[tokio::test]
+    async fn replying_to_a_blockers_reply_is_allowed() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        let app_state = state(pool);
+        let alice = user(pool, "blocker").await;
+        let bob = user(pool, "bob").await;
+        let root = created(&app_state, &bob, posted("bob's post")).await;
+        let root_id = Uuid::parse_str(&root.id).expect("an id");
+        let theirs = created(&app_state, &alice, replying("to bob", root_id)).await;
+        let theirs_id = Uuid::parse_str(&theirs.id).expect("an id");
+        let _edge = block::block(pool, BASE, &alice, &bob)
+            .await
+            .expect("alice blocks bob");
+
+        let answer = created(&app_state, &bob, replying("back", theirs_id)).await;
+
+        assert_eq!(
+            stored(pool, &answer).await.in_reply_to_id,
+            Some(theirs_id),
+            "the answer names the blocker's reply as its parent"
+        );
+    }
+
+    /// A blocker's post that does not address the replier stays unanswerable.
+    #[tokio::test]
+    async fn replying_to_a_blockers_unrelated_post_is_still_not_found() {
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        let app_state = state(pool);
+        let alice = user(pool, "blocker").await;
+        let bob = user(pool, "bob").await;
+        let unrelated = plain_post(pool, &alice, "not for bob").await;
+        let _edge = block::block(pool, BASE, &alice, &bob)
+            .await
+            .expect("alice blocks bob");
+
+        let err = create_status(&app_state, &bob, None, replying("hi", unrelated.id))
+            .await
+            .expect_err("the blocker's post cannot be answered");
+
+        missed(err).await;
     }
 
     /// Three levels deep: every answer joins the root's conversation and

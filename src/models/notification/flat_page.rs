@@ -447,6 +447,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_mention_from_an_account_that_then_blocked_the_recipient_stays_listed() {
+        use crate::{
+            config::TEST_BASE_URL,
+            models::{
+                block,
+                status::{self, NewStatus, Visibility},
+            },
+        };
+        let db = crate::test_db::test_db().await.expect("test database slot");
+        let pool = db.pool();
+        let alice = solo(pool, "then-alice").await;
+        let bob = solo(pool, "then-bob").await;
+        let mention = status::insert(
+            pool,
+            TEST_BASE_URL,
+            &NewStatus {
+                visibility: Visibility::Public,
+                mentioned_user_ids: vec![bob.id],
+                ..NewStatus::local(&alice, "hi @then-bob")
+            },
+        )
+        .await
+        .expect("the mention inserts");
+        let told = note(pool, bob.id, alice.id, "mention", Some(mention.id)).await;
+        let _edge = block::block(pool, TEST_BASE_URL, &alice, &bob)
+            .await
+            .expect("alice blocks bob");
+
+        assert_eq!(
+            flat_ids(pool, &flat(bob.id, page(""))).await,
+            vec![told.id],
+            "the mention addressed to bob stays listed"
+        );
+    }
+
+    #[tokio::test]
     async fn get_visible_answers_only_live_owned_rows() {
         let db = crate::test_db::test_db().await.expect("test database slot");
         let pool = db.pool();

@@ -536,11 +536,11 @@ async fn pleroma_statuses_page_the_thread_newest_first() {
     common::assert_all_refused(&[miss], StatusCode::NOT_FOUND, UNKNOWN, "a foreign ask");
 }
 
-/// A participant's `direct` status disappears from the statuses page once
-/// that author blocks the viewer (the visibility model's rule 2, applied
-/// to the whole page in one batch); the statuses left keep their order.
+/// A participant's `direct` status stays on the statuses page once that
+/// author blocks the viewer: it @-mentions the viewer, so the visibility
+/// model's rule 2 exception applies to it.
 #[tokio::test]
-async fn pleroma_statuses_omit_a_status_whose_author_blocked_the_viewer() {
+async fn pleroma_statuses_keep_a_status_addressed_to_the_viewer_by_a_blocker() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let (alice, _) = actor(&pool, "alice", BOTH).await;
@@ -589,8 +589,12 @@ async fn pleroma_statuses_omit_a_status_whose_author_blocked_the_viewer() {
     common::assert_answer(&after, StatusCode::OK, "the page after the block");
     assert_eq!(
         common::ids_of(&after.json_value()),
-        vec![answered.id.to_string(), root.id.to_string()],
-        "carol's status is gone and the others keep their order"
+        vec![
+            answered.id.to_string(),
+            from_carol.id.to_string(),
+            root.id.to_string()
+        ],
+        "carol's status addresses bob, so it stays, in the same order"
     );
 }
 

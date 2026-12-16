@@ -155,11 +155,12 @@ async fn visible_ancestors(
 /// narrowed to what `viewer` may see and then to what their eye still
 /// allows. The second step is the one the visibility model does not carry:
 /// [`filter_visible`] shuts out an author who blocked the *viewer* (its
-/// rule 2), but statuses by accounts the *viewer* blocked or muted are a
-/// timeline courtesy, and Pleroma's context read applies it too
-/// (`restrict_blocked` over its `blocking_user`) — with the author's own
-/// exemption of [`is_silenced`]. An anonymous viewer blocks and mutes
-/// nobody, so their answer is the visible tree entire.
+/// rule 2, unless the row is addressed to the viewer), but statuses by
+/// accounts the *viewer* blocked or muted are a timeline courtesy, and
+/// Pleroma's context read applies it too (`restrict_blocked` over its
+/// `blocking_user`) — with the author's own exemption of [`is_silenced`]. An
+/// anonymous viewer blocks and mutes nobody, so their answer is the visible
+/// tree entire.
 ///
 /// # Errors
 ///
