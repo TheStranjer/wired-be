@@ -52,6 +52,10 @@ pub const MAX_LIMIT: i64 = 40;
 /// Mastodon's account-list limit (80), above [`MAX_LIMIT`].
 pub const ACCOUNT_LIST_MAX_LIMIT: i64 = 80;
 
+/// Page size cap of the remote emoji list (`GET /api/v1/wired/remote_emojis`),
+/// large because a picker loads many at once.
+pub const REMOTE_EMOJI_MAX_LIMIT: i64 = 200;
+
 /// 400 body for an ordinal cursor that is not a number.
 const INVALID_ID: &str = "Invalid id";
 

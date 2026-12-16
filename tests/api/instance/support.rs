@@ -15,7 +15,7 @@ pub(super) const BASE: &str = "https://test.example";
 /// spelled out here (as in `tests/nodeinfo.rs`) so the shared builder is
 /// checked against the ticket, not echoed by it, followed by Wired's own in
 /// the default (passive) Connected mode.
-pub(super) const EXPECTED_FEATURES: [&str; 30] = [
+pub(super) const EXPECTED_FEATURES: [&str; 31] = [
     "pleroma_api",
     "mastodon_api",
     "mastodon_api_grouped_notifications",
@@ -44,6 +44,7 @@ pub(super) const EXPECTED_FEATURES: [&str; 30] = [
     "wired:protocols",
     "wired:scrobble_source",
     "wired:connected_settings",
+    "wired:remote_emojis",
     "wired:connected_timeline",
     "wired:trends",
 ];

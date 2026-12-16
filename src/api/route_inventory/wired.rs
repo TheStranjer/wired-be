@@ -59,6 +59,12 @@ pub(super) const ROWS: &[RouteSpec] = &[
         path: "/api/v1/wired/timelines/connected/candidates",
         auth: AuthClass::User,
     },
+    // Remote custom emoji this server knows, for reactions.
+    RouteSpec {
+        method: "GET",
+        path: "/api/v1/wired/remote_emojis",
+        auth: AuthClass::User,
+    },
     RouteSpec {
         method: "GET",
         path: "/api/v1/wired/admin/connected",

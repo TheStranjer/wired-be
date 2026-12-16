@@ -15,11 +15,12 @@
 //! so re-upserting an emoji updates it in place and keeps its id.
 
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
 use crate::{
     error::AppResult,
+    pagination::{PageParams, keyset_page},
     util::{id::new_id, like},
 };
 
@@ -213,6 +214,51 @@ pub async fn list_local(pool: &PgPool) -> AppResult<Vec<CustomEmoji>> {
     .fetch_all(pool)
     .await?;
     Ok(rows)
+}
+
+/// The statement [`list_remote`] starts from: every remote emoji a picker
+/// may offer, leaving out instances the policy rejects.
+const LIST_REMOTE_SQL: &str = "SELECT * FROM custom_emojis
+ WHERE domain IS NOT NULL AND NOT disabled AND visible_in_picker
+   AND NOT EXISTS (SELECT 1 FROM instance_policy_domains p
+                    WHERE p.domain = custom_emojis.domain AND p.action = 'reject')";
+
+/// What [`list_remote`] narrows its list by.
+#[derive(Clone, Copy, Debug)]
+pub struct RemoteFilter<'a> {
+    /// Origin instance, matched exactly after lowercasing; `None` for all.
+    pub domain: Option<&'a str>,
+    /// Case-insensitive substring of the shortcode; `None` for all.
+    pub query: Option<&'a str>,
+}
+
+/// Fetches one page of remote emoji, newest first.
+///
+/// Disabled emojis, those hidden from pickers and those of rejected
+/// instances are left out — the list `GET /api/v1/wired/remote_emojis`
+/// serves.
+///
+/// # Errors
+///
+/// Any database failure (connection, encoding) arrives as
+/// [`AppError::Database`](crate::error::AppError).
+pub async fn list_remote(
+    pool: &PgPool,
+    filter: &RemoteFilter<'_>,
+    page: &PageParams,
+) -> AppResult<Vec<CustomEmoji>> {
+    let mut builder = QueryBuilder::<Postgres>::new(LIST_REMOTE_SQL);
+    if let Some(domain) = filter.domain {
+        let _bound: &mut _ = builder
+            .push(" AND domain = ")
+            .push_bind(domain.to_lowercase());
+    }
+    if let Some(query) = filter.query {
+        let _bound: &mut _ = builder
+            .push(" AND shortcode ILIKE ")
+            .push_bind(like::contains(query));
+    }
+    keyset_page(pool, builder, "id", page).await
 }
 
 /// Fetches the emojis of `domain` (`None` = local) whose shortcodes are

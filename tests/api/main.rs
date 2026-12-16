@@ -630,6 +630,9 @@ pub mod remote;
 /// and the retired `/main/ostatus` pair.
 mod remote_interaction;
 
+/// `GET /api/v1/wired/remote_emojis`: the remote custom emoji list.
+mod remote_emojis;
+
 /// `POST /api/v1/accounts/{id}/remove_from_followers`.
 mod remove_from_followers;
 
