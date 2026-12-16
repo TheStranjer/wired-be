@@ -297,12 +297,11 @@ async fn a_refused_quote_writes_no_row_and_moves_no_counter() {
 }
 
 /// Rule 2 in the matrix's own words: the account the author blocked reads
-/// the shared 404 of the author's public post *and* of a `direct` that
-/// @-addresses the blockee — the mention would have admitted them, the
-/// block outranks it — while the same account's own post answers, in
-/// full, to themselves and to every other viewer.
+/// the shared 404 of the author's public post, but still reads a `direct`
+/// that @-addresses them (rule 2's exception) — while the same account's
+/// own post answers, in full, to themselves and to every other viewer.
 #[tokio::test]
-async fn the_blocked_viewer_reads_nothing_of_the_author_and_their_own_everything() {
+async fn the_blocked_viewer_reads_only_what_addresses_them_and_their_own_everything() {
     let db = common::test_db().await;
     let pool = db.pool().clone();
     let (app, world) = world(&pool).await;
@@ -326,22 +325,28 @@ async fn the_blocked_viewer_reads_nothing_of_the_author_and_their_own_everything
     )
     .await;
 
-    let mut blind = Vec::new();
-    for id in [common::id_of(&open), common::id_of(&dm)] {
-        blind.push(
-            get(
-                &app,
-                Some(&world.blocker.token),
-                &format!("{STATUSES}/{id}"),
-            )
-            .await,
-        );
-    }
+    let blind = get(
+        &app,
+        Some(&world.blocker.token),
+        &format!("{STATUSES}/{}", common::id_of(&open)),
+    )
+    .await;
     common::assert_all_refused(
-        &blind,
+        &[blind],
         StatusCode::NOT_FOUND,
         NOT_FOUND,
-        "the blocked reader of the author's public post and of a DM addressed to them",
+        "the blocked reader of the author's public post",
+    );
+    let addressed = get(
+        &app,
+        Some(&world.blocker.token),
+        &format!("{STATUSES}/{}", common::id_of(&dm)),
+    )
+    .await;
+    common::assert_answer(
+        &addressed,
+        StatusCode::OK,
+        "the blocked reader of a DM addressed to them",
     );
 
     let own_shape = Shape {

@@ -32,7 +32,11 @@
 //! keep seeing everything.
 //!
 //! 2. an author who blocked the viewer sees nothing of theirs, and sees
-//!    none of it, shown to the viewer — except their own posts;
+//!    none of it, shown to the viewer — except their own posts, and except
+//!    a status addressed to the viewer: one that @-mentions them
+//!    (`status_mentions`) or replies to a status of theirs. A reply sent
+//!    before (or after) a block stays readable and answerable by the
+//!    person it was sent to; rules 3 to 6 still apply to it.
 //! 3. `public` and `unlisted` are visible to anyone, anonymous included;
 //! 4. `local` (Pleroma's never-federated visibility) is visible only to an
 //!    authenticated viewer this instance owns — remote users never log in,
@@ -45,8 +49,9 @@
 //!    @-mentions (`status_mentions`);
 //! 7. a reblog row is visible only if its own visibility allows it **and**
 //!    the original it reblogs is itself visible to the viewer — rules 1,
-//!    1b and 2 apply to the original too, so a tombstoned, deactivated-author
-//!    or author-blocked original hides every reblog of it.
+//!    1b and 2 apply to the original too, so a tombstoned or
+//!    deactivated-author original hides every reblog of it, and so does an
+//!    author-blocked one unless it is addressed to the viewer.
 //!
 //! In the SQL shape, rule 7 recurses one level (the reblogged original is
 //! checked with the same clause, minus its own original check): a reblog
@@ -173,9 +178,9 @@ pub async fn get_visible(pool: &PgPool, id_text: &str, viewer: Option<&User>) ->
 }
 
 /// Rules 1 to 6 for the one status in hand: not a tombstone, the author's
-/// account is active, the author has not blocked the viewer, and the
-/// status's own visibility admits them. Rule 7's chain is [`can_view`]'s
-/// loop around this.
+/// account is active, the author has not blocked the viewer (or the status
+/// is addressed to them), and the status's own visibility admits them. Rule
+/// 7's chain is [`can_view`]'s loop around this.
 async fn one_status_admits(
     pool: &PgPool,
     status: &Status,
@@ -199,8 +204,9 @@ async fn one_status_admits(
 ///
 /// The group answers the rules of the [module docs](self) for every row of
 /// the aliased `statuses` table: `deleted_at IS NULL` (rule 1), a `NOT
-/// EXISTS` over `blocks` (rule 2), an `EXISTS` over the active author
-/// (rule 1b), the visibility `OR` arms (rules 3 to 6,
+/// EXISTS` over `blocks` or the addressed-to exception's `EXISTS` over
+/// `status_mentions` and the parent row (rule 2), an `EXISTS` over the
+/// active author (rule 1b), the visibility `OR` arms (rules 3 to 6,
 /// the `local` arm only for a viewer this instance owns) and, for a
 /// reblog, an `EXISTS` over the original row under the same group minus
 /// its own original check (rule 7). Anonymous requests — `viewer` is
@@ -303,8 +309,10 @@ pub async fn author_is_active(pool: &PgPool, status: &Status) -> AppResult<bool>
     Ok(row.is_some_and(|(active,)| active))
 }
 
-/// Rule 2: whether `status`'s author blocked `viewer`. An anonymous
-/// request cannot be blocked by anybody.
+/// Rule 2: whether a block by `status`'s author hides it from `viewer`.
+///
+/// It does when the author blocked `viewer` and the status is not addressed to
+/// them. An anonymous request cannot be blocked by anybody.
 async fn author_blocked_viewer(
     pool: &PgPool,
     status: &Status,
@@ -313,7 +321,28 @@ async fn author_blocked_viewer(
     let Some(viewer) = viewer else {
         return Ok(false);
     };
-    block::is_blocking(pool, status.user_id, viewer.id).await
+    if !block::is_blocking(pool, status.user_id, viewer.id).await? {
+        return Ok(false);
+    }
+    Ok(!addressed_to(pool, status, viewer.id).await?)
+}
+
+/// Rule 2's exception: whether `status` is addressed to `viewer_id`.
+///
+/// It is when it @-mentions them or replies to a status they wrote.
+async fn addressed_to(pool: &PgPool, status: &Status, viewer_id: Uuid) -> AppResult<bool> {
+    let row: Option<(i32,)> = sqlx::query_as(
+        "SELECT 1 FROM status_mentions WHERE status_id = $1 AND user_id = $2 \
+         UNION ALL \
+         SELECT 1 FROM statuses p WHERE p.id = $3 AND p.user_id = $2 \
+         LIMIT 1",
+    )
+    .bind(status.id)
+    .bind(viewer_id)
+    .bind(status.in_reply_to_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.is_some())
 }
 
 /// Rules 3 to 6: whether this status's own visibility admits `viewer`
@@ -370,10 +399,11 @@ async fn author_or_mentioned(
 /// Pushes the whole parenthesised visibility expression for `alias` that
 /// [`push_visibility_clause`] wraps its ` AND ` around: the tombstone
 /// condition (rule 1), the author-is-active `EXISTS` over `users` under
-/// alias `<alias>_author` (rule 1b), the author's block of the viewer (rule 2, bound
-/// viewers only), the visibility arms ([`push_visibility_arms`]) and —
-/// when `check_original` — rule 7 as an `EXISTS` over the original row
-/// under alias `rb`, checked with the same expression one level down.
+/// alias `<alias>_author` (rule 1b), the author's block of the viewer
+/// ([`push_block_gate`]: rule 2 and its addressed-to exception, bound viewers
+/// only), the visibility arms ([`push_visibility_arms`]) and — when
+/// `check_original` — rule 7 as an `EXISTS` over the original row under alias
+/// `rb`, checked with the same expression one level down.
 fn push_visible_expression(
     qb: &mut QueryBuilder<Postgres>,
     viewer: Option<ViewerRef>,
@@ -393,15 +423,7 @@ fn push_visible_expression(
         .push(&author)
         .push(".is_active)");
     if let Some(viewer) = viewer {
-        let _unblocked: &mut _ = qb
-            .push(
-                " AND NOT EXISTS (SELECT 1 FROM blocks \
-                    WHERE blocker_id = ",
-            )
-            .push(alias)
-            .push(".user_id AND blocked_id = ")
-            .push_bind(viewer.id)
-            .push(")");
+        push_block_gate(qb, viewer.id, alias);
     }
     let _arms: &mut _ = qb.push(" AND ");
     push_visibility_arms(qb, viewer, alias);
@@ -419,6 +441,39 @@ fn push_visible_expression(
         let _close_reblog: &mut _ = qb.push("))");
     }
     let _close: &mut _ = qb.push(" )");
+}
+
+/// Pushes rule 2 for `alias` and the viewer, as ` AND ( ... )`.
+///
+/// The group passes when the author has not blocked the viewer, or when the
+/// status is addressed to them: it @-mentions them, or replies to a status of
+/// theirs (the parent is aliased `<alias>_parent`, so a nested check under
+/// `rb` cannot clash). It is [`addressed_to`] in SQL.
+fn push_block_gate(qb: &mut QueryBuilder<Postgres>, viewer_id: Uuid, alias: &str) {
+    let parent = format!("{alias}_parent");
+    let _unblocked: &mut _ = qb
+        .push(
+            " AND ( NOT EXISTS (SELECT 1 FROM blocks \
+                WHERE blocker_id = ",
+        )
+        .push(alias)
+        .push(".user_id AND blocked_id = ")
+        .push_bind(viewer_id)
+        .push(") OR EXISTS (SELECT 1 FROM status_mentions WHERE status_id = ")
+        .push(alias)
+        .push(".id AND user_id = ")
+        .push_bind(viewer_id)
+        .push(") OR EXISTS (SELECT 1 FROM statuses ")
+        .push(&parent)
+        .push(" WHERE ")
+        .push(&parent)
+        .push(".id = ")
+        .push(alias)
+        .push(".in_reply_to_id AND ")
+        .push(&parent)
+        .push(".user_id = ")
+        .push_bind(viewer_id)
+        .push(") )");
 }
 
 /// Pushes the visibility `OR` arms (rules 3 to 6) for `alias` and

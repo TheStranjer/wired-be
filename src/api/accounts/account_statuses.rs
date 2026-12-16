@@ -75,9 +75,9 @@ use super::{
 /// [`push_visibility_clause`]: a stranger (or an anonymous request) sees
 /// `public` and `unlisted`, a follower adds `private`, a mentioned party
 /// adds `direct`, and the account behind the token sees everything of its
-/// own. An account that blocked the viewer answers the empty list — the
-/// visibility clause's rule, not a check of its own — and a malformed,
-/// unknown or deactivated id is the shared 404.
+/// own. An account that blocked the viewer answers only what is addressed to
+/// the viewer — the visibility clause's rule, not a check of its own — and a
+/// malformed, unknown or deactivated id is the shared 404.
 ///
 /// The read is [`TimelineSource::Account`] over the shared
 /// [`crate::services::timeline`] builder, narrowed by the request's filters

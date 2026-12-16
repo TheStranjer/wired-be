@@ -20,6 +20,9 @@ use crate::common;
 
 /// A public post by `author`, who blocked `viewer` first, so the viewer's
 /// status read answers 404, and a `mention` of `viewer` by `author` naming it.
+///
+/// The post carries no `status_mentions` link and replies to nothing, so rule
+/// 2's addressed-to exception does not apply to it.
 async fn blocked_mention(pool: &PgPool, viewer: &User, author: &User) -> (Status, Notification) {
     let _blocked = block::block(pool, BASE, author, viewer)
         .await

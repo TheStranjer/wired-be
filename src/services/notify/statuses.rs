@@ -370,8 +370,10 @@ mod tests {
         );
     }
 
+    /// The mention is addressed to her, so rule 2's exception lets her see it
+    /// and she is told.
     #[tokio::test]
-    async fn a_public_mention_from_an_author_who_blocked_the_recipient_tells_nothing() {
+    async fn a_public_mention_from_an_author_who_blocked_the_recipient_still_tells_them() {
         let db = crate::test_db::test_db().await.expect("test database slot");
         let pool = db.pool();
         let state = app_state(pool);
@@ -397,14 +399,15 @@ mod tests {
         .expect("the remote mention inserts");
         on_mention(&state, &row).await;
 
-        assert!(
-            rows(pool, alice.id).await.is_empty(),
-            "she cannot see the post, so she is not told of it"
+        assert_eq!(
+            facts(pool, alice.id).await,
+            vec![(TYPE_MENTION.to_owned(), mallory.id, Some(row.id))],
+            "the post addresses her, so she sees it and is told"
         );
         assert_eq!(
             facts(pool, carol.id).await,
             vec![(TYPE_MENTION.to_owned(), mallory.id, Some(row.id))],
-            "the other mentioned account still is"
+            "as is the other mentioned account"
         );
     }
 
