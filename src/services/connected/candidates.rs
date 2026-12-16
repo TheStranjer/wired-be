@@ -7,6 +7,11 @@
 //! [`similarity`]. A post the viewer read within [`SEEN_WINDOW_HOURS`] of
 //! being served it is left out, and one only served is marked as seen.
 //! Ordering is [`score`](super::score)'s job.
+//!
+//! The pool leaves out the viewer's own posts, blocked, muted and rejected
+//! authors, posts shown less, and posts the viewer already favourited, reacted
+//! to, bookmarked, boosted, replied to, quoted or voted in, since acting on a
+//! post means it was read.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -81,7 +86,24 @@ SELECT r.status_id, r.author_id, r.posted_at, r.likes, r.reactions, r.boosts,
    AND NOT EXISTS (SELECT 1 FROM instance_policy_domains p
                     WHERE p.domain = r.domain AND p.action = 'reject')
    AND NOT EXISTS (SELECT 1 FROM connected_show_less x
-                    WHERE x.viewer_id = $1 AND x.status_id = r.status_id)";
+                    WHERE x.viewer_id = $1 AND x.status_id = r.status_id)
+   AND NOT EXISTS (SELECT 1 FROM favourites f
+                    WHERE f.user_id = $1 AND f.status_id = r.status_id)
+   AND NOT EXISTS (SELECT 1 FROM emoji_reactions e
+                    WHERE e.user_id = $1 AND e.status_id = r.status_id)
+   AND NOT EXISTS (SELECT 1 FROM bookmarks k
+                    WHERE k.user_id = $1 AND k.status_id = r.status_id)
+   AND NOT EXISTS (SELECT 1 FROM statuses b
+                    WHERE b.reblog_of_id = r.status_id AND b.user_id = $1
+                      AND b.deleted_at IS NULL)
+   AND NOT EXISTS (SELECT 1 FROM statuses p
+                    WHERE p.in_reply_to_id = r.status_id AND p.user_id = $1
+                      AND p.deleted_at IS NULL)
+   AND NOT EXISTS (SELECT 1 FROM statuses q
+                    WHERE q.quote_of_id = r.status_id AND q.user_id = $1
+                      AND q.deleted_at IS NULL)
+   AND NOT EXISTS (SELECT 1 FROM polls o JOIN poll_votes v ON v.poll_id = o.id
+                    WHERE o.status_id = r.status_id AND v.user_id = $1)";
 
 /// The viewer's points per author over the affinity window.
 const AFFINITY_SQL: &str = "SELECT author_id, sum(points)::float8 FROM viewer_author_affinity

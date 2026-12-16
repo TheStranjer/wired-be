@@ -9,7 +9,7 @@ use super::*;
 use crate::{
     config::TEST_BASE_URL,
     models::{
-        affinity, block,
+        affinity, block, bookmark,
         connected_preferences::{self, ConnectedPreferences},
         connected_show_less, domain_block,
         emoji_reaction::{NewReaction, react},
@@ -18,6 +18,7 @@ use crate::{
         hashtag, hashtag_follow,
         interest_profile::{self, InterestProfile},
         mute::{self, MuteOptions},
+        poll::{self, PollParams},
         status::{NewStatus, Status, insert},
         status_embedding::{self, EmbeddingKind},
     },
@@ -415,6 +416,162 @@ async fn shown_less_posts_are_excluded() {
         ids(&[&kept]),
         "only the other post"
     );
+}
+
+/// Alice, then bob's post to act on and bob's post to leave alone.
+async fn two_posts(pool: &PgPool) -> (User, Status, Status) {
+    let alice = local_user(pool, "alice").await;
+    let bob = local_user(pool, "bob").await;
+    let target = post(pool, &bob, "acted on").await;
+    let kept = post(pool, &bob, "untouched").await;
+    (alice, target, kept)
+}
+
+/// Asserts `kept` is all that is left in `viewer`'s pool.
+async fn assert_only(pool: &PgPool, viewer: &User, kept: &Status) {
+    assert_eq!(pooled(pool, viewer).await, ids(&[kept]), "only this");
+}
+
+/// A post the viewer favourited stays out.
+#[tokio::test]
+async fn favourited_posts_are_excluded() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool();
+    let (alice, target, kept) = two_posts(pool).await;
+    like(pool, &alice, &target).await;
+
+    assert_only(pool, &alice, &kept).await;
+}
+
+/// A post the viewer reacted to stays out.
+#[tokio::test]
+async fn reacted_posts_are_excluded() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool();
+    let (alice, target, kept) = two_posts(pool).await;
+    react_to(pool, &alice, &target).await;
+
+    assert_only(pool, &alice, &kept).await;
+}
+
+/// A post the viewer bookmarked stays out.
+#[tokio::test]
+async fn bookmarked_posts_are_excluded() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool();
+    let (alice, target, kept) = two_posts(pool).await;
+    bookmark::add(pool, alice.id, target.id, None)
+        .await
+        .map(drop)
+        .expect("the bookmark stores");
+
+    assert_only(pool, &alice, &kept).await;
+}
+
+/// A post the viewer boosted stays out.
+#[tokio::test]
+async fn boosted_posts_are_excluded() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool();
+    let (alice, target, kept) = two_posts(pool).await;
+    reblog(pool, &alice, &target).await;
+
+    assert_only(pool, &alice, &kept).await;
+}
+
+/// A post the viewer replied to stays out.
+#[tokio::test]
+async fn replied_posts_are_excluded() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool();
+    let (alice, target, kept) = two_posts(pool).await;
+    let reply = NewStatus {
+        in_reply_to_id: Some(target.id),
+        ..NewStatus::local(&alice, "an answer")
+    };
+    let _reply = store(pool, &reply).await;
+
+    assert_only(pool, &alice, &kept).await;
+}
+
+/// A post the viewer quoted stays out.
+#[tokio::test]
+async fn quoted_posts_are_excluded() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool();
+    let (alice, target, kept) = two_posts(pool).await;
+    let quote = NewStatus {
+        quote_of_id: Some(target.id),
+        ..NewStatus::local(&alice, "look")
+    };
+    let _quote = store(pool, &quote).await;
+
+    assert_only(pool, &alice, &kept).await;
+}
+
+/// A poll the viewer voted in stays out.
+#[tokio::test]
+async fn voted_polls_are_excluded() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool();
+    let (alice, target, kept) = two_posts(pool).await;
+    let mut conn = pool.acquire().await.expect("a connection");
+    let params = PollParams {
+        options: vec!["tea".to_owned(), "coffee".to_owned()],
+        ..PollParams::default()
+    };
+    let asked = poll::create(&mut conn, target.id, &params)
+        .await
+        .expect("the poll stores");
+    let choices = poll::options(pool, asked.id).await.expect("options read");
+    let first: Vec<Uuid> = choices.iter().take(1).map(|choice| choice.id).collect();
+    let voted = poll::cast_vote(pool, asked.id, alice.id, &first)
+        .await
+        .expect("the vote stores");
+    assert!(voted, "the ballot is recorded");
+
+    assert_only(pool, &alice, &kept).await;
+}
+
+/// A deleted boost, reply or quote no longer counts.
+#[tokio::test]
+async fn deleted_answers_do_not_exclude() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool();
+    let (alice, target, kept) = two_posts(pool).await;
+    let blank = || NewStatus::local(&alice, "gone");
+    for new in [
+        NewStatus {
+            reblog_of_id: Some(target.id),
+            ..blank()
+        },
+        NewStatus {
+            in_reply_to_id: Some(target.id),
+            ..blank()
+        },
+        NewStatus {
+            quote_of_id: Some(target.id),
+            ..blank()
+        },
+    ] {
+        let made = store(pool, &new).await;
+        let sql = "UPDATE statuses SET deleted_at = now() WHERE id = $1";
+        touch(pool, sql, made.id).await;
+    }
+
+    assert_eq!(pooled(pool, &alice).await, ids(&[&target, &kept]), "both");
+}
+
+/// What another account did to a post says nothing about the viewer.
+#[tokio::test]
+async fn another_viewers_actions_do_not_exclude() {
+    let db = crate::test_db::test_db().await.expect("test database slot");
+    let pool = db.pool();
+    let (alice, target, kept) = two_posts(pool).await;
+    let carol = local_user(pool, "carol").await;
+    like(pool, &carol, &target).await;
+
+    assert_eq!(pooled(pool, &alice).await, ids(&[&target, &kept]), "both");
 }
 
 /// A deactivated account's posts stay out.
