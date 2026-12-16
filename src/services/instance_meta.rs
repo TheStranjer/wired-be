@@ -82,7 +82,7 @@ pub const POST_FORMATS: [&str; 3] = ["text/plain", "text/html", "text/markdown"]
 ///
 /// These are the flags every instance advertises; [`features_for`] adds the
 /// ones the Connected mode decides.
-const FEATURES: [&str; 28] = [
+const FEATURES: [&str; 29] = [
     "pleroma_api",
     "mastodon_api",
     "mastodon_api_grouped_notifications",
@@ -111,6 +111,7 @@ const FEATURES: [&str; 28] = [
     "wired:protocols",
     "wired:scrobble_source",
     "wired:connected_settings",
+    "wired:remote_emojis",
 ];
 
 /// The advertised feature flags for an instance in Connected `mode`, in Pleroma's order.
@@ -337,7 +338,7 @@ mod tests {
     ///
     /// The Pleroma compatibility surface is deliberate: a later cleanup
     /// must change this list on purpose for a flag to leave it.
-    const BASE_FEATURES: [&str; 28] = [
+    const BASE_FEATURES: [&str; 29] = [
         "pleroma_api",
         "mastodon_api",
         "mastodon_api_grouped_notifications",
@@ -366,6 +367,7 @@ mod tests {
         "wired:protocols",
         "wired:scrobble_source",
         "wired:connected_settings",
+        "wired:remote_emojis",
     ];
 
     #[test]

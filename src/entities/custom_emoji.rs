@@ -69,6 +69,27 @@ impl CustomEmoji {
     }
 }
 
+/// A [`CustomEmoji`] of another instance, as Wired's remote emoji list serves it.
+#[derive(Clone, Debug, Serialize)]
+pub struct RemoteEmoji {
+    /// The Mastodon entity, its keys flattened into this object.
+    #[serde(flatten)]
+    pub emoji: CustomEmoji,
+    /// The origin instance's host.
+    pub domain: String,
+}
+
+impl RemoteEmoji {
+    /// Renders the remote `row` with [`CustomEmoji::from_model`] plus its domain.
+    #[must_use]
+    pub fn from_model(row: &EmojiRow, config: &Config) -> Self {
+        Self {
+            emoji: CustomEmoji::from_model(row, config),
+            domain: row.domain.clone().unwrap_or_default(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::{DateTime, Utc};

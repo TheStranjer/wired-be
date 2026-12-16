@@ -83,7 +83,7 @@ const METADATA_KEYS: [&str; 17] = [
 /// The feature list Pleroma 2.10.2 advertises with its shipped defaults,
 /// spelled out here so the shared builder is checked, not echoed, followed by
 /// Wired's own in the default (passive) Connected mode.
-const EXPECTED_FEATURES: [&str; 30] = [
+const EXPECTED_FEATURES: [&str; 31] = [
     "pleroma_api",
     "mastodon_api",
     "mastodon_api_grouped_notifications",
@@ -112,6 +112,7 @@ const EXPECTED_FEATURES: [&str; 30] = [
     "wired:protocols",
     "wired:scrobble_source",
     "wired:connected_settings",
+    "wired:remote_emojis",
     "wired:connected_timeline",
     "wired:trends",
 ];

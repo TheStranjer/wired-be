@@ -187,6 +187,13 @@ cite these decisions by number.
     `offset`; only `next`). Only there does a status carry
     `wired.connected.reasons`.
 
+    `wired:remote_emojis` says `GET /api/v1/wired/remote_emojis` lists the
+    remote custom emoji the server knows: enabled, visible in pickers and not
+    from a rejected instance, newest first, paged and filtered by `domain` and
+    `q`. Each entity is Mastodon's `CustomEmoji` plus a top-level `domain`.
+    Clients react with `shortcode@domain`. Remote emoji are for reactions
+    only, because no server expands a remote shortcode in a post.
+
 18. **Protocols are adapters**: wired-be speaks more than one wire protocol,
     and each one plugs in through one trait. Core never names a protocol.
     `docs/ADDING_A_PROTOCOL.md` is the ordered playbook for adding one; this
