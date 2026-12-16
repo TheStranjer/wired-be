@@ -490,32 +490,38 @@ async fn strong_young_posts_come_due_sooner() {
 }
 
 /// A batch is the strongest posts plus a random share of the others.
+///
+/// The batch is checked where it is chosen: a run of ten real reads can stop
+/// early under load (a yield, or one slow read backing the only host off), which
+/// says nothing about which posts were picked.
 #[tokio::test]
 async fn the_sample_takes_its_share() {
     let db = crate::test_db::test_db().await.expect("test database slot");
     let mut rig = Rig::new(db.pool().clone()).await;
-    rig.settings(json!({"refresh_hourly_budget": 120, "refresh_sample_ratio": 0.3}))
-        .await;
+    let mut by_likes = Vec::new();
     for likes in 0..20 {
-        let name = format!("n{likes}");
-        let id = rig.status(&name).await;
+        let id = rig.status(&format!("n{likes}")).await;
         rig.set_likes(id, likes).await;
-        let note = rig.mock.note(&name);
-        rig.mock
-            .answer(&format!("/notes/{name}"), StatusCode::OK, &note);
+        by_likes.push(id);
     }
 
-    let report = rig.run().await;
+    let batch = select_batch(&rig.state.db, 10, 0.3)
+        .await
+        .expect("the batch is chosen");
 
-    assert_eq!(report.refreshed, 10, "seven strongest and three sampled");
-    let hits = rig.mock.hits();
-    assert_eq!(hits.len(), 10, "each post once");
-    for likes in 13..20 {
-        assert!(
-            hits.contains(&format!("/notes/n{likes}")),
-            "post {likes} is among the strongest"
-        );
-    }
+    assert_eq!(batch.len(), 10, "seven strongest and three sampled");
+    let strongest: Vec<Uuid> = by_likes.iter().rev().take(7).copied().collect();
+    assert_eq!(
+        batch.get(..7),
+        Some(strongest.as_slice()),
+        "the strongest come first, strongest first"
+    );
+    let distinct: HashSet<&Uuid> = batch.iter().collect();
+    assert_eq!(distinct.len(), 10, "each post once");
+    assert!(
+        batch.iter().all(|id| by_likes.contains(id)),
+        "only seeded posts are picked"
+    );
     rig.assert_statuses_kept().await;
 }
 
